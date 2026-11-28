@@ -28,24 +28,47 @@ function abs(u) {
   return BASE + '/' + s;
 }
 
+// 封面代理 Worker（2026-11-29）：站方 /api/poster 正常也要 ~2s/张，
+// 且网友自拍（hahacdnp 源）的 poster 端点恒 502/挂起。Worker 代理 + 缓存
+// 成功图（重复加载秒出）、6s 超时快失败 + 重试 1 次，不让 App 干等 22s。
+// 502 照实回（站方后端缺陷，Worker 变不出真封面）。
+const COVER_PROXY = 'https://pinksnake-cover.li768435813.workers.dev/?u=';
+function coverUrl(poster) {
+  const u = abs(poster);
+  if (!u) return '';
+  return COVER_PROXY + encodeURIComponent(u);
+}
+
+function sleep(ms) {
+  if (typeof setTimeout === 'function') return new Promise((r) => setTimeout(r, ms));
+  return Promise.resolve();
+}
+
 async function getApi(params) {
   const qs = Object.keys(params).map((k) => encodeURIComponent(k) + '=' + encodeURIComponent(params[k])).join('&');
-  try {
-    const r = await req.get(API + '?' + qs, {
-      headers: { 'User-Agent': UA, Referer: BASE + '/watch.html', Accept: 'application/json' },
-      timeout: 15000,
-      responseType: 'text',
-      transformResponse: [(d) => d],
-    });
-    if (r.status < 200 || r.status >= 300) return null;
-    const d = r.data;
-    if (d && typeof d === 'object') return d; // 已是对象（harness 桩按 JSON 解析时）
-    const raw = typeof d === 'string' ? d : '';
-    if (!raw) return null;
-    try { return JSON.parse(raw); } catch (e) { return null; }
-  } catch (e) {
-    return null;
+  // 站方 API 对连续请求会断连接（IncompleteRead/连接被关），失败重试 3 次。
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const r = await req.get(API + '?' + qs, {
+        headers: { 'User-Agent': UA, Referer: BASE + '/watch.html', Accept: 'application/json' },
+        timeout: 15000,
+        responseType: 'text',
+        transformResponse: [(d) => d],
+      });
+      if (r.status >= 200 && r.status < 300) {
+        const d = r.data;
+        if (d && typeof d === 'object') return d; // 已是对象（harness 桩按 JSON 解析时）
+        const raw = typeof d === 'string' ? d : '';
+        if (raw) {
+          try { return JSON.parse(raw); } catch (e) { /* 截断的响应，重试 */ }
+        }
+      }
+    } catch (e) {
+      // 网络错/断连接，重试
+    }
+    if (attempt < 2) await sleep(300);
   }
+  return null;
 }
 
 // 18 分类（2026-11-29 自 /api/videos 实测，顺序即站方顺序；
@@ -87,7 +110,7 @@ function parseItems(json) {
     list.push({
       vod_id: String(it.id),
       vod_name: name,
-      vod_pic: abs(it.poster || ''),
+      vod_pic: coverUrl(it.poster),
       vod_remarks: clean(it.category || ''),
       vod_duration: '',
     });
@@ -164,7 +187,7 @@ async function detail(e) {
     list: [{
       vod_id: String(item.id),
       vod_name: clean(item.title || ''),
-      vod_pic: abs(item.poster || ''),
+      vod_pic: coverUrl(item.poster),
       vod_content: clean(item.description || ''),
       vod_play_from: 'PinkSnake',
       vod_play_url: eps,
