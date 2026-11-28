@@ -25,6 +25,12 @@
 //   再试一次（手机侧 spider 与播放器同出口 IP）；embed 取数失败回
 //   parse:1 站内嗅探。详情时缓存的 master 只作参考，play() 绝不用。
 // 字幕：接定版字幕芯（Layer A），有番号一律接。
+// v4（2026-11-29）：根因坐实——VidHide token 绑取 embed 页的出口 IP，VM 出口每请求
+//   轮换（104.29.194.x/196.x），master 直取 dramiyos 与 acek 双 CDN 均 403（实测，
+//   换 Referer/Origin/无 Referer 全 403，embed 不设 Cookie）；代理 302 回源亦 403，
+//   故全站转圈。修法：代理地址带上原片页 durl（&d=），代理取 master 失败时重走
+//   resolveFresh 现取 embed、现铸新 token（只认本次出口），再取新 master；
+//   acek 亦改走同一代理（直出同病），取不到仍 302 回源，行为不比 v2 差。
 // v3（2026-11-15）：Reducing Mosaic 片走 dramiyos-cdn，播放器拿到播单后卡在变体/
 //   分片取数上转圈——用户手机 Safari 站内自带播放能播（2026-11-15 18:32 真机鉴别），
 //   内容是活的，问题在 App 取数路径。新增蜘蛛本地代理（照抄 py_24jav / py_5lxtv
@@ -650,6 +656,7 @@ async function m3u8Proxy(request, reply) {
   let uEnc = q.u || '';
   let rEnc = q.r || '';
   let mEnc = q.m || '';
+  let dEnc = q.d || '';
   if (!uEnc) {
     const wild = request?.params && request.params['*'];
     let segs = [];
@@ -669,10 +676,12 @@ async function m3u8Proxy(request, reply) {
   let target = '';
   let referer = HOST + '/';
   let parent = '';
+  let durl = '';
   try {
     target = unb64url(uEnc);
     if (rEnc && rEnc !== '-') referer = unb64url(rEnc) || referer;
     if (mEnc) parent = unb64url(mEnc) || '';
+    if (dEnc) durl = unb64url(dEnc) || '';
   } catch (e) { reply.code(400).send('bad u'); return; }
   if (!/^https?:\/\//.test(target)) { reply.code(400).send('bad u'); return; }
   // 改写基址：同 24jav/5lxtv，用请求 Host 拼完整 http:// 绝对地址；无 Host 时退回
@@ -686,6 +695,22 @@ async function m3u8Proxy(request, reply) {
     if (!buf || !buf.length) {
       // 换父播单地址作 Referer 再试一次（dramiyos-cdn 可能认播单地址不认嵌页）
       if (parent && parent !== referer) buf = await fetchBytes(target, parent);
+    }
+    // 根因修（2026-11-29）：VidHide token 绑取 embed 页的出口 IP，VM/手机
+    // 出口轮换即 403，旧 master 恒死。带 durl 时重走 resolveFresh 现取 embed、
+    // 现铸新 token（token 只认本次出口），再取新 master；新 master 通即用它。
+    if ((!buf || !buf.length) && durl) {
+      // 最多重铸 3 次：每次现取 embed 即现铸新 token，每次取 master 都是
+      // 一次新的出口 IP 抽签；出口池小时多次尝试可显著提高命中同 IP 的概率。
+      for (let attempt = 0; attempt < 3 && (!buf || !buf.length); attempt++) {
+        try {
+          const fr2 = await resolveFresh(durl);
+          if (fr2 && fr2.master) {
+            const nb = await fetchBytes(fr2.master, fr2.embed || referer);
+            if (nb && nb.length) { target = fr2.master; referer = fr2.embed || referer; buf = nb; }
+          }
+        } catch (e) {}
+      }
     }
     if (!buf || !buf.length) { reply.redirect(target); return; }
     const head = buf.subarray(0, Math.min(buf.length, 16)).toString('utf8');
@@ -745,7 +770,7 @@ async function play(reqIn) {
         if (mt && mt.indexOf('#EXTM3U') >= 0) target = variantForTier(mt, fr.master, want) || fr.master;
       } catch (e) {}
       if (!target) target = fr.master;
-      const proxied = proxyUrl(reqIn, '/proxy/m3u8', target, fr.embed);
+      const proxied = proxyUrl(reqIn, '/proxy/m3u8', target, fr.embed) + '&d=' + b64url(durl);
       const pres = {
         parse: 0,
         url: proxied || target,
@@ -757,20 +782,19 @@ async function play(reqIn) {
       } catch (e) {}
       return pres;
     }
-    // acek-cdn（普通片，现已能播）：v2 原样直出，一字不动。
-    // master 现取：必须与 embed 页同一次调用、同一 req 池连续取，
-    // token 只认取 embed 页的出口 IP（Referer: embed，15 秒超时）。
+    // acek-cdn（普通片）：2026-11-29 实测与 dramiyos 同病——VM 上 master
+    // 直取亦 403（token 绑 IP），故与 dramiyos 同走代理 + durl 重铸；
+    // 代理取不到时 302 回源直出，行为不比 v2 差。
     let url = '';
     try {
       const mt = await getText200(fr.master, fr.embed);
       if (mt && mt.indexOf('#EXTM3U') >= 0) url = variantForTier(mt, fr.master, want);
     } catch (e) {}
-    // 变体没取到（VM 出口轮换/403）：把 master 本身交给播放器试一次，
-    // 手机侧 spider 与播放器同出口 IP，token 是通的。
     if (!url) url = fr.master;
+    const proxiedAce = proxyUrl(reqIn, '/proxy/m3u8', url, fr.embed) + '&d=' + b64url(durl);
     const res = {
       parse: 0,
-      url,
+      url: proxiedAce || url,
       header: { 'User-Agent': UA, 'Referer': fr.embed },
     };
     try {
