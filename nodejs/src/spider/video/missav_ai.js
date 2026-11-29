@@ -535,6 +535,31 @@ async function search(reqIn) {
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   const wd = String(body.wd || '').trim();
   if (!wd) return { page, pagecount: page, limit: 12, total: 0, list: [] };
+  // 先搜数据文件（.live 搜索直取被拦，搜不到；文件里有番号就直接出）。
+  const data = await fetchLiveData();
+  if (data && data.lists) {
+    const q = wd.toLowerCase();
+    const seen = {};
+    const list = [];
+    for (const key of Object.keys(data.lists)) {
+      for (const it of (data.lists[key] || [])) {
+        const c = String(it.code || '').toLowerCase();
+        const t = String(it.title || '').toLowerCase();
+        if (!c || seen[c]) continue;
+        if (c.includes(q) || t.includes(q)) {
+          seen[c] = true;
+          list.push({
+            vod_id: it.detail || (HOST + '/cn/' + c),
+            vod_name: it.title || it.code || c,
+            vod_pic: COVER_PROXY + encodeURIComponent('https://d.surrit.com/' + c + '/cover-t.jpg'),
+            vod_remarks: it.code || '',
+          });
+        }
+      }
+    }
+    if (list.length) return { page, pagecount: 1, limit: list.length, total: list.length, list };
+  }
+  // 文件里没有时回落直取 .live 搜索（大概率仍被拦，仅作兜底）。
   const path = '/cn/search/' + encodeURIComponent(wd) + (page > 1 ? '?page=' + page : '');
   const { html, host } = await fetchPage(path);
   const list = parseCards(html, host || HOST);
