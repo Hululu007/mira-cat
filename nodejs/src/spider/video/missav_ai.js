@@ -368,11 +368,21 @@ async function fetchLiveData() {
   } catch (e) {}
   return _dataCache;
 }
-// 从详情地址抽番号（去 -uncensored-leak 等后缀）
+// 从详情地址抽番号（去 -uncensored-leak / -chinese-subtitle 等后缀）
 function codeFromDetailUrl(u) {
-  const m = String(u || '').match(/\/cn\/([a-z0-9]+-[a-z0-9]+)/i);
+  const m = String(u || '').match(/\/cn\/([a-z0-9-]+)/i);
   if (!m) return '';
-  return m[1].toLowerCase();
+  return m[1].toLowerCase().replace(/-chinese-subtitle$/, '').replace(/-uncensored-leak$/, '');
+}
+// 分类 id -> 数据文件里的 list key（按 id 尾段取；没数据的分类回落新作）
+function listKeyForId(id) {
+  const s = String(id || '').toLowerCase();
+  if (s.includes('uncensored-leak')) return 'uncensored-leak';
+  if (s.includes('chinese-subtitle')) return 'chinese-subtitle';
+  if (s.includes('today-hot')) return 'today-hot';
+  if (s.includes('weekly-hot')) return 'weekly-hot';
+  if (s.includes('monthly-hot')) return 'monthly-hot';
+  return 'release';
 }
 
 async function category(reqIn) {
@@ -383,7 +393,7 @@ async function category(reqIn) {
   // 列表读数据文件（去码类优先：无码流出在前）。
   const data = await fetchLiveData();
   if (data && data.lists) {
-    const key = /uncensored-leak/i.test(id) ? 'uncensored-leak' : 'release';
+    const key = listKeyForId(id);
     const items = data.lists[key] || data.lists.release || [];
     const list = items.map((it) => {
       const c = String(it.code || '').toLowerCase();
