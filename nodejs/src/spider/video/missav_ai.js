@@ -352,12 +352,51 @@ async function fetchJavdbList() {
   } catch (e) { return []; }
 }
 
+// 数据文件：浏览器定时扒 .live（新作 + 无码流出去码优先）存 GitHub，
+// 蜘蛛读文件、不再直取 .live（蜘蛛 axios 取 .live 被 CF 拦，坐实）。
+const DATA_URL = 'https://raw.githubusercontent.com/lailai0001/mira-cat/main/data/missav-live.json';
+let _dataCache = null;
+let _dataCacheAt = 0;
+async function fetchLiveData() {
+  const now = Date.now();
+  if (_dataCache && now - _dataCacheAt < 10 * 60 * 1000) return _dataCache;
+  try {
+    const r = await req.get(DATA_URL, { headers: { 'User-Agent': UA }, timeout: 15000, responseType: 'text', transformResponse: [(d) => d] });
+    const t = typeof r.data === 'string' ? r.data : '';
+    const j = JSON.parse(t);
+    if (j && j.lists) { _dataCache = j; _dataCacheAt = now; return j; }
+  } catch (e) {}
+  return _dataCache;
+}
+// 从详情地址抽番号（去 -uncensored-leak 等后缀）
+function codeFromDetailUrl(u) {
+  const m = String(u || '').match(/\/cn\/([a-z0-9]+-[a-z0-9]+)/i);
+  if (!m) return '';
+  return m[1].toLowerCase();
+}
+
 async function category(reqIn) {
   const body = reqIn?.body || {};
   const id = String(body.id || '').trim();
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   if (!id) return { page, pagecount: page, limit: 12, total: 0, list: [] };
-  // 列表直接走 .live（用户 2026-11-29 21:11 令：JavDB 内容对不上号，不用 JavDB，全走 missav.live）。
+  // 列表读数据文件（去码类优先：无码流出在前）。
+  const data = await fetchLiveData();
+  if (data && data.lists) {
+    const key = /uncensored-leak/i.test(id) ? 'uncensored-leak' : 'release';
+    const items = data.lists[key] || data.lists.release || [];
+    const list = items.map((it) => {
+      const c = String(it.code || '').toLowerCase();
+      return {
+        vod_id: it.detail || (HOST + '/cn/' + c),
+        vod_name: it.title || it.code || c,
+        vod_pic: COVER_PROXY + encodeURIComponent('https://d.surrit.com/' + c + '/cover-t.jpg'),
+        vod_remarks: it.code || '',
+      };
+    });
+    if (list.length) return { page, pagecount: 1, limit: list.length, total: list.length, list };
+  }
+  // 数据文件取不到时，回落直取 .live（大概率仍被拦，仅作兜底）。
   const path = '/' + id.replace(/^\/+/, '') + (page > 1 ? '?page=' + page : '');
   const { html, host, diag } = await fetchPage(path);
   const list = parseCards(html, host || HOST);
@@ -384,7 +423,24 @@ async function detail(reqIn) {
   const id = String(Array.isArray(body.id) ? body.id[0] : body.id || '').trim();
   if (!id) return { list: [] };
   const detailUrl = absUrl(id);
-  // 从详情地址取 path，只走 .ai。
+  // 优先查数据文件里的 m3u8（浏览器扒来的，不用现取 .live）。
+  const code = codeFromDetailUrl(detailUrl);
+  if (code) {
+    const data = await fetchLiveData();
+    const m3u8 = data && data.m3u8 ? data.m3u8[code] : '';
+    if (m3u8) {
+      const vod = {
+        vod_id: detailUrl,
+        vod_name: code.toUpperCase(),
+        vod_pic: COVER_PROXY + encodeURIComponent('https://d.surrit.com/' + code + '/cover-t.jpg'),
+        vod_content: '',
+        vod_play_from: NAME,
+        vod_play_url: '720P$' + detailUrl + '@@' + playUrlFor(m3u8),
+      };
+      return { list: [vod] };
+    }
+  }
+  // 没命中时回落直取 .live 详情（大概率仍被拦，仅作兜底）。
   let path = detailUrl;
   const hp = detailUrl.indexOf('://');
   if (hp >= 0) {
