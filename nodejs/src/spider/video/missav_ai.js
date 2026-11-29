@@ -382,6 +382,7 @@ function codeFromDetailUrl(u) {
   return m[1].toLowerCase().replace(/-chinese-subtitle$/, '').replace(/-uncensored-leak$/, '');
 }
 // 分类 id -> 数据文件里的 list key（按 id 尾段取；没数据的分类回落新作）
+// 子分类：genres/xxx -> genre-xxx；dmN/cn/xxx -> studio-xxx
 function listKeyForId(id) {
   const s = String(id || '').toLowerCase();
   if (s.includes('uncensored-leak')) return 'uncensored-leak';
@@ -389,6 +390,16 @@ function listKeyForId(id) {
   if (s.includes('today-hot')) return 'today-hot';
   if (s.includes('weekly-hot')) return 'weekly-hot';
   if (s.includes('monthly-hot')) return 'monthly-hot';
+  const m = s.match(/\/genres\/([^\/\?]+)/);
+  if (m) {
+    try { return 'genre-' + decodeURIComponent(m[1]); } catch (e) { return 'genre-' + m[1]; }
+  }
+  const m2 = s.match(/\/cn\/([^\/\?]+)$/);
+  if (m2) {
+    let slug = m2[1];
+    try { slug = decodeURIComponent(slug); } catch (e) {}
+    if (slug && slug !== 'release') return 'studio-' + slug;
+  }
   return 'release';
 }
 
