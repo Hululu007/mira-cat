@@ -1,4 +1,5 @@
 import missav from './spider/video/missav.js';
+import missav_ai from './spider/video/missav_ai.js';
 import chigua51 from './spider/video/chigua51.js';
 import avdb from './spider/video/avdb.js';
 import kanav from './spider/video/kanav.js';
@@ -131,6 +132,7 @@ const spiders = [
     javtubs,
     javlust,
     javdo,
+    missav_ai,
     porno4k,
     lxtv5,
     mmtv,
