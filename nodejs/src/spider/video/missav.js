@@ -5,7 +5,8 @@
 // 只有 fourhoi 能通，故封面先统一回 fourhoi、再包 Worker 代理。
 // 老片封面 fourhoi 有 → 能出；新片封面 fourhoi 缺 → 仍不出，待找新源）。
 // 取页：fans 直连 → fans 经 missav-fetch Worker → live 直连（fans 删片的回落）。
-// 播放：详情 packed JS 解出分档 m3u8，统一走 missav-hls 中转（BBTU-123 真机已验）。
+// 播放：详情 packed JS 解出分档 m3u8，surrit 走 missav-hls 中转（BBTU-123 真机已验）；
+// fans 新片 host c-surrit.mrstcdn.store 走 Vercel（Worker 取不到，CF 525）。
 // 源站：https://missav.fans 为主、https://missav.live 回落（中文 /cn/）。
 import req from '../../util/req.js';
 import * as cheerio from 'cheerio';
@@ -189,10 +190,12 @@ function extractTracks(html) {
   const urls = up.match(/https?:\/\/[^\s'"<>]+\.m3u8/g) || [];
   const seen = {};
   const out = [];
+  // 档位两种写法：旧 720p/video.m3u8；新 1280x720/video.m3u8（fans 新片，2026-11-30 实测 ARA-587）。
+  const sizeMap = { '1920x1080': '1080p', '1280x720': '720p', '842x480': '480p', '640x360': '360p', '3840x2160': '2160p' };
   for (const u of urls) {
-    const m = u.match(/\/(1080p|720p|480p|360p|2160p)\/video\.m3u8$/);
+    const m = u.match(/\/(1080p|720p|480p|360p|2160p|1920x1080|1280x720|842x480|640x360|3840x2160)\/video\.m3u8$/);
     if (!m) continue;
-    const res = m[1];
+    const res = sizeMap[m[1]] || m[1];
     if (seen[res]) continue;
     seen[res] = true;
     out.push({ res, url: u });
@@ -219,8 +222,16 @@ function toWorker(url) {
 // VPN 的，直连大概率不行，所以 live 的片也走中转，不走直链）。
 // 注意：missav-hls 白名单只认 surrit，live 的视频 host 须先加进白名单
 // 才能走通（见 Worker 源码）；未加之前 live 线会回 403。
+// c-surrit.mrstcdn.store（fans 新片）：Worker 取不到（CF 525），走 Vercel（2026-11-30 实测：播单 200/309KB、分片 200/90KB 首字节 0x47）。
+const VERCEL_HLS = 'https://missav-cover-vercel-acme-a76e1.vercel.app';
 function playUrlFor(url) {
-  return toWorker(String(url || ''));
+  const u = String(url || '');
+  let host = '';
+  try { host = new URL(u).hostname.toLowerCase(); } catch (e) { host = ''; }
+  if (host === 'c-surrit.mrstcdn.store' || host.endsWith('.c-surrit.mrstcdn.store')) {
+    return VERCEL_HLS + '/api/m3u8?u=' + encodeURIComponent(u) + '&r=' + encodeURIComponent('https://missav.fans/');
+  }
+  return toWorker(u);
 }
 
 // 从详情页地址反推其站 host（供播放 Referer/Origin 用）。
