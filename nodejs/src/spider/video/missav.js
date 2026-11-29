@@ -518,13 +518,17 @@ async function detail(reqIn) {
   const code = codeFromDetailUrl(detailUrl);
   const knownM3u8 = (code && M3U8_MAP[code]) || '';
   if (knownM3u8) {
+    // 字幕：早返回分支也要登记番号并预热（原来直接 return，play 里永远拿不到字幕）。
+    const pu = playUrlFor(knownM3u8);
+    subCacheName(pu, code);
+    (async () => { try { await subSearchAll(pu); } catch (e) {} })().catch(() => {});
     const vod = {
       vod_id: detailUrl,
       vod_name: code.toUpperCase(),
       vod_pic: COVER_PROXY + encodeURIComponent('https://d.surrit.com/' + code + '/cover-t.jpg'),
       vod_content: '',
       vod_play_from: NAME,
-      vod_play_url: '720P$' + detailUrl + '@@' + playUrlFor(knownM3u8),
+      vod_play_url: '720P$' + detailUrl + '@@' + pu,
     };
     return { list: [vod] };
   }
@@ -532,13 +536,16 @@ async function detail(reqIn) {
     const data = await fetchLiveData();
     const m3u8 = data && data.m3u8 ? data.m3u8[code] : '';
     if (m3u8) {
+      const pu = playUrlFor(m3u8);
+      subCacheName(pu, code);
+      (async () => { try { await subSearchAll(pu); } catch (e) {} })().catch(() => {});
       const vod = {
         vod_id: detailUrl,
         vod_name: code.toUpperCase(),
         vod_pic: COVER_PROXY + encodeURIComponent('https://d.surrit.com/' + code + '/cover-t.jpg'),
         vod_content: '',
         vod_play_from: NAME,
-        vod_play_url: '720P$' + detailUrl + '@@' + playUrlFor(m3u8),
+        vod_play_url: '720P$' + detailUrl + '@@' + pu,
       };
       return { list: [vod] };
     }
@@ -585,9 +592,10 @@ async function detail(reqIn) {
     vod_play_from: NAME,
     vod_play_url: eps.join('#'),
   };
-  // 字幕：按每条播放地址登记“中文名 + 番号”，后台串行预热（不 await）。
+  // 字幕：按每条播放地址登记“番号 + 中文名”，后台串行预热（不 await）。
   // 只有片名含可抽番号才预热，避免无番号片误挂无关字幕。
-  const subTitle = name;
+  // MissAV 的中文名里没有番号（番号只在详情地址里），必须把 code 拼进来，否则永远不查字幕。
+  const subTitle = code ? code + ' ' + name : name;
   const subUrls = eps.map((e) => e.split('$').pop()).filter(Boolean);
   for (const u of subUrls) subCacheName(u, subTitle);
   if (subUrls.length && subExtractCode(subTitle)) {
@@ -616,9 +624,11 @@ async function play(reqIn) {
   }
   if (!url) return { parse: 0, url: '' };
   // 字幕：detail 预热过则命中缓存/在途；无命中不带 subs 键。
-  // 只有登记片名含可抽番号才查字幕。
+  // 只有登记片名含可抽番号才查字幕；登记的片名没番号时，从详情地址（durl，含番号）兜底。
   const regTitle = subNameCache.get(url) || '';
-  const subs = subExtractCode(regTitle) ? await subSearchAll(url).catch(() => []) : [];
+  const regCode = subExtractCode(regTitle) || codeFromDetailUrl(durl);
+  if (regCode && !subExtractCode(regTitle)) subCacheName(url, regCode + ' ' + regTitle);
+  const subs = regCode ? await subSearchAll(url).catch(() => []) : [];
   // Referer/Origin 按详情页的站（live 或 fans）定，视频 host 与之对应。
   const refHost = hostOfDetailUrl(durl);
   const result = {
