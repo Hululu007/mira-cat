@@ -4,15 +4,14 @@
 // 手机到不了 d.surrit；Worker 侧 d.surrit 也 525，http 回落救不了；
 // 只有 fourhoi 能通，故封面先统一回 fourhoi、再包 Worker 代理。
 // 老片封面 fourhoi 有 → 能出；新片封面 fourhoi 缺 → 仍不出，待找新源）。
-// 取页：.ai 直连 → .ai 经 missav-fetch Worker（.ai 拦 CF 出口，大概率 403）→ fans 直连回落。
+// 取页：只走 .ai（先直连、再走 missav-fetch Worker，无回落）。
 // 播放：详情 packed JS 解出分档 m3u8，统一走 missav-hls 中转（BBTU-123 真机已验）。
-// 源站：https://missav.ai 为主、https://missav.fans 回落（中文 /cn/）。
+// 源站：只走 https://missav.ai（中文 /cn/），无回落。
 import req from '../../util/req.js';
 import * as cheerio from 'cheerio';
 
 const KEY = 'py_missav_ai';
 const NAME = 'MissAV AI';
-const HOST_LIVE = 'https://missav.fans';
 const HOST = 'https://missav.ai';
 const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
 const MISSAV_FETCH = 'https://missav-fetch.li768435813.workers.dev';
@@ -90,9 +89,9 @@ function fixCover(u) {
   return COVER_PROXY + encodeURIComponent(u);
 }
 
-// 取页：以 missav.fans 为主（先直连、再走 missav-fetch Worker），
-// fans 取不到再回落 missav.live 直连（fans 删片、live 还在的回落，
-// 如 SNOS-524）。只认真 HTML；CF 验证页与空串都算失败、继续下一腿。
+// 取页：只走 missav.ai（先直连、再走 missav-fetch Worker），无任何回落。
+// 用户 2026-11-29 令：去掉 fans 回落，否则测不出 .ai 到底行不行。
+// 只认真 HTML；CF 验证页与空串都算失败。
 // 返回 { html, host }，host 是实际出页的那个站，供详情/播放定 Referer。
 function isRealHtml(t) {
   if (!t || typeof t !== 'string') return false;
@@ -105,30 +104,24 @@ function isRealHtml(t) {
 async function fetchPage(path) {
   const headers = { 'User-Agent': UA, 'Accept-Language': 'zh-CN,zh;q=0.9' };
   const p = String(path || '').startsWith('/') ? String(path || '') : '/' + String(path || '');
-  // ① fans 直连
+  // ① .ai 直连
   try {
     const r = await req.get(HOST + p, { headers, timeout: 20000 });
     const t = typeof r.data === 'string' ? r.data : '';
     if (isRealHtml(t)) return { html: t, host: HOST };
   } catch (e) {}
-  // ② fans 经 missav-fetch Worker
+  // ② .ai 经 missav-fetch Worker
   try {
     const r = await req.get(MISSAV_FETCH + '/?u=' + encodeURIComponent(HOST + p), { headers, timeout: 20000 });
     const t = typeof r.data === 'string' ? r.data : '';
     if (isRealHtml(t)) return { html: t, host: HOST };
-  } catch (e) {}
-  // ③ live 直连（回落）
-  try {
-    const r = await req.get(HOST_LIVE + p, { headers, timeout: 20000 });
-    const t = typeof r.data === 'string' ? r.data : '';
-    if (isRealHtml(t)) return { html: t, host: HOST_LIVE };
   } catch (e) {}
   return { html: '', host: '' };
 }
 
 // 列表解析：.thumbnail 卡片。封面只取 img.w-full 的 data-src（.jpg），
 // 卡片里另有 <video data-src=preview.mp4>，绝不能当封面。
-// host 是实际出页的站（live 或 fans），相对链接按它补全。
+// host 恒为 .ai，相对链接按它补全。
 function parseCards(html, host) {
   const cards = [];
   if (!html || html.includes('Just a moment...')) return cards;
@@ -225,9 +218,6 @@ function playUrlFor(url) {
 
 // 从详情页地址反推其站 host（供播放 Referer/Origin 用）。
 function hostOfDetailUrl(durl) {
-  const d = String(durl || '');
-  if (d.indexOf(HOST_LIVE) === 0) return HOST_LIVE;
-  if (d.indexOf('https://missav.live') === 0) return 'https://missav.live';
   return HOST;
 }
 
@@ -256,7 +246,7 @@ async function detail(reqIn) {
   const id = String(Array.isArray(body.id) ? body.id[0] : body.id || '').trim();
   if (!id) return { list: [] };
   const detailUrl = absUrl(id);
-  // 从详情地址取 path，fetchPage 先试 live、再回落 fans。
+  // 从详情地址取 path，只走 .ai。
   let path = detailUrl;
   const hp = detailUrl.indexOf('://');
   if (hp >= 0) {
