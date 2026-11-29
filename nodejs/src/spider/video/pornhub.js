@@ -433,7 +433,7 @@ const CATEGORIES = [
   { type_id: 'c105', type_name: '60帧' },
 ];
 
-// 热门模特（2026-11-26 用户令：删 luna okko；加 11 个，blondessa 放第 3 位）。
+// 热门模特（2026-11-26 用户令：删 luna okko；加 11 个，blondessa 放第 3 位；2026-11-30 用户令：hime tsu 放第 5 位，slug 经核实为 hime-tsu，本人分区 15 条）。
 // 模特页均为 /model/<slug>（实测 200 且有自己的视频分区）。
 // foxy lovers 的正确 slug 是 foxy_lovers（下划线）；assmazingX/AissNET 的
 // slug 全小写（assmazingx/aissnet）；wow love 与 kitty 复查有视频（首查 0 条
@@ -445,6 +445,7 @@ const HOT_MODELS = [
   { slug: 'candy-love', name: 'candy love' },
   { slug: 'blondessa', name: 'blondessa' },
   { slug: 'nini_divine', name: 'nini divine' },
+  { slug: 'hime-tsu', name: 'hime tsu' },
   { slug: 'nana_taipei', name: 'nana taipei' },
   { slug: 'sweetie-fox', name: 'Sweetie Fox' },
   { slug: 'shinaryen', name: 'shinaryen' },
