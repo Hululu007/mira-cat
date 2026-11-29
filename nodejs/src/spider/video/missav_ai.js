@@ -139,6 +139,31 @@ async function fetchViaNative(url) {
   } catch (e) { return ''; }
 }
 
+// 探针：列表取不到时，测手机蜘蛛能通哪几个备选源（各取一次，记状态码/真假）。
+// JavDB=新片列表（番号+标题），sitemap=视频网址清单，封面=d.surrit.com 封面图。
+async function probeSources() {
+  const out = [];
+  const UA2 = UA;
+  // JavDB 镜像（AVDB 包在用，手机 REX 能取；看猫源 axios 通不通）
+  try {
+    const r = await req.get('https://javdb581.com/', { headers: { 'User-Agent': UA2 }, timeout: 15000, responseType: 'text', transformResponse: [(d) => d] });
+    const t = typeof r.data === 'string' ? r.data : '';
+    out.push('JavDB:' + (r.status || '?') + (t && t.length > 5000 ? '真' : '假'));
+  } catch (e) { out.push('JavDB:错'); }
+  // sitemap（.ai 唯一不拦的口，视频网址清单）
+  try {
+    const r = await req.get('https://missav.ai/sitemap.xml', { headers: { 'User-Agent': UA2 }, timeout: 15000, responseType: 'text', transformResponse: [(d) => d] });
+    const t = typeof r.data === 'string' ? r.data : '';
+    out.push('sitemap:' + (r.status || '?') + (t && t.includes('sitemap') ? '真' : '假'));
+  } catch (e) { out.push('sitemap:错'); }
+  // d.surrit.com 封面（可预测、最新）
+  try {
+    const r = await req.get('https://d.surrit.com/dldss-587/cover-t.jpg', { headers: { 'User-Agent': UA2 }, timeout: 15000, responseType: 'arraybuffer' });
+    out.push('封面:' + (r.status || '?'));
+  } catch (e) { out.push('封面:错'); }
+  return out.join(' ');
+}
+
 async function fetchPage(path) {
   const headers = pageHeaders();
   const p = String(path || '').startsWith('/') ? String(path || '') : '/' + String(path || '');
@@ -290,12 +315,15 @@ async function category(reqIn) {
   if (!list.length) {
     // 诊断卡：骑真视频卡形（真 id/link + 真封面），诊断写进标题，
     // 让用户在手机上直接看到“取页哪一步死的”。
+    // 再探三个备选源（JavDB/sitemap/封面），看手机蜘蛛能通哪个——
+    // 哪个通了，列表就能从哪个来。
+    const probe = await probeSources();
     const d = (diag || []).join(' | ');
     return { page, pagecount: 1, limit: 1, total: 1, list: [{
       vod_id: HOST + '/cn/dldss-587',
       vod_name: '诊断·MissAV AI 取页失败｜' + d,
       vod_pic: 'https://fourhoi.mrstcdn.store/2/dldss-587/cover.jpg',
-      vod_remarks: '点开看诊断',
+      vod_remarks: '探针 ' + probe,
     }] };
   }
   const pagecount = list.length ? parsePagecount(html, page) : page;
