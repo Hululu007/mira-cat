@@ -4,7 +4,8 @@
 // 手机到不了 d.surrit；Worker 侧 d.surrit 也 525，http 回落救不了；
 // 只有 fourhoi 能通，故封面先统一回 fourhoi、再包 Worker 代理。
 // 老片封面 fourhoi 有 → 能出；新片封面 fourhoi 缺 → 仍不出，待找新源）。
-// 取页：只走 .ai（先直连、再走 missav-fetch Worker，无回落）。
+// 取页：只走 .ai，无回落。① App 原生 fetch（iOS 原生网络，Safari 指纹，最可能过 CF）
+// ② req 直连 ③ missav-fetch Worker 兜底；三路都带全套 Safari 请求头。
 // 播放：详情 packed JS 解出分档 m3u8，统一走 missav-hls 中转（BBTU-123 真机已验）。
 // 源站：只走 https://missav.ai（中文 /cn/），无回落。
 import req from '../../util/req.js';
@@ -101,16 +102,56 @@ function isRealHtml(t) {
   return true;
 }
 
+// 完整 Safari 请求头（.ai/.ws 的 CF 比 fans 严，axios 默认头会被拦；
+// 原生 fetch + 全套头最接近真机 Safari，是过 CF 的最大希望）。
+function pageHeaders() {
+  return {
+    'User-Agent': UA,
+    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+    'Accept-Encoding': 'gzip, deflate, br',
+    'Upgrade-Insecure-Requests': '1',
+    'Sec-Fetch-Dest': 'document',
+    'Sec-Fetch-Mode': 'navigate',
+    'Sec-Fetch-Site': 'none',
+    'Sec-Fetch-User': '?1',
+    'Connection': 'keep-alive'
+  };
+}
+
+// App 原生 fetch 取页（若 App 提供全局 fetch：走 iOS 原生网络，TLS 指纹
+// 与 Safari 一致，最可能过 .ai 的 CF；没有时守卫跳过，不抛错）。
+async function fetchViaNative(url) {
+  try {
+    if (typeof fetch !== 'function') return '';
+    var ctrl = null, timer = null;
+    try {
+      if (typeof AbortController !== 'undefined') {
+        ctrl = new AbortController();
+        timer = setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, 20000);
+      }
+    } catch (e) {}
+    var r = await fetch(url, { headers: pageHeaders(), signal: ctrl ? ctrl.signal : undefined });
+    if (timer) clearTimeout(timer);
+    if (!r || !r.ok) return '';
+    var t = await r.text();
+    return typeof t === 'string' ? t : '';
+  } catch (e) { return ''; }
+}
+
 async function fetchPage(path) {
-  const headers = { 'User-Agent': UA, 'Accept-Language': 'zh-CN,zh;q=0.9' };
+  const headers = pageHeaders();
   const p = String(path || '').startsWith('/') ? String(path || '') : '/' + String(path || '');
-  // ① .ai 直连
+  // ① 原生 fetch 直连 .ai（最可能过 CF）
+  var t0 = await fetchViaNative(HOST + p);
+  if (isRealHtml(t0)) return { html: t0, host: HOST };
+  // ② req（axios）直连 .ai
   try {
     const r = await req.get(HOST + p, { headers, timeout: 20000 });
     const t = typeof r.data === 'string' ? r.data : '';
     if (isRealHtml(t)) return { html: t, host: HOST };
   } catch (e) {}
-  // ② .ai 经 missav-fetch Worker
+  // ③ .ai 经 missav-fetch Worker（CF 出口大概率 403，留作兜底）
   try {
     const r = await req.get(MISSAV_FETCH + '/?u=' + encodeURIComponent(HOST + p), { headers, timeout: 20000 });
     const t = typeof r.data === 'string' ? r.data : '';
