@@ -283,14 +283,18 @@ function toWorker(url) {
 
 // 播放地址：
 // - surrit.mrstcdn.store（fans）走 missav-hls 中转（Worker 能取到、能改写分片，BBTU-123 真机已验）。
-// - c.surrit.com（.live）不走中转：Worker 在 Cloudflare 出口取不到它（恒 302 回源，
-//   播放器跟 302 后丢了 Referer，c.surrit.com 拒掉 → “视频加载失败”）。
-//   直链 + play() 自带的 Referer: missav.live 直达，播放器直接带 Referer 取 c.surrit.com。
+// - c.surrit.com（.live）走 Vercel /api/m3u8 代理：Cloudflare Worker 出口取不到它（恒 302，
+//   播放器跟 302 后丢 Referer → 加载失败）；直链带 Referer 也播不了（2026-11-29 22:21 真机）。
+//   Vercel 出口能取到 c.surrit.com（2026-11-29 22:2x 实测：播单 200、978KB、4622 分片；
+//   分片 /api/seg 200、105KB、首字节 0x47 真 TS）。播放器全程只跟 Vercel 说话。
+const VERCEL_HLS = 'https://missav-cover-vercel-acme-a76e1.vercel.app';
 function playUrlFor(url) {
   const u = String(url || '');
   let host = '';
   try { host = new URL(u).hostname.toLowerCase(); } catch (e) { host = ''; }
-  if (host === 'c.surrit.com' || host.endsWith('.c.surrit.com')) return u;
+  if (host === 'c.surrit.com' || host.endsWith('.c.surrit.com')) {
+    return VERCEL_HLS + '/api/m3u8?u=' + encodeURIComponent(u) + '&r=' + encodeURIComponent('https://missav.live/');
+  }
   return toWorker(u);
 }
 
