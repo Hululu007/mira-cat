@@ -395,7 +395,12 @@ async function category(reqIn) {
   if (data && data.lists) {
     const key = listKeyForId(id);
     const items = data.lists[key] || data.lists.release || [];
-    const list = items.map((it) => {
+    // 分页：每页 12 条，按 page 切片（数据文件里一类有几百上千条）。
+    const perPage = 12;
+    const total = items.length;
+    const pagecount = Math.max(1, Math.ceil(total / perPage));
+    const slice = items.slice((page - 1) * perPage, page * perPage);
+    const list = slice.map((it) => {
       const c = String(it.code || '').toLowerCase();
       return {
         vod_id: it.detail || (HOST + '/cn/' + c),
@@ -404,7 +409,7 @@ async function category(reqIn) {
         vod_remarks: it.code || '',
       };
     });
-    if (list.length) return { page, pagecount: 1, limit: list.length, total: list.length, list };
+    if (list.length) return { page, pagecount, limit: perPage, total, list };
   }
   // 数据文件取不到时，回落直取 .live（大概率仍被拦，仅作兜底）。
   const path = '/' + id.replace(/^\/+/, '') + (page > 1 ? '?page=' + page : '');
