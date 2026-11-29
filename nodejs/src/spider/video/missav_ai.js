@@ -357,11 +357,7 @@ async function category(reqIn) {
   const id = String(body.id || '').trim();
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   if (!id) return { page, pagecount: page, limit: 12, total: 0, list: [] };
-  // 主路：JavDB 新片（.ai 直取已坐实走不通，探针证实 JavDB 通）。
-  const jlist = await fetchJavdbList();
-  if (jlist.length) {
-    return { page, pagecount: 1, limit: jlist.length, total: jlist.length, list: jlist };
-  }
+  // 列表直接走 .live（用户 2026-11-29 21:11 令：JavDB 内容对不上号，不用 JavDB，全走 missav.live）。
   const path = '/' + id.replace(/^\/+/, '') + (page > 1 ? '?page=' + page : '');
   const { html, host, diag } = await fetchPage(path);
   const list = parseCards(html, host || HOST);
