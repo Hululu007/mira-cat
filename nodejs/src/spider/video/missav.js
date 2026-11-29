@@ -1,20 +1,26 @@
-// MissAV — 重写（2026-11-28 用户令：旧版删了，按 missav.fans 从头写）。
-// 以 missav.fans 为主站（VM 直连 200，站方现站结构与 live 一致）。
+// MissAV — 原 MissAV AI 改名（2026-11-30 用户令：删旧 MissAV，AI 改名 MissAV、排第一位）。
+// missav.live 镜像版（2026-11-29 用户令：fans 好多播不了，.ai 全能播，写成源）。
+// 以 missav.live 为主站（用户真机：.ai 全部内容能播；VM/Worker 取 .ai 被 CF 拦，手机直连是正路）。
 // 封面：走 missav-cover Worker 代理（2026-11-28 真机：d.surrit 直链全灭，
 // 手机到不了 d.surrit；Worker 侧 d.surrit 也 525，http 回落救不了；
 // 只有 fourhoi 能通，故封面先统一回 fourhoi、再包 Worker 代理。
 // 老片封面 fourhoi 有 → 能出；新片封面 fourhoi 缺 → 仍不出，待找新源）。
-// 取页：fans 直连 → fans 经 missav-fetch Worker → live 直连（fans 删片的回落）。
-// 播放：详情 packed JS 解出分档 m3u8，surrit 走 missav-hls 中转（BBTU-123 真机已验）；
-// fans 新片 host c-surrit.mrstcdn.store 走 Vercel（Worker 取不到，CF 525）。
-// 源站：https://missav.fans 为主、https://missav.live 回落（中文 /cn/）。
+// 取页：列表读 GitHub 数据文件；详情先查文件 m3u8，再取 fans 同码详情（.live 直取被 CF 拦）。
+// 播放：详情 packed JS 解出分档 m3u8；surrit 走 missav-hls 中转，c.surrit.com / c-surrit.mrstcdn.store 走 Vercel。
+// 源站：只走 https://missav.live（中文 /cn/），无回落。
 import req from '../../util/req.js';
 import * as cheerio from 'cheerio';
 
 const KEY = 'py_missav';
 const NAME = 'MissAV';
-const HOST_LIVE = 'https://missav.live';
-const HOST = 'https://missav.fans';
+const HOST = 'https://missav.live';
+const HOST_FANS = 'https://missav.fans';
+// 现铸列表：Vercel 经 jina 现取 .live 列表（2026-11-30 实测通；CF 直接取 403、CF 经 jina 429、fans 列表与 .live 对不上）。
+const LIVE_API = 'https://missav-cover-vercel-acme-a76e1.vercel.app/api/jina';
+// 已知的 .live 播单（用户发详情源码解出）：只 SABA-996 一部；其余走 fans 详情现解。
+const M3U8_MAP = {
+  'saba-996': 'https://c.surrit.com/2a572447-f785-43b6-8d1f-9132f161ba56/720p/video.m3u8',
+};
 const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
 const MISSAV_FETCH = 'https://missav-fetch.li768435813.workers.dev';
 const MISSAV_HLS = 'https://missav-hls.li768435813.workers.dev';
@@ -91,10 +97,10 @@ function fixCover(u) {
   return COVER_PROXY + encodeURIComponent(u);
 }
 
-// 取页：以 missav.fans 为主（先直连、再走 missav-fetch Worker），
-// fans 取不到再回落 missav.live 直连（fans 删片、live 还在的回落，
-// 如 SNOS-524）。只认真 HTML；CF 验证页与空串都算失败、继续下一腿。
-// 返回 { html, host }，host 是实际出页的那个站，供详情/播放定 Referer。
+// 取页：只走 missav.live（先直连、再走 missav-fetch Worker），无任何回落。
+// 用户 2026-11-29 令：去掉 fans 回落，否则测不出 .ai 到底行不行。
+// 只认真 HTML；CF 验证页与空串都算失败。
+// 返回 { html, host, diag }，diag 记录每路结果（供“暂无数据”时诊断卡用）。
 function isRealHtml(t) {
   if (!t || typeof t !== 'string') return false;
   if (t.includes('Just a moment...')) return false;
@@ -103,33 +109,101 @@ function isRealHtml(t) {
   return true;
 }
 
+// 完整 Safari 请求头（.ai/.ws 的 CF 比 fans 严，axios 默认头会被拦；
+// 原生 fetch + 全套头最接近真机 Safari，是过 CF 的最大希望）。
+function pageHeaders() {
+  return {
+    'User-Agent': UA,
+    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+    'Accept-Encoding': 'gzip, deflate, br',
+    'Upgrade-Insecure-Requests': '1',
+    'Sec-Fetch-Dest': 'document',
+    'Sec-Fetch-Mode': 'navigate',
+    'Sec-Fetch-Site': 'none',
+    'Sec-Fetch-User': '?1',
+    'Connection': 'keep-alive'
+  };
+}
+
+// App 原生 fetch 取页（若 App 提供全局 fetch：走 iOS 原生网络，TLS 指纹
+// 与 Safari 一致，最可能过 .ai 的 CF；没有时守卫跳过，不抛错）。
+async function fetchViaNative(url) {
+  try {
+    if (typeof fetch !== 'function') return '';
+    var ctrl = null, timer = null;
+    try {
+      if (typeof AbortController !== 'undefined') {
+        ctrl = new AbortController();
+        timer = setTimeout(function () { try { ctrl.abort(); } catch (e) {} }, 20000);
+      }
+    } catch (e) {}
+    var r = await fetch(url, { headers: pageHeaders(), signal: ctrl ? ctrl.signal : undefined });
+    if (timer) clearTimeout(timer);
+    if (!r || !r.ok) return '';
+    var t = await r.text();
+    return typeof t === 'string' ? t : '';
+  } catch (e) { return ''; }
+}
+
+// 探针：列表取不到时，测手机蜘蛛能通哪几个备选源（各取一次，记状态码/真假）。
+// JavDB=新片列表（番号+标题），sitemap=视频网址清单，封面=d.surrit.com 封面图。
+async function probeSources() {
+  const out = [];
+  const UA2 = UA;
+  // JavDB 镜像（AVDB 包在用，手机 REX 能取；看猫源 axios 通不通）
+  try {
+    const r = await req.get('https://javdb581.com/', { headers: { 'User-Agent': UA2 }, timeout: 15000, responseType: 'text', transformResponse: [(d) => d] });
+    const t = typeof r.data === 'string' ? r.data : '';
+    out.push('JavDB:' + (r.status || '?') + (t && t.length > 5000 ? '真' : '假'));
+  } catch (e) { out.push('JavDB:错'); }
+  // sitemap（.ai 唯一不拦的口，视频网址清单）
+  try {
+    const r = await req.get('https://missav.live/sitemap.xml', { headers: { 'User-Agent': UA2 }, timeout: 15000, responseType: 'text', transformResponse: [(d) => d] });
+    const t = typeof r.data === 'string' ? r.data : '';
+    out.push('sitemap:' + (r.status || '?') + (t && t.includes('sitemap') ? '真' : '假'));
+  } catch (e) { out.push('sitemap:错'); }
+  // d.surrit.com 封面（可预测、最新）
+  try {
+    const r = await req.get('https://d.surrit.com/dldss-587/cover-t.jpg', { headers: { 'User-Agent': UA2 }, timeout: 15000, responseType: 'arraybuffer' });
+    out.push('封面:' + (r.status || '?'));
+  } catch (e) { out.push('封面:错'); }
+  return out.join(' ');
+}
+
 async function fetchPage(path) {
-  const headers = { 'User-Agent': UA, 'Accept-Language': 'zh-CN,zh;q=0.9' };
+  const headers = pageHeaders();
   const p = String(path || '').startsWith('/') ? String(path || '') : '/' + String(path || '');
-  // ① fans 直连
+  const diag = [];
+  diag.push('fetch=' + (typeof fetch === 'function' ? '有' : '无'));
+  // ① 原生 fetch 直连 .ai（最可能过 CF）
+  var t0 = await fetchViaNative(HOST + p);
+  diag.push('原生:' + (t0 ? ('len' + t0.length + (isRealHtml(t0) ? '真' : '假')) : '空'));
+  if (isRealHtml(t0)) return { html: t0, host: HOST, diag: diag };
+  // ② req（axios）直连 .ai
   try {
     const r = await req.get(HOST + p, { headers, timeout: 20000 });
     const t = typeof r.data === 'string' ? r.data : '';
-    if (isRealHtml(t)) return { html: t, host: HOST };
-  } catch (e) {}
-  // ② fans 经 missav-fetch Worker
+    diag.push('req:' + (r.status || '?') + ':' + (t ? ('len' + t.length + (isRealHtml(t) ? '真' : '假')) : '空'));
+    if (isRealHtml(t)) return { html: t, host: HOST, diag: diag };
+  } catch (e) {
+    diag.push('req:错' + (e && e.message ? String(e.message).slice(0, 20) : ''));
+  }
+  // ③ .ai 经 missav-fetch Worker（CF 出口大概率 403，留作兜底）
   try {
     const r = await req.get(MISSAV_FETCH + '/?u=' + encodeURIComponent(HOST + p), { headers, timeout: 20000 });
     const t = typeof r.data === 'string' ? r.data : '';
-    if (isRealHtml(t)) return { html: t, host: HOST };
-  } catch (e) {}
-  // ③ live 直连（回落）
-  try {
-    const r = await req.get(HOST_LIVE + p, { headers, timeout: 20000 });
-    const t = typeof r.data === 'string' ? r.data : '';
-    if (isRealHtml(t)) return { html: t, host: HOST_LIVE };
-  } catch (e) {}
-  return { html: '', host: '' };
+    diag.push('Worker:' + (r.status || '?') + ':' + (t ? ('len' + t.length + (isRealHtml(t) ? '真' : '假')) : '空'));
+    if (isRealHtml(t)) return { html: t, host: HOST, diag: diag };
+  } catch (e) {
+    diag.push('Worker:错' + (e && e.message ? String(e.message).slice(0, 20) : ''));
+  }
+  return { html: '', host: '', diag: diag };
 }
 
 // 列表解析：.thumbnail 卡片。封面只取 img.w-full 的 data-src（.jpg），
 // 卡片里另有 <video data-src=preview.mp4>，绝不能当封面。
-// host 是实际出页的站（live 或 fans），相对链接按它补全。
+// host 恒为 .ai，相对链接按它补全。
 function parseCards(html, host) {
   const cards = [];
   if (!html || html.includes('Just a moment...')) return cards;
@@ -216,18 +290,21 @@ function toWorker(url) {
   return MISSAV_HLS + '/m3u8?u=' + encodeURIComponent(url);
 }
 
-// 播放地址：统一走 missav-hls 中转（用户 2026-11-26 08:13 令：
-// “live 的你也还是走中转吧，我手机开着 vpn 测的，fans 也是开着 vpn
-// 测的！直连大概率不行”——用户在手机浏览器上测 live/fans 都是开着
-// VPN 的，直连大概率不行，所以 live 的片也走中转，不走直链）。
-// 注意：missav-hls 白名单只认 surrit，live 的视频 host 须先加进白名单
-// 才能走通（见 Worker 源码）；未加之前 live 线会回 403。
-// c-surrit.mrstcdn.store（fans 新片）：Worker 取不到（CF 525），走 Vercel（2026-11-30 实测：播单 200/309KB、分片 200/90KB 首字节 0x47）。
+// 播放地址：
+// - surrit.mrstcdn.store（fans）走 missav-hls 中转（Worker 能取到、能改写分片，BBTU-123 真机已验）。
+// - c.surrit.com（.live）走 Vercel /api/m3u8 代理：Cloudflare Worker 出口取不到它（恒 302，
+//   播放器跟 302 后丢 Referer → 加载失败）；直链带 Referer 也播不了（2026-11-29 22:21 真机）。
+//   Vercel 出口能取到 c.surrit.com（2026-11-29 22:2x 实测：播单 200、978KB、4622 分片；
+//   分片 /api/seg 200、105KB、首字节 0x47 真 TS）。播放器全程只跟 Vercel 说话。
 const VERCEL_HLS = 'https://missav-cover-vercel-acme-a76e1.vercel.app';
 function playUrlFor(url) {
   const u = String(url || '');
   let host = '';
   try { host = new URL(u).hostname.toLowerCase(); } catch (e) { host = ''; }
+  if (host === 'c.surrit.com' || host.endsWith('.c.surrit.com')) {
+    return VERCEL_HLS + '/api/m3u8?u=' + encodeURIComponent(u) + '&r=' + encodeURIComponent('https://missav.live/');
+  }
+  // c-surrit.mrstcdn.store（fans 新片）：Worker 取不到（CF 525），走 Vercel（2026-11-30 实测：播单 200/309KB、分片 200/90KB 首字节 0x47）。
   if (host === 'c-surrit.mrstcdn.store' || host.endsWith('.c-surrit.mrstcdn.store')) {
     return VERCEL_HLS + '/api/m3u8?u=' + encodeURIComponent(u) + '&r=' + encodeURIComponent('https://missav.fans/');
   }
@@ -236,8 +313,6 @@ function playUrlFor(url) {
 
 // 从详情页地址反推其站 host（供播放 Referer/Origin 用）。
 function hostOfDetailUrl(durl) {
-  const d = String(durl || '');
-  if (d.indexOf(HOST_LIVE) === 0) return HOST_LIVE;
   return HOST;
 }
 
@@ -249,16 +324,189 @@ async function home() {
   return { class: CLASSES };
 }
 
+// JavDB 列表解析（照 AVDB 的 parseJavdbList 抄结构）：
+// <div class="item"><a href="/v/<vid>"><img src="https://c0.jdbstatic.com/covers/..">
+// <div class="video-title"><strong>番号</strong> 标题</div><div class="meta">日期</div>
+function parseJavdbItems(html) {
+  const out = [];
+  if (!html) return out;
+  const blocks = String(html).split('<div class="item">');
+  for (let i = 1; i < blocks.length; i++) {
+    const b = blocks[i];
+    const hm = b.match(/<a href="\/v\/([A-Za-z0-9]+)"/);
+    if (!hm) continue;
+    const vid = hm[1];
+    const tm = b.match(/<div class="video-title"><strong>([^<]*)<\/strong>([^<]*)<\/div>/);
+    const code = tm ? cleanText(tm[1]) : '';
+    const rest = tm ? cleanText(tm[2]) : '';
+    if (!code) continue;
+    const pm = b.match(/<img[^>]*(?:data-src|src)\s*=\s*"(https:\/\/c0\.jdbstatic\.com\/[^"]+)"/)
+      || b.match(/(https:\/\/c0\.jdbstatic\.com\/covers\/[^"\s]+)/);
+    const poster = pm ? pm[1] : ('https://c0.jdbstatic.com/covers/' + vid.slice(0, 2).toLowerCase() + '/' + vid + '.jpg');
+    const dm = b.match(/<div class="meta">\s*([^<]*?)\s*<\/div>/);
+    const date = dm ? cleanText(dm[1]) : '';
+    const title = rest ? code + ' ' + rest : code;
+    out.push({ code, title, poster, date });
+  }
+  return out;
+}
+
+// 列表主路：JavDB（探针证实手机蜘蛛能通，200）。JavDB 首页即新片，
+// 番号+标题都有；卡片指回 .ai 详情页（播放在详情里再想办法），
+// 封面用 JavDB 原图（c0.jdbstatic.com，与 JavDB 同域，手机能通）。
+async function fetchJavdbList() {
+  try {
+    const r = await req.get('https://javdb581.com/', { headers: { 'User-Agent': UA }, timeout: 20000, responseType: 'text', transformResponse: [(d) => d] });
+    const t = typeof r.data === 'string' ? r.data : '';
+    if (!t || t.length < 5000 || t.includes('Just a moment')) return [];
+    const items = parseJavdbItems(t);
+    return items.map((it) => {
+      const c = String(it.code || '').toLowerCase();
+      return {
+        vod_id: HOST + '/cn/' + c,
+        vod_name: it.title,
+        vod_pic: it.poster,
+        vod_remarks: it.date || '',
+      };
+    });
+  } catch (e) { return []; }
+}
+
+// 数据文件：浏览器定时扒 .live（新作 + 无码流出去码优先）存 GitHub，
+// 蜘蛛读文件、不再直取 .live（蜘蛛 axios 取 .live 被 CF 拦，坐实）。
+const DATA_URL = 'https://raw.githubusercontent.com/lailai0001/mira-cat/main/data/missav-live.json';
+let _dataCache = null;
+let _dataCacheAt = 0;
+async function fetchLiveData() {
+  const now = Date.now();
+  if (_dataCache && now - _dataCacheAt < 10 * 60 * 1000) return _dataCache;
+  try {
+    const r = await req.get(DATA_URL, { headers: { 'User-Agent': UA }, timeout: 15000, responseType: 'text', transformResponse: [(d) => d] });
+    const t = typeof r.data === 'string' ? r.data : '';
+    const j = JSON.parse(t);
+    if (j && j.lists) { _dataCache = j; _dataCacheAt = now; return j; }
+  } catch (e) {}
+  return _dataCache;
+}
+// 从详情地址抽番号（去 -uncensored-leak / -chinese-subtitle 等后缀）
+function codeFromDetailUrl(u) {
+  const m = String(u || '').match(/\/cn\/([a-z0-9-]+)/i);
+  if (!m) return '';
+  return m[1].toLowerCase().replace(/-chinese-subtitle$/, '').replace(/-uncensored-leak$/, '');
+}
+// 分类 id -> 数据文件里的 list key（按 id 尾段取；没数据的分类回落新作）
+// 子分类：genres/xxx -> genre-xxx；dmN/cn/xxx -> studio-xxx
+function listKeyForId(id) {
+  const s = String(id || '').toLowerCase();
+  if (s.includes('uncensored-leak')) return 'uncensored-leak';
+  if (s.includes('chinese-subtitle')) return 'chinese-subtitle';
+  if (s.includes('today-hot')) return 'today-hot';
+  if (s.includes('weekly-hot')) return 'weekly-hot';
+  if (s.includes('monthly-hot')) return 'monthly-hot';
+  const m = s.match(/\/genres\/([^\/\?]+)/);
+  if (m) {
+    try { return 'genre-' + decodeURIComponent(m[1]); } catch (e) { return 'genre-' + m[1]; }
+  }
+  const m2 = s.match(/\/cn\/([^\/\?]+)$/);
+  if (m2) {
+    let slug = m2[1];
+    try { slug = decodeURIComponent(slug); } catch (e) {}
+    if (slug && slug !== 'release') return 'studio-' + slug;
+  }
+  return 'release';
+}
+
 async function category(reqIn) {
   const body = reqIn?.body || {};
   const id = String(body.id || '').trim();
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   if (!id) return { page, pagecount: page, limit: 12, total: 0, list: [] };
+  // 现铸：Vercel + jina 现取 .live 列表（不预扒、不烧额度；新内容打开即有）。
+  try {
+    const r = await req.get(LIVE_API + '?p=' + encodeURIComponent('/' + id.replace(/^\/+/, '')) + '&page=' + page, { headers: pageHeaders(), timeout: 25000 });
+    const t = typeof r.data === 'string' ? r.data : JSON.stringify(r.data || '');
+    const j = JSON.parse(t);
+    if (j && Array.isArray(j.list) && j.list.length) {
+      const list = j.list.map((it) => {
+        const c = String(it.code || '').toLowerCase();
+        return {
+          vod_id: it.detail || (HOST + '/cn/' + c),
+          vod_name: it.title || it.code || c,
+          vod_pic: COVER_PROXY + encodeURIComponent('https://d.surrit.com/' + c + '/cover-t.jpg'),
+          vod_remarks: it.code || '',
+        };
+      });
+      const pagecount = Math.max(page, parseInt(j.pagecount, 10) || page);
+      return { page, pagecount, limit: list.length, total: pagecount * 12, list };
+    }
+  } catch (e) {}
+  // 回落：读 GitHub 数据文件快照（现铸失败时用旧数据顶着）。
+  const data = await fetchLiveData();
+  if (data && data.lists) {
+    const key = listKeyForId(id);
+    const items = data.lists[key] || data.lists.release || [];
+    // 分页：每页 12 条，按 page 切片（数据文件里一类有几百上千条）。
+    const perPage = 12;
+    const total = items.length;
+    const pagecount = Math.max(1, Math.ceil(total / perPage));
+    const slice = items.slice((page - 1) * perPage, page * perPage);
+    const list = slice.map((it) => {
+      const c = String(it.code || '').toLowerCase();
+      return {
+        vod_id: it.detail || (HOST + '/cn/' + c),
+        vod_name: it.title || it.code || c,
+        vod_pic: COVER_PROXY + encodeURIComponent('https://d.surrit.com/' + c + '/cover-t.jpg'),
+        vod_remarks: it.code || '',
+      };
+    });
+    if (list.length) return { page, pagecount, limit: perPage, total, list };
+  }
+  // 数据文件取不到时，回落直取 .live（大概率仍被拦，仅作兜底）。
   const path = '/' + id.replace(/^\/+/, '') + (page > 1 ? '?page=' + page : '');
-  const { html, host } = await fetchPage(path);
+  const { html, host, diag } = await fetchPage(path);
   const list = parseCards(html, host || HOST);
+  if (!list.length) {
+    // 诊断卡：骑真视频卡形（真 id/link + 真封面），诊断写进标题，
+    // 让用户在手机上直接看到“取页哪一步死的”。
+    // 再探三个备选源（JavDB/sitemap/封面），看手机蜘蛛能通哪个——
+    // 哪个通了，列表就能从哪个来。
+    const probe = await probeSources();
+    const d = (diag || []).join(' | ');
+    return { page, pagecount: 1, limit: 1, total: 1, list: [{
+      vod_id: HOST + '/cn/dldss-587',
+      vod_name: '诊断·MissAV 取页失败｜' + d,
+      vod_pic: 'https://fourhoi.mrstcdn.store/2/dldss-587/cover.jpg',
+      vod_remarks: '探针 ' + probe,
+    }] };
+  }
   const pagecount = list.length ? parsePagecount(html, page) : page;
   return { page, pagecount, limit: list.length || 12, total: pagecount * 12, list };
+}
+
+// 详情回落：取 fans 同码详情页（.live 直取被 CF 拦时用；fans 手机 req 能通，missav.js 同款路）。
+// 先试原 path（含 -uncensored-leak 等后缀），无轨再试纯番号 path。
+async function fetchFansDetail(path, code) {
+  const headers = pageHeaders();
+  const paths = [path];
+  if (code) {
+    const plain = '/cn/' + String(code).toLowerCase();
+    if (plain !== path) paths.push(plain);
+  }
+  for (const p of paths) {
+    // ① fans 直连
+    try {
+      const r = await req.get(HOST_FANS + p, { headers, timeout: 20000 });
+      const t = typeof r.data === 'string' ? r.data : '';
+      if (isRealHtml(t)) return t;
+    } catch (e) {}
+    // ② fans 经 missav-fetch Worker
+    try {
+      const r = await req.get(MISSAV_FETCH + '/?u=' + encodeURIComponent(HOST_FANS + p), { headers, timeout: 20000 });
+      const t = typeof r.data === 'string' ? r.data : '';
+      if (isRealHtml(t)) return t;
+    } catch (e) {}
+  }
+  return '';
 }
 
 async function detail(reqIn) {
@@ -266,14 +514,54 @@ async function detail(reqIn) {
   const id = String(Array.isArray(body.id) ? body.id[0] : body.id || '').trim();
   if (!id) return { list: [] };
   const detailUrl = absUrl(id);
-  // 从详情地址取 path，fetchPage 先试 live、再回落 fans。
+  // 优先查已知的 .live 播单（SABA-996 常量；用户新发的详情源码解出的播单仍进数据文件 m3u8 段）。
+  const code = codeFromDetailUrl(detailUrl);
+  const knownM3u8 = (code && M3U8_MAP[code]) || '';
+  if (knownM3u8) {
+    const vod = {
+      vod_id: detailUrl,
+      vod_name: code.toUpperCase(),
+      vod_pic: COVER_PROXY + encodeURIComponent('https://d.surrit.com/' + code + '/cover-t.jpg'),
+      vod_content: '',
+      vod_play_from: NAME,
+      vod_play_url: '720P$' + detailUrl + '@@' + playUrlFor(knownM3u8),
+    };
+    return { list: [vod] };
+  }
+  if (code) {
+    const data = await fetchLiveData();
+    const m3u8 = data && data.m3u8 ? data.m3u8[code] : '';
+    if (m3u8) {
+      const vod = {
+        vod_id: detailUrl,
+        vod_name: code.toUpperCase(),
+        vod_pic: COVER_PROXY + encodeURIComponent('https://d.surrit.com/' + code + '/cover-t.jpg'),
+        vod_content: '',
+        vod_play_from: NAME,
+        vod_play_url: '720P$' + detailUrl + '@@' + playUrlFor(m3u8),
+      };
+      return { list: [vod] };
+    }
+  }
+  // 没命中时回落：先取 fans 同码详情（.live 直取被 CF 拦；fans 手机 req 能通）。
+  // 有轨才用 fans 页，无轨再走 .live 兜底。
   let path = detailUrl;
   const hp = detailUrl.indexOf('://');
   if (hp >= 0) {
     const slash = detailUrl.indexOf('/', hp + 3);
     path = slash >= 0 ? detailUrl.slice(slash) : '/';
   }
-  const { html, host } = await fetchPage(path);
+  let html = '';
+  let host = '';
+  const fansHtml = await fetchFansDetail(path, code);
+  if (fansHtml && extractTracks(fansHtml).length) {
+    html = fansHtml;
+    host = HOST_FANS;
+  } else {
+    const r = await fetchPage(path);
+    html = r.html;
+    host = r.host;
+  }
   const pageHost = host || hostOfDetailUrl(detailUrl);
   const $ = cheerio.load(html || '');
   const name = cleanText($('meta[property="og:title"]').attr('content')) || cleanText($('title').text());
@@ -351,6 +639,31 @@ async function search(reqIn) {
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   const wd = String(body.wd || '').trim();
   if (!wd) return { page, pagecount: page, limit: 12, total: 0, list: [] };
+  // 先搜数据文件（.live 搜索直取被拦，搜不到；文件里有番号就直接出）。
+  const data = await fetchLiveData();
+  if (data && data.lists) {
+    const q = wd.toLowerCase();
+    const seen = {};
+    const list = [];
+    for (const key of Object.keys(data.lists)) {
+      for (const it of (data.lists[key] || [])) {
+        const c = String(it.code || '').toLowerCase();
+        const t = String(it.title || '').toLowerCase();
+        if (!c || seen[c]) continue;
+        if (c.includes(q) || t.includes(q)) {
+          seen[c] = true;
+          list.push({
+            vod_id: it.detail || (HOST + '/cn/' + c),
+            vod_name: it.title || it.code || c,
+            vod_pic: COVER_PROXY + encodeURIComponent('https://d.surrit.com/' + c + '/cover-t.jpg'),
+            vod_remarks: it.code || '',
+          });
+        }
+      }
+    }
+    if (list.length) return { page, pagecount: 1, limit: list.length, total: list.length, list };
+  }
+  // 文件里没有时回落直取 .live 搜索（大概率仍被拦，仅作兜底）。
   const path = '/cn/search/' + encodeURIComponent(wd) + (page > 1 ? '?page=' + page : '');
   const { html, host } = await fetchPage(path);
   const list = parseCards(html, host || HOST);
