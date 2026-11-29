@@ -93,7 +93,7 @@ function fixCover(u) {
 // 取页：只走 missav.ai（先直连、再走 missav-fetch Worker），无任何回落。
 // 用户 2026-11-29 令：去掉 fans 回落，否则测不出 .ai 到底行不行。
 // 只认真 HTML；CF 验证页与空串都算失败。
-// 返回 { html, host }，host 是实际出页的那个站，供详情/播放定 Referer。
+// 返回 { html, host, diag }，diag 记录每路结果（供“暂无数据”时诊断卡用）。
 function isRealHtml(t) {
   if (!t || typeof t !== 'string') return false;
   if (t.includes('Just a moment...')) return false;
@@ -142,22 +142,31 @@ async function fetchViaNative(url) {
 async function fetchPage(path) {
   const headers = pageHeaders();
   const p = String(path || '').startsWith('/') ? String(path || '') : '/' + String(path || '');
+  const diag = [];
+  diag.push('fetch=' + (typeof fetch === 'function' ? '有' : '无'));
   // ① 原生 fetch 直连 .ai（最可能过 CF）
   var t0 = await fetchViaNative(HOST + p);
-  if (isRealHtml(t0)) return { html: t0, host: HOST };
+  diag.push('原生:' + (t0 ? ('len' + t0.length + (isRealHtml(t0) ? '真' : '假')) : '空'));
+  if (isRealHtml(t0)) return { html: t0, host: HOST, diag: diag };
   // ② req（axios）直连 .ai
   try {
     const r = await req.get(HOST + p, { headers, timeout: 20000 });
     const t = typeof r.data === 'string' ? r.data : '';
-    if (isRealHtml(t)) return { html: t, host: HOST };
-  } catch (e) {}
+    diag.push('req:' + (r.status || '?') + ':' + (t ? ('len' + t.length + (isRealHtml(t) ? '真' : '假')) : '空'));
+    if (isRealHtml(t)) return { html: t, host: HOST, diag: diag };
+  } catch (e) {
+    diag.push('req:错' + (e && e.message ? String(e.message).slice(0, 20) : ''));
+  }
   // ③ .ai 经 missav-fetch Worker（CF 出口大概率 403，留作兜底）
   try {
     const r = await req.get(MISSAV_FETCH + '/?u=' + encodeURIComponent(HOST + p), { headers, timeout: 20000 });
     const t = typeof r.data === 'string' ? r.data : '';
-    if (isRealHtml(t)) return { html: t, host: HOST };
-  } catch (e) {}
-  return { html: '', host: '' };
+    diag.push('Worker:' + (r.status || '?') + ':' + (t ? ('len' + t.length + (isRealHtml(t) ? '真' : '假')) : '空'));
+    if (isRealHtml(t)) return { html: t, host: HOST, diag: diag };
+  } catch (e) {
+    diag.push('Worker:错' + (e && e.message ? String(e.message).slice(0, 20) : ''));
+  }
+  return { html: '', host: '', diag: diag };
 }
 
 // 列表解析：.thumbnail 卡片。封面只取 img.w-full 的 data-src（.jpg），
@@ -276,8 +285,19 @@ async function category(reqIn) {
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   if (!id) return { page, pagecount: page, limit: 12, total: 0, list: [] };
   const path = '/' + id.replace(/^\/+/, '') + (page > 1 ? '?page=' + page : '');
-  const { html, host } = await fetchPage(path);
+  const { html, host, diag } = await fetchPage(path);
   const list = parseCards(html, host || HOST);
+  if (!list.length) {
+    // 诊断卡：骑真视频卡形（真 id/link + 真封面），诊断写进标题，
+    // 让用户在手机上直接看到“取页哪一步死的”。
+    const d = (diag || []).join(' | ');
+    return { page, pagecount: 1, limit: 1, total: 1, list: [{
+      vod_id: HOST + '/cn/dldss-587',
+      vod_name: '诊断·MissAV AI 取页失败｜' + d,
+      vod_pic: 'https://fourhoi.mrstcdn.store/2/dldss-587/cover.jpg',
+      vod_remarks: '点开看诊断',
+    }] };
+  }
   const pagecount = list.length ? parsePagecount(html, page) : page;
   return { page, pagecount, limit: list.length || 12, total: pagecount * 12, list };
 }
