@@ -281,14 +281,17 @@ function toWorker(url) {
   return MISSAV_HLS + '/m3u8?u=' + encodeURIComponent(url);
 }
 
-// 播放地址：统一走 missav-hls 中转（用户 2026-11-26 08:13 令：
-// “live 的你也还是走中转吧，我手机开着 vpn 测的，fans 也是开着 vpn
-// 测的！直连大概率不行”——用户在手机浏览器上测 live/fans 都是开着
-// VPN 的，直连大概率不行，所以 live 的片也走中转，不走直链）。
-// 注意：missav-hls 白名单只认 surrit，live 的视频 host 须先加进白名单
-// 才能走通（见 Worker 源码）；未加之前 live 线会回 403。
+// 播放地址：
+// - surrit.mrstcdn.store（fans）走 missav-hls 中转（Worker 能取到、能改写分片，BBTU-123 真机已验）。
+// - c.surrit.com（.live）不走中转：Worker 在 Cloudflare 出口取不到它（恒 302 回源，
+//   播放器跟 302 后丢了 Referer，c.surrit.com 拒掉 → “视频加载失败”）。
+//   直链 + play() 自带的 Referer: missav.live 直达，播放器直接带 Referer 取 c.surrit.com。
 function playUrlFor(url) {
-  return toWorker(String(url || ''));
+  const u = String(url || '');
+  let host = '';
+  try { host = new URL(u).hostname.toLowerCase(); } catch (e) { host = ''; }
+  if (host === 'c.surrit.com' || host.endsWith('.c.surrit.com')) return u;
+  return toWorker(u);
 }
 
 // 从详情页地址反推其站 host（供播放 Referer/Origin 用）。
