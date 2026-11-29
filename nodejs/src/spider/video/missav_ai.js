@@ -304,11 +304,64 @@ async function home() {
   return { class: CLASSES };
 }
 
+// JavDB 列表解析（照 AVDB 的 parseJavdbList 抄结构）：
+// <div class="item"><a href="/v/<vid>"><img src="https://c0.jdbstatic.com/covers/..">
+// <div class="video-title"><strong>番号</strong> 标题</div><div class="meta">日期</div>
+function parseJavdbItems(html) {
+  const out = [];
+  if (!html) return out;
+  const blocks = String(html).split('<div class="item">');
+  for (let i = 1; i < blocks.length; i++) {
+    const b = blocks[i];
+    const hm = b.match(/<a href="\/v\/([A-Za-z0-9]+)"/);
+    if (!hm) continue;
+    const vid = hm[1];
+    const tm = b.match(/<div class="video-title"><strong>([^<]*)<\/strong>([^<]*)<\/div>/);
+    const code = tm ? cleanText(tm[1]) : '';
+    const rest = tm ? cleanText(tm[2]) : '';
+    if (!code) continue;
+    const pm = b.match(/<img[^>]*(?:data-src|src)\s*=\s*"(https:\/\/c0\.jdbstatic\.com\/[^"]+)"/)
+      || b.match(/(https:\/\/c0\.jdbstatic\.com\/covers\/[^"\s]+)/);
+    const poster = pm ? pm[1] : ('https://c0.jdbstatic.com/covers/' + vid.slice(0, 2).toLowerCase() + '/' + vid + '.jpg');
+    const dm = b.match(/<div class="meta">\s*([^<]*?)\s*<\/div>/);
+    const date = dm ? cleanText(dm[1]) : '';
+    const title = rest ? code + ' ' + rest : code;
+    out.push({ code, title, poster, date });
+  }
+  return out;
+}
+
+// 列表主路：JavDB（探针证实手机蜘蛛能通，200）。JavDB 首页即新片，
+// 番号+标题都有；卡片指回 .ai 详情页（播放在详情里再想办法），
+// 封面用 JavDB 原图（c0.jdbstatic.com，与 JavDB 同域，手机能通）。
+async function fetchJavdbList() {
+  try {
+    const r = await req.get('https://javdb581.com/', { headers: { 'User-Agent': UA }, timeout: 20000, responseType: 'text', transformResponse: [(d) => d] });
+    const t = typeof r.data === 'string' ? r.data : '';
+    if (!t || t.length < 5000 || t.includes('Just a moment')) return [];
+    const items = parseJavdbItems(t);
+    return items.map((it) => {
+      const c = String(it.code || '').toLowerCase();
+      return {
+        vod_id: HOST + '/cn/' + c,
+        vod_name: it.title,
+        vod_pic: it.poster,
+        vod_remarks: it.date || '',
+      };
+    });
+  } catch (e) { return []; }
+}
+
 async function category(reqIn) {
   const body = reqIn?.body || {};
   const id = String(body.id || '').trim();
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   if (!id) return { page, pagecount: page, limit: 12, total: 0, list: [] };
+  // 主路：JavDB 新片（.ai 直取已坐实走不通，探针证实 JavDB 通）。
+  const jlist = await fetchJavdbList();
+  if (jlist.length) {
+    return { page, pagecount: 1, limit: jlist.length, total: jlist.length, list: jlist };
+  }
   const path = '/' + id.replace(/^\/+/, '') + (page > 1 ? '?page=' + page : '');
   const { html, host, diag } = await fetchPage(path);
   const list = parseCards(html, host || HOST);
