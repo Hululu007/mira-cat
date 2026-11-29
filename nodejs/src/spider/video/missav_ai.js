@@ -14,6 +14,12 @@ const KEY = 'py_missav_ai';
 const NAME = 'MissAV AI';
 const HOST = 'https://missav.live';
 const HOST_FANS = 'https://missav.fans';
+// 现铸列表：Vercel 经 jina 现取 .live 列表（2026-11-30 实测通；CF 直接取 403、CF 经 jina 429、fans 列表与 .live 对不上）。
+const LIVE_API = 'https://missav-cover-vercel-acme-a76e1.vercel.app/api/jina';
+// 已知的 .live 播单（用户发详情源码解出）：只 SABA-996 一部；其余走 fans 详情现解。
+const M3U8_MAP = {
+  'saba-996': 'https://c.surrit.com/2a572447-f785-43b6-8d1f-9132f161ba56/720p/video.m3u8',
+};
 const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
 const MISSAV_FETCH = 'https://missav-fetch.li768435813.workers.dev';
 const MISSAV_HLS = 'https://missav-hls.li768435813.workers.dev';
@@ -414,7 +420,26 @@ async function category(reqIn) {
   const id = String(body.id || '').trim();
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   if (!id) return { page, pagecount: page, limit: 12, total: 0, list: [] };
-  // 列表读数据文件（去码类优先：无码流出在前）。
+  // 现铸：Vercel + jina 现取 .live 列表（不预扒、不烧额度；新内容打开即有）。
+  try {
+    const r = await req.get(LIVE_API + '?p=' + encodeURIComponent('/' + id.replace(/^\/+/, '')) + '&page=' + page, { headers: pageHeaders(), timeout: 25000 });
+    const t = typeof r.data === 'string' ? r.data : JSON.stringify(r.data || '');
+    const j = JSON.parse(t);
+    if (j && Array.isArray(j.list) && j.list.length) {
+      const list = j.list.map((it) => {
+        const c = String(it.code || '').toLowerCase();
+        return {
+          vod_id: it.detail || (HOST + '/cn/' + c),
+          vod_name: it.title || it.code || c,
+          vod_pic: COVER_PROXY + encodeURIComponent('https://d.surrit.com/' + c + '/cover-t.jpg'),
+          vod_remarks: it.code || '',
+        };
+      });
+      const pagecount = Math.max(page, parseInt(j.pagecount, 10) || page);
+      return { page, pagecount, limit: list.length, total: pagecount * 12, list };
+    }
+  } catch (e) {}
+  // 回落：读 GitHub 数据文件快照（现铸失败时用旧数据顶着）。
   const data = await fetchLiveData();
   if (data && data.lists) {
     const key = listKeyForId(id);
@@ -488,8 +513,20 @@ async function detail(reqIn) {
   const id = String(Array.isArray(body.id) ? body.id[0] : body.id || '').trim();
   if (!id) return { list: [] };
   const detailUrl = absUrl(id);
-  // 优先查数据文件里的 m3u8（浏览器扒来的，不用现取 .live）。
+  // 优先查已知的 .live 播单（SABA-996 常量；用户新发的详情源码解出的播单仍进数据文件 m3u8 段）。
   const code = codeFromDetailUrl(detailUrl);
+  const knownM3u8 = (code && M3U8_MAP[code]) || '';
+  if (knownM3u8) {
+    const vod = {
+      vod_id: detailUrl,
+      vod_name: code.toUpperCase(),
+      vod_pic: COVER_PROXY + encodeURIComponent('https://d.surrit.com/' + code + '/cover-t.jpg'),
+      vod_content: '',
+      vod_play_from: NAME,
+      vod_play_url: '720P$' + detailUrl + '@@' + playUrlFor(knownM3u8),
+    };
+    return { list: [vod] };
+  }
   if (code) {
     const data = await fetchLiveData();
     const m3u8 = data && data.m3u8 ? data.m3u8[code] : '';
