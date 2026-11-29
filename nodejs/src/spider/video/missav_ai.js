@@ -1,5 +1,5 @@
-// MissAV AI — missav.ai 镜像版（2026-11-29 用户令：fans 好多播不了，.ai 全能播，写成源）。
-// 以 missav.ai 为主站（用户真机：.ai 全部内容能播；VM/Worker 取 .ai 被 CF 拦，手机直连是正路）。
+// MissAV AI — missav.live 镜像版（2026-11-29 用户令：fans 好多播不了，.ai 全能播，写成源）。
+// 以 missav.live 为主站（用户真机：.ai 全部内容能播；VM/Worker 取 .ai 被 CF 拦，手机直连是正路）。
 // 封面：走 missav-cover Worker 代理（2026-11-28 真机：d.surrit 直链全灭，
 // 手机到不了 d.surrit；Worker 侧 d.surrit 也 525，http 回落救不了；
 // 只有 fourhoi 能通，故封面先统一回 fourhoi、再包 Worker 代理。
@@ -7,13 +7,13 @@
 // 取页：只走 .ai，无回落。① App 原生 fetch（iOS 原生网络，Safari 指纹，最可能过 CF）
 // ② req 直连 ③ missav-fetch Worker 兜底；三路都带全套 Safari 请求头。
 // 播放：详情 packed JS 解出分档 m3u8，统一走 missav-hls 中转（BBTU-123 真机已验）。
-// 源站：只走 https://missav.ai（中文 /cn/），无回落。
+// 源站：只走 https://missav.live（中文 /cn/），无回落。
 import req from '../../util/req.js';
 import * as cheerio from 'cheerio';
 
 const KEY = 'py_missav_ai';
 const NAME = 'MissAV AI';
-const HOST = 'https://missav.ai';
+const HOST = 'https://missav.live';
 const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
 const MISSAV_FETCH = 'https://missav-fetch.li768435813.workers.dev';
 const MISSAV_HLS = 'https://missav-hls.li768435813.workers.dev';
@@ -90,7 +90,7 @@ function fixCover(u) {
   return COVER_PROXY + encodeURIComponent(u);
 }
 
-// 取页：只走 missav.ai（先直连、再走 missav-fetch Worker），无任何回落。
+// 取页：只走 missav.live（先直连、再走 missav-fetch Worker），无任何回落。
 // 用户 2026-11-29 令：去掉 fans 回落，否则测不出 .ai 到底行不行。
 // 只认真 HTML；CF 验证页与空串都算失败。
 // 返回 { html, host, diag }，diag 记录每路结果（供“暂无数据”时诊断卡用）。
@@ -152,7 +152,7 @@ async function probeSources() {
   } catch (e) { out.push('JavDB:错'); }
   // sitemap（.ai 唯一不拦的口，视频网址清单）
   try {
-    const r = await req.get('https://missav.ai/sitemap.xml', { headers: { 'User-Agent': UA2 }, timeout: 15000, responseType: 'text', transformResponse: [(d) => d] });
+    const r = await req.get('https://missav.live/sitemap.xml', { headers: { 'User-Agent': UA2 }, timeout: 15000, responseType: 'text', transformResponse: [(d) => d] });
     const t = typeof r.data === 'string' ? r.data : '';
     out.push('sitemap:' + (r.status || '?') + (t && t.includes('sitemap') ? '真' : '假'));
   } catch (e) { out.push('sitemap:错'); }
