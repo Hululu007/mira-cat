@@ -4,9 +4,8 @@
 // 手机到不了 d.surrit；Worker 侧 d.surrit 也 525，http 回落救不了；
 // 只有 fourhoi 能通，故封面先统一回 fourhoi、再包 Worker 代理。
 // 老片封面 fourhoi 有 → 能出；新片封面 fourhoi 缺 → 仍不出，待找新源）。
-// 取页：只走 .ai，无回落。① App 原生 fetch（iOS 原生网络，Safari 指纹，最可能过 CF）
-// ② req 直连 ③ missav-fetch Worker 兜底；三路都带全套 Safari 请求头。
-// 播放：详情 packed JS 解出分档 m3u8，统一走 missav-hls 中转（BBTU-123 真机已验）。
+// 取页：列表读 GitHub 数据文件；详情先查文件 m3u8，再取 fans 同码详情（.live 直取被 CF 拦）。
+// 播放：详情 packed JS 解出分档 m3u8；surrit 走 missav-hls 中转，c.surrit.com / c-surrit.mrstcdn.store 走 Vercel。
 // 源站：只走 https://missav.live（中文 /cn/），无回落。
 import req from '../../util/req.js';
 import * as cheerio from 'cheerio';
@@ -14,6 +13,7 @@ import * as cheerio from 'cheerio';
 const KEY = 'py_missav_ai';
 const NAME = 'MissAV AI';
 const HOST = 'https://missav.live';
+const HOST_FANS = 'https://missav.fans';
 const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
 const MISSAV_FETCH = 'https://missav-fetch.li768435813.workers.dev';
 const MISSAV_HLS = 'https://missav-hls.li768435813.workers.dev';
@@ -257,10 +257,12 @@ function extractTracks(html) {
   const urls = up.match(/https?:\/\/[^\s'"<>]+\.m3u8/g) || [];
   const seen = {};
   const out = [];
+  // 档位两种写法：旧 720p/video.m3u8；新 1280x720/video.m3u8（fans 新片，2026-11-30 实测 ARA-587）。
+  const sizeMap = { '1920x1080': '1080p', '1280x720': '720p', '842x480': '480p', '640x360': '360p', '3840x2160': '2160p' };
   for (const u of urls) {
-    const m = u.match(/\/(1080p|720p|480p|360p|2160p)\/video\.m3u8$/);
+    const m = u.match(/\/(1080p|720p|480p|360p|2160p|1920x1080|1280x720|842x480|640x360|3840x2160)\/video\.m3u8$/);
     if (!m) continue;
-    const res = m[1];
+    const res = sizeMap[m[1]] || m[1];
     if (seen[res]) continue;
     seen[res] = true;
     out.push({ res, url: u });
@@ -294,6 +296,10 @@ function playUrlFor(url) {
   try { host = new URL(u).hostname.toLowerCase(); } catch (e) { host = ''; }
   if (host === 'c.surrit.com' || host.endsWith('.c.surrit.com')) {
     return VERCEL_HLS + '/api/m3u8?u=' + encodeURIComponent(u) + '&r=' + encodeURIComponent('https://missav.live/');
+  }
+  // c-surrit.mrstcdn.store（fans 新片）：Worker 取不到（CF 525），走 Vercel（2026-11-30 实测：播单 200/309KB、分片 200/90KB 首字节 0x47）。
+  if (host === 'c-surrit.mrstcdn.store' || host.endsWith('.c-surrit.mrstcdn.store')) {
+    return VERCEL_HLS + '/api/m3u8?u=' + encodeURIComponent(u) + '&r=' + encodeURIComponent('https://missav.fans/');
   }
   return toWorker(u);
 }
@@ -451,6 +457,32 @@ async function category(reqIn) {
   return { page, pagecount, limit: list.length || 12, total: pagecount * 12, list };
 }
 
+// 详情回落：取 fans 同码详情页（.live 直取被 CF 拦时用；fans 手机 req 能通，missav.js 同款路）。
+// 先试原 path（含 -uncensored-leak 等后缀），无轨再试纯番号 path。
+async function fetchFansDetail(path, code) {
+  const headers = pageHeaders();
+  const paths = [path];
+  if (code) {
+    const plain = '/cn/' + String(code).toLowerCase();
+    if (plain !== path) paths.push(plain);
+  }
+  for (const p of paths) {
+    // ① fans 直连
+    try {
+      const r = await req.get(HOST_FANS + p, { headers, timeout: 20000 });
+      const t = typeof r.data === 'string' ? r.data : '';
+      if (isRealHtml(t)) return t;
+    } catch (e) {}
+    // ② fans 经 missav-fetch Worker
+    try {
+      const r = await req.get(MISSAV_FETCH + '/?u=' + encodeURIComponent(HOST_FANS + p), { headers, timeout: 20000 });
+      const t = typeof r.data === 'string' ? r.data : '';
+      if (isRealHtml(t)) return t;
+    } catch (e) {}
+  }
+  return '';
+}
+
 async function detail(reqIn) {
   const body = reqIn?.body || {};
   const id = String(Array.isArray(body.id) ? body.id[0] : body.id || '').trim();
@@ -473,14 +505,25 @@ async function detail(reqIn) {
       return { list: [vod] };
     }
   }
-  // 没命中时回落直取 .live 详情（大概率仍被拦，仅作兜底）。
+  // 没命中时回落：先取 fans 同码详情（.live 直取被 CF 拦；fans 手机 req 能通）。
+  // 有轨才用 fans 页，无轨再走 .live 兜底。
   let path = detailUrl;
   const hp = detailUrl.indexOf('://');
   if (hp >= 0) {
     const slash = detailUrl.indexOf('/', hp + 3);
     path = slash >= 0 ? detailUrl.slice(slash) : '/';
   }
-  const { html, host } = await fetchPage(path);
+  let html = '';
+  let host = '';
+  const fansHtml = await fetchFansDetail(path, code);
+  if (fansHtml && extractTracks(fansHtml).length) {
+    html = fansHtml;
+    host = HOST_FANS;
+  } else {
+    const r = await fetchPage(path);
+    html = r.html;
+    host = r.host;
+  }
   const pageHost = host || hostOfDetailUrl(detailUrl);
   const $ = cheerio.load(html || '');
   const name = cleanText($('meta[property="og:title"]').attr('content')) || cleanText($('title').text());
