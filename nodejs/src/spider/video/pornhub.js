@@ -694,7 +694,9 @@ async function fetchModelApiPage(entry, page) {
   if (!kw) return [];
   const sn = normName(entry.name);
   const term = normName(t(entry.name).replace(/[-_](model|official)$/i, ''));
-  const useTitle = term.length >= 3;
+  // 标题过滤阈值 6：单字短名是通用词，标题一律误捡
+  // （kitty -> hello kitty、GTA Kitty、Kitty Chow 全是错片）。
+  const useTitle = term.length >= 6;
   const apiPage = Math.max(1, page - 1);
   const u = 'https://www.pornhub.com/webmasters/search?search=' + encodeURIComponent(kw) + '&page=' + apiPage + '&ordering=newest';
   const urls = [u, WORKER + '/?u=' + encodeURIComponent(u)];
