@@ -166,6 +166,9 @@ async function detailApi(rid) {
   return {};
 }
 function flvUrl(sid) { return "http://" + "x." + BY_CDN_SUFFIX + "/live/" + sid + ".flv"; }
+// KSPlayer 修（2026-12-01）：RTMP 直出。HTTP-FLV 直播流 KSPlayer 出首帧后卡住
+// （MPV 正常），RTMP 是 API 原始格式，时序/流控由协议保证，KSPlayer 更稳。
+function rtmpUrl(sid) { return "rtmp://" + "x." + BY_CDN_SUFFIX + "/live/" + sid; }
 function rtmpToFlv(url) {
   if (!url || url.indexOf("rtmp://") !== 0) return "";
   const rest = url.slice(7);
@@ -236,24 +239,23 @@ async function moonscapManifest(m3u8Url) {
   } catch (e) { return null; }
 }
 async function resolveStream(rid) {
-  // 1. 内置表（收费房也直接拼 FLV）
-  if (BY_IDMAP[rid]) return flvUrl(BY_IDMAP[rid]);
+  // 1. 内置表（收费房也直接拼流）
+  if (BY_IDMAP[rid]) return rtmpUrl(BY_IDMAP[rid]);
   // 2. 运行时学到的映射
-  if (_btmap[rid]) return flvUrl(_btmap[rid]);
+  if (_btmap[rid]) return rtmpUrl(_btmap[rid]);
   // 3. 详情接口
   const det = await detailApi(rid);
   if (!det || !Object.keys(det).length) return '';
   if (det.yunceng) {
     const rv = t(det.real_room_id || '').replace(/\s/g, '');
-    if (/^\d+$/.test(rv)) { _btmap[rid] = rv; return flvUrl(rv); }
+    if (/^\d+$/.test(rv)) { _btmap[rid] = rv; return rtmpUrl(rv); }
     // real_room_id 无效时落到 play_url 继续试
   }
   const url = t(det.play_url || '');
   const etype = t(det.encrypt_type || '').toLowerCase();
   if (!url || etype === "agora") return '';
   if (url.indexOf("rtmp://") === 0) {
-    const flv = rtmpToFlv(url);
-    return flv || url;
+    return url;
   }
   if (url.indexOf(".m3u8") >= 0) {
     if (url.indexOf(":887") >= 0 || etype === "xnm" || etype === "inter_encrypt") {
