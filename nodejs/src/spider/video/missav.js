@@ -422,22 +422,39 @@ async function category(reqIn) {
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   if (!id) return { page, pagecount: page, limit: 12, total: 0, list: [] };
   // 现铸：Vercel + jina 现取 .live 列表（不预扒、不烧额度；新内容打开即有）。
+  // 每滑 24 条（2026-12-01）：API 每页只回 12 条，App 第 N 页并行取 API
+  // 第 2N-1、2N 页合并去重，pagecount 对半。两腿并行，总耗时取最慢一腿。
   try {
-    const r = await req.get(LIVE_API + '?p=' + encodeURIComponent('/' + id.replace(/^\/+/, '')) + '&page=' + page, { headers: pageHeaders(), timeout: 25000 });
-    const t = typeof r.data === 'string' ? r.data : JSON.stringify(r.data || '');
-    const j = JSON.parse(t);
-    if (j && Array.isArray(j.list) && j.list.length) {
-      const list = j.list.map((it) => {
-        const c = String(it.code || '').toLowerCase();
-        return {
-          vod_id: it.detail || (HOST + '/cn/' + c),
-          vod_name: it.title || it.code || c,
-          vod_pic: COVER_PROXY + encodeURIComponent('https://d.surrit.com/' + c + '/cover-t.jpg'),
-          vod_remarks: it.code || '',
-        };
-      });
-      const pagecount = Math.max(page, parseInt(j.pagecount, 10) || page);
-      return { page, pagecount, limit: list.length, total: pagecount * 12, list };
+    const apiPages = [page * 2 - 1, page * 2];
+    const rs = await Promise.all(apiPages.map(async (ap) => {
+      try {
+        const r = await req.get(LIVE_API + '?p=' + encodeURIComponent('/' + id.replace(/^\/+/, '')) + '&page=' + ap, { headers: pageHeaders(), timeout: 25000 });
+        const t = typeof r.data === 'string' ? r.data : JSON.stringify(r.data || '');
+        return JSON.parse(t);
+      } catch (e) { return null; }
+    }));
+    const seen = new Set();
+    const list = [];
+    let apiPagecount = 0;
+    for (const j of rs) {
+      if (j && Array.isArray(j.list)) {
+        apiPagecount = Math.max(apiPagecount, parseInt(j.pagecount, 10) || 0);
+        for (const it of j.list) {
+          const c = String(it.code || '').toLowerCase();
+          if (!c || seen.has(c)) continue;
+          seen.add(c);
+          list.push({
+            vod_id: it.detail || (HOST + '/cn/' + c),
+            vod_name: it.title || it.code || c,
+            vod_pic: COVER_PROXY + encodeURIComponent('https://d.surrit.com/' + c + '/cover-t.jpg'),
+            vod_remarks: it.code || '',
+          });
+        }
+      }
+    }
+    if (list.length) {
+      const pagecount = Math.max(page, Math.ceil((apiPagecount || page * 2) / 2));
+      return { page, pagecount, limit: list.length, total: pagecount * 24, list };
     }
   } catch (e) {}
   // 回落：读 GitHub 数据文件快照（现铸失败时用旧数据顶着）。
@@ -445,8 +462,8 @@ async function category(reqIn) {
   if (data && data.lists) {
     const key = listKeyForId(id);
     const items = data.lists[key] || data.lists.release || [];
-    // 分页：每页 12 条，按 page 切片（数据文件里一类有几百上千条）。
-    const perPage = 12;
+    // 分页：每页 24 条，按 page 切片（数据文件里一类有几百上千条）。
+    const perPage = 24;
     const total = items.length;
     const pagecount = Math.max(1, Math.ceil(total / perPage));
     const slice = items.slice((page - 1) * perPage, page * perPage);
