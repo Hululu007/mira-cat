@@ -664,6 +664,130 @@ async function fetchApiList(cat, page) {
   return [];
 }
 
+// ---- 热门模特翻页（2026-12-01）：之前 hm 分支写死回 pagecount: 1，
+// 等于告诉 App 只有一页，所有模特子分类都无法下滑加载。
+// 第 1 页仍走本人分区；第 2 页起走 webmasters API 按模特名搜索，
+// 过滤只留本人（pornstars 命中 或 标题含模特名，REX 1.0.8 同款：
+// pornstars 对 Diana Rider / 业余模特全空，只靠它回 0；
+// 标题不含名的仍干净结束），并对第 1 页去重（viewkey，比对链接形式）。
+// 无新内容时回空、pagecount 停在当前页，App 显示“没有更多了”。
+function normName(s) {
+  return String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+function viewkeyOf(u) {
+  const m = String(u || '').match(/viewkey=([a-z0-9]+)/i);
+  return m ? m[1].toLowerCase() : String(u || '').toLowerCase();
+}
+const _modelP1Seen = {};
+function rememberModelP1(slug, list) {
+  try {
+    const ids = new Set();
+    for (const it of list || []) { if (it && it.vod_id) ids.add(viewkeyOf(it.vod_id)); }
+    _modelP1Seen[String(slug || '').toLowerCase()] = { ids, at: Date.now() };
+    const keys = Object.keys(_modelP1Seen);
+    if (keys.length > 12) delete _modelP1Seen[keys[0]];
+  } catch (e) {}
+}
+async function fetchModelApiPage(entry, page) {
+  const slug = entry.slug;
+  const kw = t(entry.name).replace(/[-_]+/g, ' ').trim();
+  if (!kw) return [];
+  const sn = normName(entry.name);
+  const term = normName(t(entry.name).replace(/[-_](model|official)$/i, ''));
+  const useTitle = term.length >= 3;
+  const apiPage = Math.max(1, page - 1);
+  const u = 'https://www.pornhub.com/webmasters/search?search=' + encodeURIComponent(kw) + '&page=' + apiPage + '&ordering=newest';
+  const urls = [u, WORKER + '/?u=' + encodeURIComponent(u)];
+  const seen1 = _modelP1Seen[String(slug).toLowerCase()];
+  const p1ids = (seen1 && Date.now() - (seen1.at || 0) <= 600000) ? seen1.ids : null;
+  for (const url of urls) {
+    try {
+      const r = await req.get(url, { headers: { 'User-Agent': UA }, timeout: 15000, responseType: 'text', transformResponse: [(d) => d] });
+      const raw = typeof r.data === 'string' ? r.data : JSON.stringify(r.data || '');
+      let j;
+      try { j = JSON.parse(raw); } catch (e2) { continue; }
+      if (!j || !Array.isArray(j.videos) || !j.videos.length) continue;
+      const out = [];
+      for (const v of j.videos) {
+        const link = String((v && v.url) || '');
+        const title = clean((v && v.title) || '');
+        if (!link || !title) continue;
+        if (p1ids && p1ids.has(viewkeyOf(link))) continue;
+        let hit = false;
+        const ps = (v && v.pornstars) || [];
+        for (const p of ps) {
+          const pn = normName(p && p.pornstar_name);
+          if (!pn || !sn) continue;
+          if (pn === sn || pn.indexOf(sn) >= 0 || sn.indexOf(pn) >= 0) { hit = true; break; }
+        }
+        if (!hit && useTitle && normName(title).indexOf(term) >= 0) hit = true;
+        if (!hit) continue;
+        out.push({
+          vod_id: link,
+          vod_name: title,
+          vod_pic: proxyCover(String(v.default_thumb || '')),
+          vod_remarks: v.views ? String(v.views) + '次观看' : '',
+          vod_duration: String(v.duration || ''),
+        });
+      }
+      // 本路 API 有数据：过滤出多少就是多少；0 条时再走站内搜索兜底，
+      // 而不是直接断定无更多（业余模特 API 常回 0）。
+      if (out.length) return out;
+      return await fetchModelSearchPage(entry, apiPage, p1ids);
+    } catch (e3) { /* 换下一路 */ }
+  }
+  return [];
+}
+
+// 站内搜索 + 上传者过滤（fetchModelApiPage 的兜底）：
+// /video/search?search=<名> 的结果卡片带 usernameWrap，上传者=本人
+// 的才是她的片。实测 blondessa 搜索 p2 43 条新、comatozze 40 条新。
+// 用 cheerio 解析（猫源有 cheerio，比 REX 的正则稳）。
+async function fetchModelSearchPage(entry, apiPage, p1ids) {
+  const slug = entry.slug;
+  const kw = t(entry.name).replace(/[-_]+/g, ' ').trim();
+  if (!kw) return [];
+  const sn = normName(entry.name);
+  const html = await fetchHtml('/video/search?search=' + encodeURIComponent(kw) + '&page=' + Math.max(1, apiPage), 'list');
+  if (!html) return [];
+  const $ = cheerio.load(html);
+  const out = [];
+  $('li.videoBox').each((_, el) => {
+    const $el = $(el);
+    const href = $el.find('.phimage a.img').attr('href')
+      || $el.find('.title a').attr('href')
+      || $el.find('a[href*="view_video.php?viewkey="]').attr('href')
+      || '';
+    const name = $el.find('.title a').attr('title')
+      || $el.find('.title a').text().trim()
+      || $el.find('.phimage img').attr('alt')
+      || '';
+    if (!href || !name) return;
+    if (p1ids && p1ids.has(viewkeyOf(href))) return;
+    const $up = $el.find('.usernameWrap a').first();
+    const upHref = String($up.attr('href') || '');
+    const upText = t($up.text());
+    let upSlug = '';
+    const sm = upHref.match(/\/(?:model|pornstar|users|channels|members)\/([a-z0-9][a-z0-9_-]*)/i);
+    if (sm) upSlug = normName(sm[1]);
+    let hit = false;
+    if (upSlug && sn && (upSlug === sn || upSlug.indexOf(sn) >= 0 || sn.indexOf(upSlug) >= 0)) hit = true;
+    if (!hit && upText && sn && normName(upText) === sn) hit = true;
+    if (!hit) return;
+    const $img = $el.find('.phimage img').first();
+    let pic = $img.attr('src') || $img.attr('data-mediumthumb') || $img.attr('data-image') || $img.attr('data-src') || $img.attr('data-thumb') || $img.attr('data-original') || '';
+    if (pic.startsWith('//')) pic = 'https:' + pic;
+    out.push({
+      vod_id: href,
+      vod_name: name,
+      vod_pic: proxyCover(pic),
+      vod_remarks: $el.find('.views').text().trim() || '',
+      vod_duration: $el.find('.duration').text().trim() || '',
+    });
+  });
+  return out;
+}
+
 async function home(e) {
   return {
     class: CATEGORIES,
@@ -685,15 +809,22 @@ async function category(e) {
     let model = flt.model;
     if (model && typeof model === 'object') model = model.value || model.v || '';
     model = t(model);
-    if (!HOT_MODELS.some((m) => m.slug === model)) model = 'comatozze';
-    const html = await fetchHtml('/model/' + model, 'list');
-    const list = parseModelList(html);
-    // 模特页无翻页链接，只有一页内容。
+    const entry = HOT_MODELS.find((m) => m.slug === model) || HOT_MODELS[0];
+    model = entry.slug;
     // 注意：category 回包里不要带 filter 字段——筛选卡片只由 home() 下发，
     // App 点卡片后靠 home() 的 filter 续显；上一版回 filter: [] 等于
     // 告诉 App“本分类无筛选”，卡片一点就消失且不再回来（5LXTV 同款做法：
     // category 只回 page/pagecount/list，不带 filter）。
-    return { page: 1, pagecount: 1, list };
+    if (page === 1) {
+      const html = await fetchHtml('/model/' + model, 'list');
+      const list = parseModelList(html);
+      rememberModelP1(model, list);
+      // 有内容就告诉 App 还有第 2 页（之前写死 pagecount: 1 是
+      // 所有模特子分类都只有一页的根因）。
+      return { page: 1, pagecount: list.length ? 2 : 1, list };
+    }
+    const list = await fetchModelApiPage(entry, page);
+    return { page, pagecount: list.length ? page + 1 : page, list };
   }
   const html = await fetchHtml(categoryPath(id, page), 'list');
   let list = html ? parseList(html) : [];
