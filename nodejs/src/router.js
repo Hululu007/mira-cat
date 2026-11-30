@@ -104,6 +104,7 @@ import javheo from './spider/video/py_javheo.js';
 import javmove from './spider/video/py_javmove.js';
 import av77 from './spider/video/py_av77.js';
 import anysex from './spider/video/py_anysex.js';
+import baoyu from './spider/video/baoyu.js';
 import beeg from './spider/video/py_beeg.js';
 import javday from './spider/video/py_javday.js';
 import manko from './spider/video/py_manko.js';
@@ -156,6 +157,7 @@ const spiders = [
     avjoy,
     avporn,
     hyjx0817,
+    baoyu,
     beeg,
     bigbuttshub,
     brazz,
