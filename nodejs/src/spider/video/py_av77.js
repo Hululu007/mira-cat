@@ -296,6 +296,15 @@ function parseMaster(text, base) {
 // 取主播单：Worker 腿优先（手机到 Worker 稳定，Worker 服务端取 pl3），
 // 直连 pl3 只作回落。Worker 回主播单（变体地址已是 Worker /m3u8）或媒体播单（单档已展平）。
 async function fetchMasterVariants(master, durl) {
+  // 直连腿：手机直取 surrit 主播单（pl3 域名被 surrit CF 拦，2026-12-02 实测）
+  try {
+    const dtxt = await getHtml(master, { Referer: 'https://missav.ws/' }, 20000);
+    if (dtxt && dtxt.indexOf('#EXTM3U') >= 0) {
+      const dv = parseMaster(dtxt, master);
+      if (dv.length) return dv;
+      if (dtxt.indexOf('#EXTINF') >= 0) return [{ label: '原画', url: master }];
+    }
+  } catch (e) {}
   const wurl = hlsWrap(pl3wrap(master));
   try {
     const wtxt = await getHtml(wurl, { Referer: durl }, 20000);
@@ -492,7 +501,15 @@ async function detail(reqIn) {
       // surrit / slv / krevonix 主播单：走 pl3 取一次，按实测档位出线。
       const variants = await fetchMasterVariants(srcs.master, durl);
       if (variants.length) {
-        for (const v of variants) lines.push(v.label + '$' + hlsWrap(v.url) + '@' + durl);
+        for (const v of variants) {
+          // surrit 变体直连出线（missav.ws Referer 在 play 里带）；Worker(pl3) 作回落线
+          if (/surrit\.com|mrstcdn\.store/i.test(v.url)) {
+            lines.push(v.label + '$' + v.url + '@' + durl);
+            lines.push(v.label + '代理$' + hlsWrap(pl3wrap(v.url)) + '@' + durl);
+          } else {
+            lines.push(v.label + '$' + hlsWrap(v.url) + '@' + durl);
+          }
+        }
       } else {
         const single = srcs.v1280 || srcs.v842 || '';
         if (single) {
@@ -538,7 +555,7 @@ async function play(reqIn) {
   return subAttach({
     parse: 0,
     url,
-    header: { 'User-Agent': UA, 'Referer': HOST + '/' },
+    header: { 'User-Agent': UA, 'Referer': /surrit\.com|mrstcdn\.store/i.test(url) ? 'https://missav.ws/' : HOST + '/' },
   }, subsP);
 }
 
