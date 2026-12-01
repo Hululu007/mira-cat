@@ -229,10 +229,125 @@ const MAKER_FALLBACK = [
   { n: 'Das!', v: 'makers/das' }, { n: 'Fitch', v: 'makers/fitch' }, { n: 'Wanz Factory', v: 'makers/wanz-factory' },
 ];
 
+// 演员中文名对照（热门前100，番号桥接核对；表外演员回退英文名）
+const ACTRESS_CN = {
+  'ai-uehara': '上原亚衣',
+  'aika-yamagishi': '山岸逢花',
+  'aizawa-miyu': '逢泽美优',
+  'akari-minase': '皆濑明里',
+  'akari-mitani': '美谷朱里',
+  'alice-nanase': '七濑爱丽丝',
+  'alice-otsu': '乙爱丽丝',
+  'amiri-saito': '斋藤亚美里',
+  'angel-moe': '天使萌',
+  'anri-okita': '冲田杏梨',
+  'aoi-ibuki': '葵伊吹',
+  'aozora-hikari': '青空光',
+  'arina-hashimoto': '新有菜',
+  'asahi-mizuno': '水野朝阳',
+  'aya-konami': '凉宫遥香',
+  'eimi-fukada': '深田咏美',
+  'haruyo-mocha': '春阳萌香',
+  'hazuki-noa': '羽月乃苍',
+  'hebei-ayaka': '河北彩花',
+  'hibiki-ohtsuki': '大槻响',
+  'hikaru-miyanishi': '宫西光',
+  'hinako-mori': '森日向子',
+  'honjo-bell': '本庄铃',
+  'honoka-tsujii': '辻井穗香',
+  'ichika-hoshimiya': '星宫一花',
+  'ichika-matsumoto': '松本一香',
+  'jinguji-nao': '神宫寺奈绪',
+  'kaede-fua': '枫芙爱',
+  'kaede-karen': '枫可怜',
+  'kana-momonogi': '桃乃木香奈',
+  'kana-morisawa-kanako-iioka': '森泽佳奈',
+  'kanna-misaki': '美咲佳奈',
+  'karen-yuzuriha': '楪可怜',
+  'kasumi-tsukino': '月野香澄',
+  'kinoshita-himari-hanazawa-himari': '木下日葵',
+  'kominato-yotsuba': '小凑四叶',
+  'koyoi-konan': '小宵虎南',
+  'kui-sunao': '九井苏娜欧',
+  'lima-arai': '新井莉麻',
+  'louisa-tsukizuki': '都月琉纱',
+  'mai-tsubasa': '翼舞',
+  'mary-tachibana': '橘玛丽',
+  'meguri-minoshima': '美之岛巡',
+  'mei-itsukaichi': '五日市芽衣',
+  'mei-miyajima': '宫岛芽衣',
+  'mei-satsuki': '沙月芽衣',
+  'mei-washio': '鹫尾芽衣',
+  'mia-nanasawa': '七泽美亚',
+  'mina-kitano': '北野未奈',
+  'minami-aizawa': '相泽南',
+  'minazuki-hikaru': '皆月光',
+  'mitsuha-chiharu': '三叶千春',
+  'mitsuri-nagahama': '长滨蜜里',
+  'miu-shiramine': '白峰美羽',
+  'miura-sakura': '水卜樱',
+  'mizubata-asami': '水端麻美',
+  'mizuki-yayoi-1': '弥生美月',
+  'momo-sakurazora': '樱空桃',
+  'momona-koibuchi': '恋渕桃菜',
+  'nana-yagi': '八木奈奈',
+  'nanami-tina': '七海蒂娜',
+  'nanatsumori-riri': '七森莉莉',
+  'nao-satsuki-1': '彩月七绪',
+  'nene-tanaka': '田中宁宁',
+  'nene-yoshitaka': '吉高宁宁',
+  'niimura-akari': '新村晶',
+  'non-kobana': '小花暖',
+  'perfume': '香水纯',
+  'poop-1': 'うんぱい',
+  'rara-anzai': '安斋拉拉',
+  'rei-kamiki': '神木丽',
+  'riho-fujimori': '藤森里穗',
+  'ririko-kinoshita': '木下凛凛子',
+  'rokka-ono': '小野六花',
+  'sarina-momonaga': '百永纱里奈',
+  'satsuki-ena': '沙月惠奈',
+  'sayama-love': '佐山爱',
+  'shinoda-yu': '篠田优',
+  'shirakami-sakika': '白上咲花',
+  'sumire-kuramoto': '仓本菫',
+  'suzume-mino': '美乃雀',
+  'suzumori-remu': '凉森玲梦',
+  'suzumura-airi': '铃村爱里',
+  'tour-megu-fujiura': '藤浦惠',
+  'tsubaki-sannomiya': '三宫椿',
+  'tsukasa-aoi': '葵司',
+  'umi-yakake': '八挂海',
+  'waka-misono': '美园和花',
+  'walnut-sakura': '胡桃樱花',
+  'yamate-pear-love': '山手梨爱',
+  'yamitsu-rin': '八蜜凛',
+  'yua-mikami': '三上悠亚',
+  'yui-hatano': '波多野结衣',
+  'yui-tenma': '天马唯',
+  'yuika-onozaka': '小野坂唯香',
+  'yuko-ono': '小野夕子',
+  'yumeno-aika': '梦乃爱华',
+  'yuna-ogura': '小仓由菜',
+  'yuria-yoshine': '吉根由莉爱',
+};
+function actressCnName(slug, fallback) {
+  return ACTRESS_CN[slug] || fallback || slug;
+}
+function actressSlugOfName(name) {
+  const wd = t(name);
+  if (!wd) return '';
+  for (const slug in ACTRESS_CN) {
+    if (ACTRESS_CN[slug] === wd) return slug;
+  }
+  const low = wd.toLowerCase().replace(/\s+/g, '-');
+  if (ACTRESS_CN[low]) return low;
+  return '';
+}
 const ACTRESS_FALLBACK = [
-  { n: 'Yui Hatano', v: 'actresses/yui-hatano' }, { n: 'Shinoda Yu', v: 'actresses/shinoda-yu' },
-  { n: 'Hibiki Ohtsuki', v: 'actresses/hibiki-ohtsuki' }, { n: 'Hamazaki Mao', v: 'actresses/hamazaki-mao' },
-  { n: 'Ichika Matsumoto', v: 'actresses/ichika-matsumoto' }, { n: 'Aika', v: 'actresses/aika' },
+  { n: '神木丽', v: 'actresses/rei-kamiki' }, { n: '枫可怜', v: 'actresses/kaede-karen' },
+  { n: '河北彩花', v: 'actresses/hebei-ayaka' }, { n: '桃乃木香奈', v: 'actresses/kana-momonogi' },
+  { n: '森日向子', v: 'actresses/hinako-mori' }, { n: '北野未奈', v: 'actresses/mina-kitano' },
 ];
 const SERIES_FALLBACK = [
   { n: '杂技性爱！', v: 'series/sex' }, { n: '豪华电视', v: 'series/luxury-tv' },
@@ -289,7 +404,7 @@ function parseActressChips(html) {
     if (seen[slug]) continue;
     seen[slug] = 1;
     const name = t(m[2].replace(/<[^>]+>/g, ' ')) || slug;
-    out.push({ n: name, v: 'actresses/' + slug });
+    out.push({ n: actressCnName(slug, name), v: 'actresses/' + slug });
   }
   return out;
 }
@@ -310,7 +425,7 @@ function parseSeriesChips(html) {
 }
 
 // 并行分批取多页（每批 20 页），合并去重
-async function fetchDimPages(dim, parseFn, maxPages) {
+async function fetchDimPages(dim, parseFn, maxPages, maxItems) {
   const out = [];
   const seen = {};
   const add = (html) => {
@@ -321,32 +436,34 @@ async function fetchDimPages(dim, parseFn, maxPages) {
     });
     return added;
   };
+  const sep = dim.indexOf('?') >= 0 ? '&' : '?';
   const first = await fetchHtml('/' + LANG + '/' + dim);
   add(first);
   const total = Math.min(maxPageOf(first || ''), maxPages);
   const rest = [];
   for (let p = 2; p <= total; p++) rest.push(p);
   for (let i = 0; i < rest.length; i += 20) {
+    if (maxItems && out.length >= maxItems) break;
     const batch = rest.slice(i, i + 20);
     const pages = await Promise.all(batch.map((p) =>
-      fetchHtml('/' + LANG + '/' + dim + '?page=' + p).catch(() => '')
+      fetchHtml('/' + LANG + '/' + dim + sep + 'page=' + p).catch(() => '')
     ));
     pages.forEach(add);
   }
-  return out;
+  return maxItems ? out.slice(0, maxItems) : out;
 }
 
 let taxRefreshP = null;
 
 async function refreshSlowDims() {
-  try {
-    const [ac, se] = await Promise.all([
-      fetchDimPages('actresses', parseActressChips, 100).catch(() => []),
-      fetchDimPages('series', parseSeriesChips, 100).catch(() => []),
-    ]);
-    if (ac.length > 50) taxCache.actresses = ac;
-    if (se.length > 50) taxCache.series = se;
-  } catch (e) {}
+  // 各维度取完即生效，不等最慢的那个
+  const p1 = fetchDimPages('actresses?sort=favorited', parseActressChips, 6, 100)
+    .then((ac) => { if (ac.length > 50) taxCache.actresses = ac; })
+    .catch(() => {});
+  const p2 = fetchDimPages('series', parseSeriesChips, 100)
+    .then((se) => { if (se.length > 50) taxCache.series = se; })
+    .catch(() => {});
+  await Promise.all([p1, p2]);
 }
 
 async function refreshTaxonomy() {
@@ -490,6 +607,17 @@ async function search(reqIn) {
   const wd = String(body.wd || '').trim();
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   if (!wd) return { page, pagecount: page, limit: PAGE_SIZE, total: 0, list: [] };
+  // 点演员名（中文名或英文名）直接进她的影片列表，分页取完
+  const actSlug = actressSlugOfName(wd);
+  if (actSlug) {
+    const ahtml = await fetchHtml('/' + LANG + '/actresses/' + actSlug + (page > 1 ? '?page=' + page : ''));
+    if (!cfBlocked(ahtml)) {
+      const alist = parseList(ahtml);
+      if (alist.length) {
+        return { page, pagecount: 999, limit: alist.length, total: 999 * PAGE_SIZE, list: alist };
+      }
+    }
+  }
   const path =
     '/' + LANG + '/search?keyword=' + encodeURIComponent(wd) + (page > 1 ? '&page=' + page : '');
   const html = await fetchHtml(path);
@@ -553,7 +681,14 @@ async function detail(reqIn) {
 
     // 元数据：演员/类别/制作商/日期/时长（点演员名走 App 搜索对应内容）
     const info = parseInfoRows(html);
-    const actors = info['演员'] ? info['演员'].links.map((l) => l.name).join(',') : '';
+    const actors = info['演员']
+      ? info['演员'].links
+          .map((l) => {
+            const sm = String(l.href || '').match(/\/actresses\/([^/?#]+)/);
+            return sm ? actressCnName(sm[1], l.name) : l.name;
+          })
+          .join(',')
+      : '';
     const classes = []
       .concat(info['类型'] ? info['类型'].links.map((l) => l.name) : [])
       .concat(info['类别'] ? info['类别'].links.map((l) => l.name) : [])
