@@ -61,6 +61,7 @@ import noodle from './spider/video/noodle.js';
 import ultra from './spider/video/ultra.js';
 import asian from './spider/video/asian.js';
 import javtiful from './spider/video/py_javtiful.js';
+import javxxx from './spider/video/py_javxxx.js';
 import hornyjav from './spider/video/py_hornyjav.js';
 import hqporner from './spider/video/py_hqporner.js';
 import pinksnake from './spider/video/py_pinksnake.js';
@@ -199,6 +200,7 @@ const spiders = [
     javrate,
     javshujin,
     javtiful,
+    javxxx,
     jinguo,
     juheduanju,
     kanav,
