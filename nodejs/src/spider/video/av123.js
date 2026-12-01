@@ -424,8 +424,24 @@ function parseSeriesChips(html) {
   return out;
 }
 
-// 并行分批取多页（每批 20 页），合并去重
-async function fetchDimPages(dim, parseFn, maxPages, maxItems) {
+// 温和分批取多页：每批 4 页、批间停顿，单页失败重试一次；取到一批就回调渐进生效。
+// 服务器是单 IP，大批并行会触发站方限流（演员/系列曾因此只剩兜底几位）。
+function sleepMs(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+async function fetchDimPage(path) {
+  for (let i = 0; i < 2; i++) {
+    try {
+      const html = await fetchHtml(path);
+      if (html && !cfBlocked(html)) return html;
+    } catch (e) {}
+    if (i === 0) await sleepMs(800);
+  }
+  return '';
+}
+
+async function fetchDimPages(dim, parseFn, maxPages, maxItems, onProgress) {
   const out = [];
   const seen = {};
   const add = (html) => {
@@ -436,47 +452,46 @@ async function fetchDimPages(dim, parseFn, maxPages, maxItems) {
     });
     return added;
   };
+  const emit = () => {
+    if (onProgress) onProgress(maxItems ? out.slice(0, maxItems) : out.slice());
+  };
   const sep = dim.indexOf('?') >= 0 ? '&' : '?';
-  const first = await fetchHtml('/' + LANG + '/' + dim);
+  const first = await fetchDimPage('/' + LANG + '/' + dim);
   add(first);
+  emit();
   const total = Math.min(maxPageOf(first || ''), maxPages);
   const rest = [];
   for (let p = 2; p <= total; p++) rest.push(p);
-  for (let i = 0; i < rest.length; i += 20) {
+  for (let i = 0; i < rest.length; i += 4) {
     if (maxItems && out.length >= maxItems) break;
-    const batch = rest.slice(i, i + 20);
+    const batch = rest.slice(i, i + 4);
     const pages = await Promise.all(batch.map((p) =>
-      fetchHtml('/' + LANG + '/' + dim + sep + 'page=' + p).catch(() => '')
+      fetchDimPage('/' + LANG + '/' + dim + sep + 'page=' + p)
     ));
-    pages.forEach(add);
+    const added = pages.reduce((n, p) => n + add(p), 0);
+    emit();
+    // 整批取空多半是被限流：退避久一点再继续，别硬撞
+    if (i + 4 < rest.length) await sleepMs(added === 0 ? 2500 : 300);
   }
   return maxItems ? out.slice(0, maxItems) : out;
 }
 
 let taxRefreshP = null;
 
-async function refreshSlowDims() {
-  // 各维度取完即生效，不等最慢的那个
-  const p1 = fetchDimPages('actresses?sort=favorited', parseActressChips, 6, 100)
-    .then((ac) => { if (ac.length > 50) taxCache.actresses = ac; })
-    .catch(() => {});
-  const p2 = fetchDimPages('series', parseSeriesChips, 100)
-    .then((se) => { if (se.length > 50) taxCache.series = se; })
-    .catch(() => {});
-  await Promise.all([p1, p2]);
+// 只增不减地写入缓存：取到多少先用多少，后台继续补全
+function applyDim(key, list) {
+  if (list && list.length > (taxCache[key] ? taxCache[key].length : 0)) {
+    taxCache[key] = list;
+  }
 }
 
 async function refreshTaxonomy() {
-  try {
-    const [g, mk] = await Promise.all([
-      fetchDimPages('genres', parseGenreChips, 1).catch(() => []),
-      fetchDimPages('makers', parseMakerCards, 40).catch(() => []),
-    ]);
-    if (g.length > 100) taxCache.genres = g;
-    if (mk.length > 50) taxCache.makers = mk;
-    taxCache.ts = Date.now();
-  } catch (e) {}
-  await refreshSlowDims();
+  // 顺序温和取：类别 → 演员 → 系列 → 制作商，避免并发爆发触发限流
+  await fetchDimPages('genres', parseGenreChips, 1, 0, (l) => applyDim('genres', l)).catch(() => {});
+  await fetchDimPages('actresses?sort=favorited', parseActressChips, 6, 100, (l) => applyDim('actresses', l)).catch(() => {});
+  await fetchDimPages('series', parseSeriesChips, 100, 0, (l) => applyDim('series', l)).catch(() => {});
+  await fetchDimPages('makers', parseMakerCards, 40, 0, (l) => applyDim('makers', l)).catch(() => {});
+  taxCache.ts = Date.now();
 }
 
 function kickTaxRefresh() {
@@ -484,28 +499,33 @@ function kickTaxRefresh() {
   taxRefreshP = refreshTaxonomy().finally(() => { taxRefreshP = null; });
 }
 
-// 首页要快：有缓存立即返回（过期后台刷新）；冷启动只等类别+制作商，演员/系列后台补
+function taxIncomplete() {
+  return !taxCache.genres || taxCache.genres.length <= 100 ||
+    !taxCache.actresses || taxCache.actresses.length <= 6 ||
+    !taxCache.series || taxCache.series.length <= 50 ||
+    !taxCache.makers || taxCache.makers.length <= 50;
+}
+
+// 冷启动：先把类别+演员+系列前6页+制作商前6页等到手（温和分批），其余后台补全；
+// 任一维度没补满时，每次进首页都继续补（不再等 6 小时才重试）
 async function taxonomyFilters() {
   const now = Date.now();
   if (taxCache.genres) {
-    if (now - taxCache.ts >= 21600000) kickTaxRefresh();
+    if (taxIncomplete() || now - taxCache.ts >= 21600000) kickTaxRefresh();
     return taxCache;
   }
-  try {
-    const [g, mk] = await Promise.all([
-      fetchDimPages('genres', parseGenreChips, 1).catch(() => []),
-      fetchDimPages('makers', parseMakerCards, 40).catch(() => []),
-    ]);
-    taxCache = {
-      ts: now,
-      genres: g.length > 100 ? g : GENRE_FALLBACK,
-      makers: mk.length > 50 ? mk : MAKER_FALLBACK,
-      actresses: ACTRESS_FALLBACK,
-      series: SERIES_FALLBACK,
-    };
-  } catch (e) {
-    taxCache = { ts: now, genres: GENRE_FALLBACK, makers: MAKER_FALLBACK, actresses: ACTRESS_FALLBACK, series: SERIES_FALLBACK };
-  }
+  taxCache = {
+    ts: now,
+    genres: GENRE_FALLBACK,
+    makers: MAKER_FALLBACK,
+    actresses: ACTRESS_FALLBACK,
+    series: SERIES_FALLBACK,
+  };
+  await fetchDimPages('genres', parseGenreChips, 1, 0, (l) => applyDim('genres', l)).catch(() => {});
+  await fetchDimPages('actresses?sort=favorited', parseActressChips, 6, 100, (l) => applyDim('actresses', l)).catch(() => {});
+  await fetchDimPages('series', parseSeriesChips, 6, 0, (l) => applyDim('series', l)).catch(() => {});
+  await fetchDimPages('makers', parseMakerCards, 6, 0, (l) => applyDim('makers', l)).catch(() => {});
+  taxCache.ts = Date.now();
   kickTaxRefresh();
   return taxCache;
 }
