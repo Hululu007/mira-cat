@@ -566,6 +566,16 @@ async function play(reqIn) {
   const at = id.indexOf('@@');
   if (at >= 0) { durl = id.slice(0, at); target = id.slice(at + 2); }
   if (!target) return { parse: 0, url: '' };
+  // master 只有一条变体且 BANDWIDTH 写死 1，播放器按 master 播会不从头/不能快进；
+  // 现取 master 换变体 media.m3u8（真 VOD 清单）再给播放器。
+  if (/master\.m3u8(\?|$)/i.test(target)) {
+    try {
+      const mres = await req.get(target, { headers: { 'User-Agent': UA, 'Referer': HOST + '/cn' } });
+      const mtext = typeof mres.data === 'string' ? mres.data : '';
+      const vline = mtext.split(/\r?\n/).map((x) => x.trim()).find((x) => x && !x.startsWith('#'));
+      if (vline) target = /^https?:\/\//i.test(vline) ? vline : target.slice(0, target.lastIndexOf('/') + 1) + vline.replace(/^\.\//, '');
+    } catch (e) { /* 读不到就给 master */ }
+  }
   // 字幕按条目接：仅当标题或地址含番号才搜，否则不带 subs 键
   const title = subNameCache.get(durl) || '';
   const code = subExtractCode(title) || subExtractCode(durl);
