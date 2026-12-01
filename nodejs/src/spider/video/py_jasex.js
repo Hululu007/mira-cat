@@ -535,6 +535,13 @@ async function resolveEmbed(embed, durl, serverName) {
     if (token) return { url: VIDSNAP + '/v/' + token, embed, label: (serverName || 'VIP') + '·1080p' };
     return null;
   }
+  if (embed.includes('streamtape.com')) {
+    const spage = await getHtml(embed, durl);
+    if (!spage) return null;
+    const sm = spage.match(/\/streamtape\.com\/(get_video\?id=[^"&]+(?:&(?:amp;)?[^"&]+)*)/) || spage.match(/(get_video\?id=[A-Za-z0-9]+&expires=\d+&ip=[^&"]+&token=[^"&]+)/);
+    if (!sm) return null;
+    return { url: 'https://streamtape.com/' + sm[1].replace(/&amp;/g, '&'), embed, label: (serverName || 'STP') + '·MP4' };
+  }
   if (embed.includes('playmogo.com') || embed.includes('dood')) return null; // captcha wall
   if (!embed.includes('luluvid.xyz') && !embed.includes('javv.xyz')) return null;
   const page = await getHtml(embed, durl);
