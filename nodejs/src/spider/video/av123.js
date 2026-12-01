@@ -210,7 +210,7 @@ async function init() {
 }
 
 // 分类筛选现取（1 小时缓存）：类别全量 521 + 制作商全量（分页取完），取不到用核心兜底
-let taxCache = { ts: 0, genres: null, makers: null };
+let taxCache = { ts: 0, genres: null, makers: null, actresses: null, series: null };
 const GENRE_FALLBACK = [
   { n: 'Solowork', v: 'genres/solowork' }, { n: '中出', v: 'genres/creampie' },
   { n: '巨乳', v: 'genres/big-tits' }, { n: '已婚女性/家庭主妇', v: 'genres/married-womanhousewife' },
@@ -227,6 +227,15 @@ const MAKER_FALLBACK = [
   { n: 'Madonna', v: 'makers/madonna' }, { n: 'Kawaii', v: 'makers/kawaii' },
   { n: 'Sod Create', v: 'makers/sod-create' }, { n: 'Attackers', v: 'makers/attackers' },
   { n: 'Das!', v: 'makers/das' }, { n: 'Fitch', v: 'makers/fitch' }, { n: 'Wanz Factory', v: 'makers/wanz-factory' },
+];
+
+const ACTRESS_FALLBACK = [
+  { n: 'Yui Hatano', v: 'actresses/yui-hatano' }, { n: 'Shinoda Yu', v: 'actresses/shinoda-yu' },
+  { n: 'Hibiki Ohtsuki', v: 'actresses/hibiki-ohtsuki' }, { n: 'Hamazaki Mao', v: 'actresses/hamazaki-mao' },
+  { n: 'Ichika Matsumoto', v: 'actresses/ichika-matsumoto' }, { n: 'Aika', v: 'actresses/aika' },
+];
+const SERIES_FALLBACK = [
+  { n: '杂技性爱！', v: 'series/sex' }, { n: '豪华电视', v: 'series/luxury-tv' },
 ];
 
 function parseGenreChips(html) {
@@ -270,36 +279,117 @@ function maxPageOf(html) {
   return mx;
 }
 
+function parseActressChips(html) {
+  const out = [];
+  const seen = {};
+  const re = /<a class="actress__name" href="\/(?:cn|en)\/actresses\/([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+  let m;
+  while ((m = re.exec(html))) {
+    const slug = m[1];
+    if (seen[slug]) continue;
+    seen[slug] = 1;
+    const name = t(m[2].replace(/<[^>]+>/g, ' ')) || slug;
+    out.push({ n: name, v: 'actresses/' + slug });
+  }
+  return out;
+}
+
+function parseSeriesChips(html) {
+  const out = [];
+  const seen = {};
+  const re = /<a class="srow" href="\/(?:cn|en)\/series\/([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+  let m;
+  while ((m = re.exec(html))) {
+    const slug = m[1];
+    if (seen[slug]) continue;
+    seen[slug] = 1;
+    const nm = m[2].match(/class="srow__name"[^>]*>([^<]+)</i);
+    out.push({ n: nm ? t(nm[1]) : slug, v: 'series/' + slug });
+  }
+  return out;
+}
+
+// 并行分批取多页（每批 20 页），合并去重
+async function fetchDimPages(dim, parseFn, maxPages) {
+  const out = [];
+  const seen = {};
+  const add = (html) => {
+    if (!html || cfBlocked(html)) return 0;
+    let added = 0;
+    parseFn(html).forEach((c) => {
+      if (!seen[c.v]) { seen[c.v] = 1; out.push(c); added++; }
+    });
+    return added;
+  };
+  const first = await fetchHtml('/' + LANG + '/' + dim);
+  add(first);
+  const total = Math.min(maxPageOf(first || ''), maxPages);
+  const rest = [];
+  for (let p = 2; p <= total; p++) rest.push(p);
+  for (let i = 0; i < rest.length; i += 20) {
+    const batch = rest.slice(i, i + 20);
+    const pages = await Promise.all(batch.map((p) =>
+      fetchHtml('/' + LANG + '/' + dim + '?page=' + p).catch(() => '')
+    ));
+    pages.forEach(add);
+  }
+  return out;
+}
+
+let taxRefreshP = null;
+
+async function refreshSlowDims() {
+  try {
+    const [ac, se] = await Promise.all([
+      fetchDimPages('actresses', parseActressChips, 100).catch(() => []),
+      fetchDimPages('series', parseSeriesChips, 100).catch(() => []),
+    ]);
+    if (ac.length > 50) taxCache.actresses = ac;
+    if (se.length > 50) taxCache.series = se;
+  } catch (e) {}
+}
+
+async function refreshTaxonomy() {
+  try {
+    const [g, mk] = await Promise.all([
+      fetchDimPages('genres', parseGenreChips, 1).catch(() => []),
+      fetchDimPages('makers', parseMakerCards, 40).catch(() => []),
+    ]);
+    if (g.length > 100) taxCache.genres = g;
+    if (mk.length > 50) taxCache.makers = mk;
+    taxCache.ts = Date.now();
+  } catch (e) {}
+  await refreshSlowDims();
+}
+
+function kickTaxRefresh() {
+  if (taxRefreshP) return;
+  taxRefreshP = refreshTaxonomy().finally(() => { taxRefreshP = null; });
+}
+
+// 首页要快：有缓存立即返回（过期后台刷新）；冷启动只等类别+制作商，演员/系列后台补
 async function taxonomyFilters() {
   const now = Date.now();
-  if (taxCache.genres && now - taxCache.ts < 3600000) return taxCache;
-  let genres = null;
-  let makers = null;
+  if (taxCache.genres) {
+    if (now - taxCache.ts >= 21600000) kickTaxRefresh();
+    return taxCache;
+  }
   try {
-    const gh = await fetchHtml('/' + LANG + '/genres');
-    if (!cfBlocked(gh)) {
-      const g = parseGenreChips(gh);
-      if (g.length > 100) genres = g;
-    }
-  } catch (e) {}
-  try {
-    const all = [];
-    const seen = {};
-    for (let p = 1; p <= 40; p++) {
-      const mh = await fetchHtml('/' + LANG + '/makers' + (p > 1 ? '?page=' + p : ''));
-      if (cfBlocked(mh)) break;
-      const cards = parseMakerCards(mh);
-      let added = 0;
-      cards.forEach((c) => { if (!seen[c.v]) { seen[c.v] = 1; all.push(c); added++; } });
-      if (!cards.length || p >= maxPageOf(mh)) break;
-    }
-    if (all.length > 50) makers = all;
-  } catch (e) {}
-  taxCache = {
-    ts: now,
-    genres: genres || taxCache.genres || GENRE_FALLBACK,
-    makers: makers || taxCache.makers || MAKER_FALLBACK,
-  };
+    const [g, mk] = await Promise.all([
+      fetchDimPages('genres', parseGenreChips, 1).catch(() => []),
+      fetchDimPages('makers', parseMakerCards, 40).catch(() => []),
+    ]);
+    taxCache = {
+      ts: now,
+      genres: g.length > 100 ? g : GENRE_FALLBACK,
+      makers: mk.length > 50 ? mk : MAKER_FALLBACK,
+      actresses: ACTRESS_FALLBACK,
+      series: SERIES_FALLBACK,
+    };
+  } catch (e) {
+    taxCache = { ts: now, genres: GENRE_FALLBACK, makers: MAKER_FALLBACK, actresses: ACTRESS_FALLBACK, series: SERIES_FALLBACK };
+  }
+  kickTaxRefresh();
   return taxCache;
 }
 
@@ -307,12 +397,14 @@ async function home() {
   const tax = await taxonomyFilters();
   return {
     class: [
+      { type_id: 'uncensored-leaked', type_name: '无码流出' },
       { type_id: 'new', type_name: '新发布' },
       { type_id: 'hot', type_name: '热门' },
       { type_id: 'recent', type_name: '最近更新' },
+      { type_id: 'genres/big-tits', type_name: '巨乳' },
+      { type_id: 'genres/big-ass', type_name: '大屁股' },
       { type_id: 'censored', type_name: '有码' },
       { type_id: 'uncensored', type_name: '无码' },
-      { type_id: 'uncensored-leaked', type_name: '无码流出' },
       { type_id: 'jable', type_name: 'Jable' },
       { type_id: 'all-today', type_name: '今日观看' },
       { type_id: 'all-week', type_name: '本周观看' },
@@ -324,57 +416,14 @@ async function home() {
     ],
     filters: {
       genres: [{ key: 'sub', name: '类别', value: tax.genres }],
+      actresses: [{ key: 'sub', name: '女演员', value: tax.actresses }],
       makers: [{ key: 'sub', name: '制作商', value: tax.makers }],
+      series: [{ key: 'sub', name: '系列', value: tax.series }],
     },
   };
 }
 
-// 女演员索引卡（点开进该演员的影片夹）
-function parseActressIndex(html) {
-  const items = [];
-  const seen = {};
-  const re = /<a class="actress__name" href="\/(?:cn|en)\/actresses\/([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
-  let m;
-  while ((m = re.exec(html))) {
-    const slug = m[1];
-    if (seen[slug]) continue;
-    seen[slug] = 1;
-    const name = t(m[2].replace(/<[^>]+>/g, ' ')) || slug;
-    let avatar = '';
-    const before = html.slice(Math.max(0, m.index - 500), m.index);
-    const am = before.match(/actress__avatar"[^>]*style="background-image:url\('([^']+)'\)/i);
-    if (am) avatar = am[1];
-    items.push({
-      vod_id: 'idx:actresses/' + slug,
-      vod_name: name,
-      vod_pic: avatar,
-      vod_remarks: '演员',
-    });
-  }
-  return items;
-}
 
-// 系列索引卡（点开进该系列的影片夹）
-function parseSeriesIndex(html) {
-  const items = [];
-  const seen = {};
-  const re = /<a class="srow" href="\/(?:cn|en)\/series\/([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
-  let m;
-  while ((m = re.exec(html))) {
-    const slug = m[1];
-    if (seen[slug]) continue;
-    seen[slug] = 1;
-    const nm = m[2].match(/class="srow__name"[^>]*>([^<]+)</i);
-    const mm = m[2].match(/class="srow__meta"[^>]*>([^<]+)</i);
-    items.push({
-      vod_id: 'idx:series/' + slug,
-      vod_name: nm ? t(nm[1]) : slug,
-      vod_pic: '',
-      vod_remarks: mm ? t(mm[1]) : '系列',
-    });
-  }
-  return items;
-}
 
 // 详情元数据：watch__info-row 的 dt/dd
 function parseInfoRows(html) {
@@ -398,23 +447,17 @@ function parseInfoRows(html) {
 
 async function category(reqIn) {
   const body = reqIn?.body || {};
-  const tid = String(body.id || body.tid || 'new');
+  const tid = String(body.id || body.tid || 'uncensored-leaked');
   const extend = body.filters || body.extend || {};
   const page = Math.max(1, parseInt(body.page, 10) || 1);
 
-  // 索引类：女演员/系列出索引卡，下拉加载取完所有页
-  if (tid === 'actresses' || tid === 'series') {
-    const html = await fetchHtml('/' + LANG + '/' + tid + (page > 1 ? '?page=' + page : ''));
-    if (cfBlocked(html)) {
-      return { page, pagecount: page, limit: PAGE_SIZE, total: 0, list: [], msg: 'Cloudflare 拦截' };
-    }
-    const list = tid === 'actresses' ? parseActressIndex(html) : parseSeriesIndex(html);
-    const pc = list.length ? maxPageOf(html) : page;
-    return { page, pagecount: pc, limit: list.length, total: pc * PAGE_SIZE, list };
-  }
-
-  // 类别/制作商走筛选：选中卡片取卡片地址，未选默认取该组第一项
-  const DIM_DEFAULT = { genres: 'genres/solowork', makers: 'makers/fc2' };
+  // 类别/女演员/制作商/系列走筛选小卡片：选中卡片取卡片地址，未选默认取该组第一项
+  const DIM_DEFAULT = {
+    genres: 'genres/solowork',
+    actresses: 'actresses/yui-hatano',
+    makers: 'makers/fc2',
+    series: 'series/sex',
+  };
   const sub = extend.sub || '';
   let eff = tid;
   if (tid in DIM_DEFAULT) {
@@ -441,6 +484,7 @@ async function category(reqIn) {
 }
 
 
+
 async function search(reqIn) {
   const body = reqIn?.body || {};
   const wd = String(body.wd || '').trim();
@@ -463,56 +507,11 @@ async function search(reqIn) {
 }
 
 
-// 演员/系列影片夹：逐页取该分类全部影片作集（上限 40 页），集点击走 play 的影片路径解析
-async function taxonomyFolder(dim, slug) {
-  const items = [];
-  const seen = {};
-  let name = slug;
-  let pic = '';
-  for (let p = 1; p <= 40; p++) {
-    const html = await fetchHtml('/' + LANG + '/' + dim + '/' + slug + (p > 1 ? '?page=' + p : ''));
-    if (cfBlocked(html)) break;
-    if (p === 1) {
-      const hm = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
-      if (hm) name = t(hm[1].replace(/<[^>]+>/g, ' ')) || slug;
-      const am = html.match(/https?:\/\/icdn\.123av\.me\/images\/actresses\/[^"'\s)]+/i);
-      if (am) pic = am[0];
-    }
-    const list = parseList(html);
-    if (!list.length) break;
-    let added = 0;
-    list.forEach((v) => {
-      if (!seen[v.vod_id]) { seen[v.vod_id] = 1; items.push(v); added++; }
-    });
-    if (!added || p >= maxPageOf(html)) break;
-  }
-  if (!items.length) return null;
-  if (!pic) pic = items[0].vod_pic || '';
-  const eps = items.map((v, i) => {
-    const code = subExtractCode(v.vod_name || '') || ('第' + (i + 1) + '部');
-    return code + '$' + v.vod_id;
-  }).join('#');
-  return {
-    vod_id: 'idx:' + dim + '/' + slug,
-    vod_name: name,
-    vod_pic: pic,
-    vod_remarks: items.length + ' 部',
-    vod_play_from: NAME,
-    vod_play_url: eps,
-  };
-}
 
 async function detail(reqIn) {
   const ids = Array.isArray(reqIn?.body?.id) ? reqIn.body.id : [reqIn?.body?.id];
   const list = [];
   for (const rawId of (ids || []).filter(Boolean)) {
-    // 索引卡点开：演员/系列的影片夹（逐页取完，上限 40 页）
-    const idxM = t(rawId).match(/^idx:(actresses|series)\/([^/]+)$/);
-    if (idxM) {
-      const folder = await taxonomyFolder(idxM[1], idxM[2]);
-      if (folder) list.push(folder);
-      continue;
-    }
     const path = parsePath(rawId);
     if (!path) continue;
     const html = await fetchHtml(path);
