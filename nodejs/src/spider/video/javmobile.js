@@ -214,16 +214,22 @@ function extractSources(html) {
 async function resolveUpload18(embedUrl) {
   for (let attempt = 0; attempt < 2; attempt++) {
     const html = await getHtml(embedUrl, REFERER, MOBILE_UA);
-    if (!html || !html.includes('window.PLAYER_CONFIG')) continue;
+    if (!html) continue;
     const m = html.match(/window\.PLAYER_CONFIG\s*=\s*(\{.*?\});/s);
-    if (!m) continue;
-    try {
-      const cfg = JSON.parse(m[1]);
-      const url = t(cfg.m3u8).replace(/\\\//g, '/');
-      // 注意: helvid 的 m3u8 路径是 base64, 字面量无 .m3u8, 用域名+路径特征判断
-      if (/^https?:\/\/[^/]*helvid\.com\/m\//.test(url)) return url;
-      if (/^https?:\/\//.test(url) && url.includes('.m3u8')) return url;
-    } catch (e) { /* ignore */ }
+    if (m) {
+      try {
+        const cfg = JSON.parse(m[1]);
+        const url = t(cfg.m3u8).replace(/\\\//g, '/');
+        // 注意: helvid 的 m3u8 路径是 base64, 字面量无 .m3u8, 用域名+路径特征判断
+        if (/^https?:\/\/[^/]*helvid\.com\/m\//.test(url)) return url;
+        if (/^https?:\/\//.test(url) && url.includes('.m3u8')) return url;
+      } catch (e) { /* ignore */ }
+    }
+    const gm = html.match(/"m3u8"\s*:\s*"([^"]+)"/) || html.match(/file\s*:\s*"([^"]+\.m3u8[^"]*)"/) || html.match(/(https?:\\?\/\\?\/[^\s"']+\.m3u8[^\s"']*)/);
+    if (gm) {
+      const gu = gm[1].replace(/\\\//g, '/');
+      if (/^https?:\/\//.test(gu)) return gu;
+    }
   }
   return '';
 }
@@ -341,7 +347,7 @@ async function resolvePlay(durl) {
   const sources = extractSources(html);
   // 优先 Server1 (upload18, 直链 m3u8)
   for (const s of sources) {
-    if (/upload18\.org/i.test(s)) {
+    if (/upload18\.(org|click)|playrandom\.click/i.test(s)) {
       const m3u8 = await resolveUpload18(s);
       if (m3u8) return { url: m3u8, parse: 0, referer: s };
     }
