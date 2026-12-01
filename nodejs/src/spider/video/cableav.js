@@ -16,14 +16,17 @@ const REFERER = SITE + '/';
 
 // 8 个真实分类 (2026-10-20 从首页导航与站内链接实测，均为 200 且有内容)
 const CATS = [
-  { type_id: 'latest', type_name: '最新发布' },
-  { type_id: 'guochanxinpian', type_name: '国产新片' },
-  { type_id: 'guochanav', type_name: '国产AV' },
-  { type_id: 'tanhadashen', type_name: '探花大神' },
-  { type_id: 'wanoujiejie', type_name: '玩偶姐姐' },
-  { type_id: 'rihanwuma', type_name: '日韩无码' },
-  { type_id: 'rihanyouma', type_name: '日韩有码' },
-  { type_id: 'ribenwuma', type_name: '日本无码' },
+  { type_id: 'latest', type_name: '最近更新' },
+  { type_id: 'AV大全', type_name: 'AV大全' },
+  { type_id: 'AV大全/中文字幕', type_name: '中文字幕' },
+  { type_id: 'AV大全/无码破解', type_name: '无码破解' },
+  { type_id: 'AV大全/日本无码', type_name: '日本无码' },
+  { type_id: 'AV大全/日本有码', type_name: '日本有码' },
+  { type_id: '探花', type_name: '探花' },
+  { type_id: '国内片商', type_name: '国内片商' },
+  { type_id: '自拍流出', type_name: '自拍流出' },
+  { type_id: '网红直播', type_name: '网红直播' },
+  { type_id: 'OnlyFans', type_name: 'OnlyFans' },
 ];
 
 function t(v) {
@@ -81,44 +84,33 @@ async function getHtml(url) {
 function parseCards(html) {
   const out = [];
   const seen = new Set();
-  const re = /<a\s[^>]*href="(\/info-\d+\.html)"[^>]*title="([^"]*)"[^>]*>/g;
-  let m;
-  while ((m = re.exec(html)) !== null) {
-    const durl = fixUrl(m[1]);
-    if (seen.has(durl)) continue;
-    seen.add(durl);
-    const win = html.slice(m.index, m.index + 2000);
-    let pic = '';
-    const dsrcM = win.match(/<img[^>]+data-src="([^"]+)"/);
-    if (dsrcM) pic = dsrcM[1];
-    else {
-      const srcM = win.match(/<img[^>]+src="([^"]+)"/);
-      if (srcM && !srcM[1].includes('placeholder')) pic = srcM[1];
+  const blocks = String(html || '').split('post-item');
+  for (let i = 1; i < blocks.length; i++) {
+    const win = blocks[i].slice(0, 3000);
+    const lm = win.match(/href="\/v\/(\d+)"[^>]*title="([^"]*)"/) || win.match(/href="\/v\/(\d+)"/);
+    if (!lm) continue;
+    const id = lm[1];
+    if (seen.has(id)) continue;
+    seen.add(id);
+    let title = lm[2] ? clean(lm[2]) : '';
+    if (!title) {
+      const am = win.match(/<img[^>]+alt="([^"]*)"/);
+      if (am) title = clean(am[1]);
     }
-    out.push({
-      vod_id: durl,
-      vod_name: clean(m[2]) || durl,
-      vod_pic: fixUrl(pic),
-      vod_remarks: '',
-    });
+    let pic = '';
+    const pm = win.match(/data-src="([^"]+)"/);
+    if (pm) pic = fixUrl(pm[1]);
+    let remarks = '';
+    const rm = win.match(/category-item[^>]*>([^<]*)</);
+    if (rm) remarks = clean(rm[1]);
+    out.push({ vod_id: SITE + '/v/' + id, vod_name: title || id, vod_pic: pic, vod_remarks: remarks });
   }
   return out;
 }
 
 function parsePagecount(html) {
-  // wp-pagenavi: "Last »" 链接给出末页，如 latest-7741.html (» 可能是字面字符或 &raquo;)
-  const lastM = html.match(/href="[^"]*-(\d+)\.html"[^>]*>\s*Last/);
-  if (lastM) {
-    const n = parseInt(lastM[1], 10);
-    if (n > 0 && n < 100000) return n;
-  }
-  // 兜底: 只在翻页区块内找 {slug}-{N}.html (排除 /info-{id}.html 卡片链接)
-  const navM = html.match(/<div class="wp-pagenavi[^"]*"[^>]*>([\s\S]*?)<\/div>/);
-  if (navM) {
-    const nums = [...navM[1].matchAll(/-(\d+)\.html"/g)].map(x => parseInt(x[1], 10)).filter(n => n > 0 && n < 100000);
-    if (nums.length) return Math.max(...nums);
-  }
-  return 1;
+  const nums = [...String(html || '').matchAll(/[?&]page=(\d+)/g)].map(x => parseInt(x[1], 10)).filter(n => n > 0 && n < 100000);
+  return nums.length ? Math.max(...nums) : 1;
 }
 
 function buildList(url, page, limit) {
@@ -133,8 +125,8 @@ function buildList(url, page, limit) {
 
 function catUrl(tid, page) {
   const cat = CATS.find(c => c.type_id === tid) || CATS[0];
-  if (page > 1) return `${SITE}/${cat.type_id}-${page}.html`;
-  return `${SITE}/${cat.type_id}.html`;
+  const p = cat.type_id.split('/').map(encodeURIComponent).join('/');
+  return page > 1 ? `${SITE}/t/${p}?page=${page}` : `${SITE}/t/${p}`;
 }
 
 async function init(reqIn) {
@@ -143,7 +135,7 @@ async function init(reqIn) {
 
 async function home(reqIn) {
   const cls = CATS.map(c => ({ type_id: c.type_id, type_name: c.type_name }));
-  const html = await getHtml(SITE + '/latest.html');
+  const html = await getHtml(SITE + '/t/latest');
   const list = html ? parseCards(html).slice(0, 20) : [];
   return { class: cls, list };
 }
@@ -157,14 +149,11 @@ async function category(reqIn) {
 
 // 从详情页提取 dplayer iframe 的 video 参数 (m3u8 直链)
 function extractM3u8(html) {
-  const m = html.match(/<iframe[^>]+src="\/index\/data\/dplayer\.html\?video=([^"]+)"/);
-  if (!m) return '';
-  try {
-    const url = decodeURIComponent(m[1]);
-    if (/^https?:\/\/[^/]+\/.*\.m3u8/.test(url)) return url;
-  } catch (e) { /* ignore */ }
-  // 兜底: 直接找页面中的 m3u8 链接
-  const m2 = html.match(/(https?:\/\/[^"'\s]+\.m3u8[^"'\s]*)/);
+  const m = String(html || '').match(/<iframe[^>]*src="\/player\?video=([^"&]+)/);
+  if (m) {
+    try { return fixUrl(decodeURIComponent(m[1])); } catch (e) { return fixUrl(m[1]); }
+  }
+  const m2 = String(html || '').match(/(https?:\/\/[^"'\s]+\.m3u8[^"'\s]*)/);
   return m2 ? m2[1] : '';
 }
 
@@ -173,7 +162,7 @@ async function detail(reqIn) {
   let id = t(body.id);
   if (!id) return { list: [] };
   // vod_id 为完整详情 URL: https://cableav.video/info-{id}.html
-  const durl = /^https?:\/\//.test(id) ? id : fixUrl('/info-' + id.replace(/\D/g, '') + '.html');
+  const durl = /^https?:\/\//.test(id) ? id : fixUrl('/v/' + id.replace(/\D/g, ''));
 
   const html = await getHtml(durl);
   if (!html) return { list: [] };
@@ -185,14 +174,16 @@ async function detail(reqIn) {
     const om = html.match(/<meta property="og:title" content="([^"]+)"/);
     if (om) name = clean(om[1]);
   }
-  const idm = durl.match(/\/info-(\d+)\.html/);
+  const idm = durl.match(/\/v\/(\d+)/);
   if (!name) name = 'CableAV ' + (idm ? idm[1] : '');
 
-  // 详情页无独立封面 (播放器直接嵌入)，封面由列表卡片提供
+  let pic = '';
+  const ogm = html.match(/og:image" content="([^"]+)"/);
+  if (ogm) pic = fixUrl(ogm[1]);
   const vod = {
       vod_id: durl,
       vod_name: name,
-      vod_pic: '',
+      vod_pic: pic,
       vod_remarks: '',
       vod_content: name,
       vod_play_from: 'CableAV',
@@ -212,7 +203,7 @@ async function play(reqIn) {
   if (/\.m3u8(\?|$)/i.test(id)) {
     return subAttach({ parse: 0, url: id, header: { 'User-Agent': UA, 'Referer': REFERER } }, subsP);
   }
-  const durl = /^https?:\/\//.test(id) ? id : fixUrl('/info-' + id.replace(/\D/g, '') + '.html');
+  const durl = /^https?:\/\//.test(id) ? id : fixUrl('/v/' + id.replace(/\D/g, ''));
   // 实时请求详情页解析 dplayer iframe 的 video 参数 (每次实时解析)
   const html = await getHtml(durl);
   if (!html) return { parse: 0, url: '' };
@@ -230,9 +221,8 @@ async function search(reqIn) {
   const wd = t(body.wd);
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   if (!wd) return { page, pagecount: page, limit: 20, total: 0, list: [] };
-  // 搜索: /search.html?k={kw}  翻页 /search-{kw}-{N}.html (kw 不编码，与站点一致)
-  let url = SITE + '/search.html?k=' + encodeURIComponent(wd);
-  if (page > 1) url = SITE + '/search-' + wd + '-' + page + '.html';
+  let url = SITE + '/search?q=' + encodeURIComponent(wd);
+  if (page > 1) url += '&page=' + page;
   return buildList(url, page, 20);
 }
 
