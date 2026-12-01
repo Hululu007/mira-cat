@@ -1,3 +1,6 @@
+// 123AV（123av.com）— 作者：lai
+// 全分类：新发布/热门/最近更新/有码/无码/无码流出/Jable/全部观看 + 类别(全量筛选)/女演员(索引夹)/制作商(全量筛选)/系列(索引夹)
+// 详情带演员/类别/制作商/日期/时长；播放现解析（embed /stream），多集逐集解析
 import req from '../../util/req.js';
 
 const KEY = 'py_av123';
@@ -206,7 +209,102 @@ async function init() {
   return {};
 }
 
+// 分类筛选现取（1 小时缓存）：类别全量 521 + 制作商全量（分页取完），取不到用核心兜底
+let taxCache = { ts: 0, genres: null, makers: null };
+const GENRE_FALLBACK = [
+  { n: 'Solowork', v: 'genres/solowork' }, { n: '中出', v: 'genres/creampie' },
+  { n: '巨乳', v: 'genres/big-tits' }, { n: '已婚女性/家庭主妇', v: 'genres/married-womanhousewife' },
+  { n: '业余', v: 'genres/amateur' }, { n: '美丽的女孩', v: 'genres/beautiful-girl' },
+  { n: '苗条', v: 'genres/slender' }, { n: '荡妇', v: 'genres/slut' },
+  { n: '制服', v: 'genres/uniform' }, { n: '人妻', v: 'genres/married-woman' },
+  { n: '熟女', v: 'genres/mature-woman' }, { n: '护士', v: 'genres/nurse' },
+  { n: '女仆', v: 'genres/maid' }, { n: '偶像', v: 'genres/idol' },
+  { n: '丝袜', v: 'genres/pantyhose' }, { n: '温泉', v: 'genres/hot-spring' },
+];
+const MAKER_FALLBACK = [
+  { n: 'Fc2', v: 'makers/fc2' }, { n: 'S1', v: 'makers/s1' }, { n: 'Moodyz', v: 'makers/moodys' },
+  { n: 'Idea Pocket', v: 'makers/idea-pocket' }, { n: 'Prestige', v: 'makers/prestige' },
+  { n: 'Madonna', v: 'makers/madonna' }, { n: 'Kawaii', v: 'makers/kawaii' },
+  { n: 'Sod Create', v: 'makers/sod-create' }, { n: 'Attackers', v: 'makers/attackers' },
+  { n: 'Das!', v: 'makers/das' }, { n: 'Fitch', v: 'makers/fitch' }, { n: 'Wanz Factory', v: 'makers/wanz-factory' },
+];
+
+function parseGenreChips(html) {
+  const out = [];
+  const seen = {};
+  const re = /<a class="gchip" href="\/(?:cn|en)\/genres\/([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+  let m;
+  while ((m = re.exec(html))) {
+    const slug = m[1];
+    if (seen[slug]) continue;
+    seen[slug] = 1;
+    const nm = m[2].match(/class="gchip__name"[^>]*>([^<]+)</i);
+    out.push({ n: nm ? t(nm[1]) : slug, v: 'genres/' + slug });
+  }
+  return out;
+}
+
+function parseMakerCards(html) {
+  const out = [];
+  const seen = {};
+  const re = /<a class="mcard" href="\/(?:cn|en)\/makers\/([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+  let m;
+  while ((m = re.exec(html))) {
+    const slug = m[1];
+    if (seen[slug]) continue;
+    seen[slug] = 1;
+    const nm = m[2].match(/class="mcard__name"[^>]*>([^<]+)</i);
+    out.push({ n: nm ? t(nm[1]) : slug, v: 'makers/' + slug });
+  }
+  return out;
+}
+
+function maxPageOf(html) {
+  let mx = 1;
+  const re = /(?:[?&]|&amp;)page=(\d+)/g;
+  let m;
+  while ((m = re.exec(html))) {
+    const n = parseInt(m[1], 10);
+    if (n > mx) mx = n;
+  }
+  return mx;
+}
+
+async function taxonomyFilters() {
+  const now = Date.now();
+  if (taxCache.genres && now - taxCache.ts < 3600000) return taxCache;
+  let genres = null;
+  let makers = null;
+  try {
+    const gh = await fetchHtml('/' + LANG + '/genres');
+    if (!cfBlocked(gh)) {
+      const g = parseGenreChips(gh);
+      if (g.length > 100) genres = g;
+    }
+  } catch (e) {}
+  try {
+    const all = [];
+    const seen = {};
+    for (let p = 1; p <= 40; p++) {
+      const mh = await fetchHtml('/' + LANG + '/makers' + (p > 1 ? '?page=' + p : ''));
+      if (cfBlocked(mh)) break;
+      const cards = parseMakerCards(mh);
+      let added = 0;
+      cards.forEach((c) => { if (!seen[c.v]) { seen[c.v] = 1; all.push(c); added++; } });
+      if (!cards.length || p >= maxPageOf(mh)) break;
+    }
+    if (all.length > 50) makers = all;
+  } catch (e) {}
+  taxCache = {
+    ts: now,
+    genres: genres || taxCache.genres || GENRE_FALLBACK,
+    makers: makers || taxCache.makers || MAKER_FALLBACK,
+  };
+  return taxCache;
+}
+
 async function home() {
+  const tax = await taxonomyFilters();
   return {
     class: [
       { type_id: 'new', type_name: '新发布' },
@@ -214,823 +312,134 @@ async function home() {
       { type_id: 'recent', type_name: '最近更新' },
       { type_id: 'censored', type_name: '有码' },
       { type_id: 'uncensored', type_name: '无码' },
-      { type_id: 'uncensored-leaked', type_name: '无码泄露' },
-      { type_id: 'genres/big-tits', type_name: '巨乳' },
-      { type_id: 'genres/big-ass', type_name: '大屁股' },
+      { type_id: 'uncensored-leaked', type_name: '无码流出' },
+      { type_id: 'jable', type_name: 'Jable' },
+      { type_id: 'all-today', type_name: '今日观看' },
+      { type_id: 'all-week', type_name: '本周观看' },
+      { type_id: 'all-month', type_name: '本月观看' },
       { type_id: 'genres', type_name: '类别' },
       { type_id: 'actresses', type_name: '女演员' },
       { type_id: 'makers', type_name: '制作商' },
       { type_id: 'series', type_name: '系列' },
     ],
     filters: {
-    genres: [
-      { key: 'sub', name: '题材', value: [
-        { n: 'Solowork', v: 'genres/solowork' },
-        { n: '中出', v: 'genres/creampie' },
-        { n: '巨乳', v: 'genres/big-tits' },
-        { n: '已婚女性/家庭主妇', v: 'genres/married-womanhousewife' },
-        { n: '业余', v: 'genres/amateur' },
-        { n: '高视力', v: 'genres/high-vision' },
-        { n: '口交', v: 'genres/e22f5b4c15' },
-        { n: '美丽的女孩', v: 'genres/beautiful-girl' },
-        { n: '美丽的乳房', v: 'genres/beautiful-breasts' },
-        { n: '苗条', v: 'genres/slender' },
-        { n: '哈梅哈', v: 'genres/gonzo' },
-        { n: '荡妇', v: 'genres/slut' },
-        { n: '3P/4P', v: 'genres/threesome-foursome' },
-        { n: '喷出', v: 'genres/squirting' },
-        { n: '数字的', v: 'genres/digimo' },
-        { n: '乌龟, 乌龟, Ntr', v: 'genres/cuckold-cuckolded-ntr' },
-        { n: '独家的', v: 'genres/exclusive' },
-        { n: '4小时或以上', v: 'genres/over-4-hours' },
-        { n: '乳交', v: 'genres/paizuri' },
-        { n: '女牛仔', v: 'genres/cowgirl' },
-        { n: '竞技游泳/学校泳衣', v: 'genres/competitive-swimmingschool-swimwear' },
-        { n: '淫秽/硬核', v: 'genres/lewdhard' },
-        { n: '面部的', v: 'genres/facial' },
-        { n: '排盘', v: 'genres/shaved-pussy' },
-        { n: '戏剧', v: 'genres/drama' },
-        { n: '女学生', v: 'genres/schoolgirl' },
-        { n: '姐姐', v: 'genres/older-sister' },
-        { n: '手淫', v: 'genres/handjob' },
-        { n: '大屁股', v: 'genres/big-ass' },
-        { n: '规划', v: 'genres/planning' },
-        { n: '手淫', v: 'genres/masturbation' },
-        { n: '事务', v: 'genres/adultery' },
-        { n: '妄想集团', v: 'genres/mousozoku' },
-        { n: '捡起', v: 'genres/nampa' },
-        { n: '舔阴', v: 'genres/cunnilingus' },
-        { n: '记录', v: 'genres/documentary' },
-        { n: '乱伦', v: 'genres/incest' },
-        { n: '角色扮演', v: 'genres/7889ef8307' },
-        { n: '屈辱', v: 'genres/humiliation' },
-        { n: '无套', v: 'genres/bareback' },
-        { n: '玩具', v: 'genres/sex-toys' },
-        { n: '大学女生', v: 'genres/female-college-student' },
-        { n: '伊拉马乔', v: 'genres/deep-throat' },
-        { n: '美丽的臀部', v: 'genres/beautiful-buttocks' },
-        { n: '奥尔', v: 'genres/ol' },
-        { n: '加尔', v: 'genres/gal' },
-        { n: '制服', v: 'genres/uniform' },
-        { n: '狂欢', v: 'genres/orgy' },
-        { n: '偷窥癖', v: 'genres/voyeurismpeeping' },
-        { n: '耻辱', v: 'genres/shame' },
-        { n: '其他恋物癖', v: 'genres/other-fetishes' },
-        { n: '吻', v: 'genres/kisskiss' },
-        { n: '肛门', v: 'genres/anal' },
-        { n: '处女作', v: 'genres/debut-work' },
-        { n: '屁股恋物癖', v: 'genres/butt-fetish' },
-        { n: '偶像和名人', v: 'genres/idolcelebrity' },
-        { n: '美丽的双腿', v: 'genres/beautiful-legs' },
-        { n: '脏话', v: 'genres/dirty-talk' },
-        { n: '克制', v: 'genres/restraint' },
-        { n: '最佳/合辑', v: 'genres/bestcompilation' },
-        { n: '极致高潮', v: 'genres/acme-orgasm' },
-        { n: '小乳房', v: 'genres/small-breaststiny-breasts' },
-        { n: '吞', v: 'genres/gulp' },
-        { n: '乳液/油', v: 'genres/lotion' },
-        { n: '颜射', v: 'genres/bukkake' },
-        { n: '母亲', v: 'genres/mother' },
-        { n: '女主人, 妓女', v: 'genres/club-hostess-sex-worker' },
-        { n: '电动按摩器', v: 'genres/electric-machine' },
-        { n: '按摩和茶点', v: 'genres/massage-reflex' },
-        { n: '主观', v: 'genres/subjectivity' },
-        { n: '氛围', v: 'genres/vibrator' },
-        { n: '吉里莫扎', v: 'genres/minimal-mosaic' },
-        { n: '色情明星', v: 'genres/pornstar' },
-        { n: '指法', v: 'genres/finger-fuck' },
-        { n: '后退', v: 'genres/back' },
-        { n: '连裤袜和紧身裤', v: 'genres/pantyhosetights' },
-        { n: '女同性恋', v: 'genres/f0f0e4571c' },
-        { n: '钐', v: 'genres/sm' },
-        { n: '姐姐', v: 'genres/older-sisteryounger-sister' },
-        { n: '六九', v: 'genres/14bfa6bb14' },
-        { n: '校服', v: 'genres/school-uniform' },
-        { n: '束缚', v: 'genres/bondage' },
-        { n: '各种职业', v: 'genres/various-occupations' },
-        { n: '波恰里', v: 'genres/chubby' },
-        { n: '女教师', v: 'genres/female-teacher' },
-        { n: '撒尿/撒尿', v: 'genres/urinationwetting' },
-        { n: '大鸡巴', v: 'genres/big-dickhuge-dick' },
-        { n: '户外/暴露', v: 'genres/outdoorexposed' },
-        { n: '年轻的妻子', v: 'genres/young-wifeyoung-wife' },
-        { n: '美学', v: 'genres/beauty-salon' },
-        { n: '泳衣', v: 'genres/swimsuit' },
-        { n: '处女', v: 'genres/virginity' },
-        { n: '高的', v: 'genres/tall' },
-        { n: '口交射精', v: 'genres/mouth-cumshot' },
-        { n: '白皙的皮肤', v: 'genres/fair-skin' },
-        { n: '巨乳恋物癖', v: 'genres/big-breast-fetish' },
-        { n: 'M-Man', v: 'genres/m-man' },
-        { n: '仅限虚拟现实', v: 'genres/vr-only' },
-        { n: '萝莉/童趣外貌', v: 'genres/lolichildlike-look' },
-        { n: '出汗', v: 'genres/sweaty' },
-        { n: '温泉', v: 'genres/hot-spring' },
-        { n: '美女/漂亮女人', v: 'genres/beautybeautiful-woman' },
-        { n: '护士', v: 'genres/nursenurse' },
-        { n: '图片视频', v: 'genres/image-video' },
-        { n: '可爱的', v: 'genres/cute-1' },
-        { n: '残忍的', v: 'genres/devil' },
-        { n: '年龄段（30岁/40岁/等等）', v: 'genres/age-bracket-30s40setc' },
-        { n: '内衣', v: 'genres/lingerie' },
-        { n: 'Panchira', v: 'genres/panty-shots' },
-        { n: 'Vr', v: 'genres/vr' },
-        { n: 'M女人', v: 'genres/m-woman' },
-        { n: '恋腿癖', v: 'genres/foot-fetish' },
-        { n: '娇小', v: 'genres/petite' },
-        { n: '整洁的', v: 'genres/neat' },
-        { n: '日式服装/浴衣', v: 'genres/kimono' },
-        { n: '小型的', v: 'genres/mini-series' },
-        { n: '伊曼纽尔', v: 'genres/emmanuelle' },
-        { n: '拖', v: 'genres/drag' },
-        { n: '岳母', v: 'genres/mother-in-law' },
-        { n: '巨大的乳房', v: 'genres/super-milk' },
-        { n: '颜面骑乘', v: 'genres/face-sitting' },
-        { n: '眼镜', v: 'genres/glasses' },
-        { n: '后宫', v: 'genres/harem' },
-        { n: '女同之吻', v: 'genres/lesbian-kissing' },
-        { n: '8Kvr', v: 'genres/8kvr' },
-        { n: '水手服', v: 'genres/sailor-suit' },
-        { n: '处女', v: 'genres/virgin-1' },
-        { n: '女佣', v: 'genres/maid' },
-        { n: '夫妻', v: 'genres/couple' },
-        { n: '足交', v: 'genres/footjob' },
-        { n: '特写', v: 'genres/close-up' },
-        { n: '高品质虚拟现实', v: 'genres/high-quality-vr' },
-        { n: '新一半', v: 'genres/shemale' },
-        { n: '恶作剧', v: 'genres/mischief' },
-        { n: '立即的', v: 'genres/immediate-saddle' },
-        { n: '禁闭', v: 'genres/confinement' },
-        { n: '变装/男孩', v: 'genres/cross-dressingmale-girl' },
-        { n: '运动服/灯笼裤', v: 'genres/gym-clothes-bloomers' },
-        { n: '贱人', v: 'genres/bitch' },
-        { n: '黑发', v: 'genres/black-hair' },
-        { n: '最佳女主角合辑', v: 'genres/actress-best-compilation' },
-        { n: '洗澡', v: 'genres/bath' },
-        { n: '多个故事', v: 'genres/multiple-episodes' },
-        { n: '情趣服装', v: 'genres/erotic-wear' },
-        { n: '女老板', v: 'genres/female-boss' },
-        { n: '怀孕', v: 'genres/impregnate' },
-        { n: '健康香皂', v: 'genres/health-soap' },
-        { n: '帖子', v: 'genres/post' },
-        { n: '酒会/约会', v: 'genres/drinking-party' },
-        { n: '黑人演员', v: 'genres/black-actor' },
-        { n: '超短裙', v: 'genres/miniskirt' },
-        { n: '灌肠剂', v: 'genres/enema' },
-        { n: '爱', v: 'genres/love-affair' },
-        { n: 'Dvd 烤面包机', v: 'genres/dvd-toaster' },
-        { n: '原创合作', v: 'genres/original-collaboration' },
-        { n: '女调查员', v: 'genres/female-investigator' },
-        { n: '模型', v: 'genres/model' },
-        { n: '日期', v: 'genres/dating' },
-        { n: '学校用品', v: 'genres/school-stuff' },
-        { n: '私人教师', v: 'genres/tutor' },
-        { n: '女同性恋', v: 'genres/lesbian' },
-        { n: '运动的', v: 'genres/sports' },
-        { n: '粉丝欣赏/访问', v: 'genres/fan-appreciation-home-visit' },
-        { n: '酷刑', v: 'genres/torture' },
-        { n: '空中小姐', v: 'genres/stewardess' },
-        { n: '晒斑', v: 'genres/sunburn' },
-        { n: '其他', v: 'genres/others' },
-        { n: '翔太', v: 'genres/shota' },
-        { n: '白人女演员', v: 'genres/white-actress' },
-        { n: '性感', v: 'genres/sexy' },
-        { n: '寡妇', v: 'genres/widow' },
-        { n: '女士', v: 'genres/ladydaughter' },
-        { n: '婴儿脸/稚嫩脸', v: 'genres/baby-facechildlike-face' },
-        { n: '酒店', v: 'genres/hotel' },
-        { n: '妄想', v: 'genres/delusion' },
-        { n: '转子', v: 'genres/rotor' },
-        { n: '年轻的纳吉米', v: 'genres/childhood-friend' },
-        { n: '紧身衣', v: 'genres/leotards' },
-        { n: '女性安娜', v: 'genres/female-announcer' },
-        { n: '秘书', v: 'genres/secretary' },
-        { n: '商务套装', v: 'genres/business-attire' },
-        { n: '对女性来说', v: 'genres/for-women' },
-        { n: '反向 Nan', v: 'genres/reverse-number' },
-        { n: '芒古里/打桩机位置', v: 'genres/manguripiledriver-position' },
-        { n: '特殊效果', v: 'genres/special-effects' },
-        { n: '兔女郎', v: 'genres/bunny-girl' },
-        { n: '母乳', v: 'genres/breast-milk' },
-        { n: '阴毛', v: 'genres/hairypubic-hair' },
-        { n: '女医生', v: 'genres/female-doctor' },
-        { n: '喝尿', v: 'genres/drinking-urine' },
-        { n: '清白的', v: 'genres/innocent' },
-        { n: '假阳具', v: 'genres/dildo' },
-        { n: '下属/同事', v: 'genres/subordinatescolleagues' },
-        { n: '男性潮吹', v: 'genres/man-squirting' },
-        { n: '讲师', v: 'genres/instructor' },
-        { n: '短发', v: 'genres/short-hair' },
-        { n: '肌肉', v: 'genres/muscle' },
-        { n: '腰部', v: 'genres/waist' },
-        { n: '波尔基奥', v: 'genres/portio' },
-        { n: '异物插入', v: 'genres/foreign-object-insertion' },
-        { n: '诺布拉', v: 'genres/no-bra' },
-        { n: '汽车性爱', v: 'genres/car-sex' },
-        { n: '身材好/风格很棒', v: 'genres/nice-bodygreat-style' },
-        { n: '旅行', v: 'genres/travel' },
-        { n: '美臀', v: 'genres/7520ed52ed' },
-        { n: '动作/格斗', v: 'genres/actionfighting' },
-        { n: '性爱姿势（其他）', v: 'genres/sex-position-misc' },
-        { n: '赛车皇后', v: 'genres/race-queen' },
-        { n: '西部别针和进口商品', v: 'genres/western-pinsoverseas-imports' },
-        { n: '楠子', v: 'genres/cusco' },
-        { n: '眼白/昏厥', v: 'genres/white-of-the-eyesfainting' },
-        { n: '运动员', v: 'genres/athlete' },
-        { n: 'Ona 支持', v: 'genres/onasapo' },
-        { n: '女房东/情妇', v: 'genres/proprietress-landlady' },
-        { n: '医院和诊所', v: 'genres/hospitalclinic' },
-        { n: '傲娇', v: 'genres/tsundere' },
-        { n: '打屁股', v: 'genres/spanking' },
-        { n: '裸体围裙', v: 'genres/naked-apron' },
-        { n: '强奸', v: 'genres/rape' },
-        { n: '幻想', v: 'genres/fantasy' },
-        { n: '长发', v: 'genres/long-hair' },
-        { n: '美白肌肤', v: 'genres/beautiful-skinwhitening' },
-        { n: '女儿/养女', v: 'genres/daughteradoptive-daughter' },
-        { n: '阿姨', v: 'genres/aunt' },
-        { n: '性骚扰者/痴汉', v: 'genres/molesterchikan' },
-        { n: '及膝袜', v: 'genres/knee-socks' },
-        { n: '荣耀探索 40% 折扣促销', v: 'genres/ff46e22870' },
-        { n: 'Vip', v: 'genres/vip' },
-        { n: '原始性爱', v: 'genres/58fc0c7a98' },
-        { n: '情妇', v: 'genres/queen' },
-        { n: '舞蹈', v: 'genres/dance' },
-        { n: '俱乐部/经理', v: 'genres/club-activities-manager' },
-        { n: '紧身连衣裙', v: 'genres/bodycon' },
-        { n: '猫耳/动物', v: 'genres/cat-earsbeast-type' },
-        { n: '拳头', v: 'genres/fist' },
-        { n: '新娘', v: 'genres/bride' },
-        { n: '青少年/青年（18岁以上）', v: 'genres/teenyoung-18' },
-        { n: '女战士', v: 'genres/female-warrior' },
-        { n: '孕妇', v: 'genres/pregnant-woman' },
-        { n: '早泄', v: 'genres/premature-ejaculation' },
-        { n: '美丽', v: 'genres/dc863e2c60' },
-        { n: '变态', v: 'genres/pervert' },
-        { n: '可爱的', v: 'genres/eb19a4e304' },
-        { n: 'SOD30周年40%オフセール', v: 'genres/sod3040' },
-        { n: 'AV女優', v: 'genres/av-3' },
-        { n: '行动', v: 'genres/action' },
-        { n: '残酷', v: 'genres/brutal-expression' },
-        { n: '爷爷', v: 'genres/grandfather' },
-        { n: '时间停止', v: 'genres/time-stop' },
-        { n: '变身女主角', v: 'genres/transformation-heroine' },
-        { n: '如何', v: 'genres/how-to' },
-        { n: '软体', v: 'genres/soft-body' },
-        { n: '亚洲女演员', v: 'genres/asian-actresses' },
-        { n: '高灵敏度', v: 'genres/high-sensitivity' },
-        { n: '呕吐', v: 'genres/puke' },
-        { n: '粪便', v: 'genres/scatology' },
-        { n: '索库里山', v: 'genres/sokkurisan' },
-        { n: '金发女郎', v: 'genres/blonde' },
-        { n: '乳房闪烁', v: 'genres/nipple-slip' },
-        { n: '面试', v: 'genres/interview' },
-        { n: '无裤', v: 'genres/no-panties' },
-        { n: '名人', v: 'genres/celebrity' },
-        { n: '交换', v: 'genres/swapping' },
-        { n: '乳头游戏', v: 'genres/nipple-play' },
-        { n: '深色皮肤', v: 'genres/dark-skin' },
-        { n: '性别弯曲/女性化', v: 'genres/sex-changefeminization' },
-        { n: '选育', v: 'genres/breeding' },
-        { n: '醉', v: 'genres/drunk' },
-        { n: '楠', v: 'genres/tickling' },
-        { n: 'M', v: 'genres/m' },
-        { n: '排便', v: 'genres/defecation' },
-        { n: '糖果', v: 'genres/campaign-girl' },
-        { n: '肛交', v: 'genres/anal-sex' },
-        { n: '女服务员', v: 'genres/waitress' },
-        { n: '美丽的女人', v: 'genres/a632acd889' },
-        { n: '黑暗的', v: 'genres/dark-system' },
-        { n: '鼻钩', v: 'genres/nose-hook' },
-        { n: '宽松的袜子', v: 'genres/loose-socks' },
-        { n: '苏玛塔（非穿透性）', v: 'genres/sumata-non-penetrative' },
-        { n: '国籍（台湾/俄罗斯/混血）', v: 'genres/nationality-taiwanrussiahalf' },
-        { n: '限时促销', v: 'genres/limited-time-sale' },
-        { n: '侮辱', v: 'genres/abuse' },
-        { n: '巨乳キャンペーン', v: 'genres/d10e314b86' },
-        { n: '面具', v: 'genres/mask-mask' },
-        { n: 'アナルセックス(男ノ娘)', v: 'genres/b0e982044a' },
-        { n: '妈妈的朋友', v: 'genres/mom-friend' },
-        { n: '口射', v: 'genres/b660a1357d' },
-        { n: '美丽的猫咪', v: 'genres/beautiful-pussy' },
-        { n: '双成', v: 'genres/futanari' },
-        { n: '中式服饰', v: 'genres/cheongsam-dress' },
-        { n: '动漫人物', v: 'genres/anime-characters' },
-        { n: '乳房（通用，未分级）', v: 'genres/breasts-generic-ungraded' },
-        { n: '御宅族', v: 'genres/otaku' },
-        { n: 'Fanza独家', v: 'genres/limited-to-fanza-distribution' },
-        { n: '外国人', v: 'genres/foreigner' },
-        { n: '2次射精', v: 'genres/de76af0a33' },
-        { n: 'Delusional Tribe - Emmanuel 40% 折扣促销', v: 'genres/1e15769cb4' },
-        { n: '接待员', v: 'genres/receptionist' },
-        { n: '玩具娃娃', v: 'genres/doll' },
-        { n: '瑜伽', v: 'genres/yoga' },
-        { n: '棕色头发', v: 'genres/brown-hair' },
-        { n: '蜡烛', v: 'genres/candle' },
-        { n: 'Next Group感恩节促销，全场40%折扣', v: 'genres/4aed778d5c' },
-        { n: '啦啦队女孩', v: 'genres/cheerleader' },
-        { n: '20岁', v: 'genres/82688fd853' },
-        { n: '触手', v: 'genres/tentacles' },
-        { n: '搞笑喜剧', v: 'genres/gag-comedy' },
-        { n: '奶奶', v: 'genres/grandma' },
-        { n: '伴侣', v: 'genres/companion' },
-        { n: '前偶像', v: 'genres/cny' },
-        { n: '一日拍摄', v: 'genres/73ea7f13a9' },
-        { n: '可爱的', v: 'genres/417110abc4' },
-        { n: 'G罩杯', v: 'genres/g-1' },
-        { n: '发型（双马尾/马尾/波波头）', v: 'genres/hairstyle-twintailponytailbob' },
-        { n: '洛丽塔类型', v: 'genres/ae186fcf7f' },
-        { n: '巴士指南', v: 'genres/bus-tour-guide' },
-        { n: '胸部', v: 'genres/06bec123a2' },
-        { n: '科幻小说', v: 'genres/sci-fi' },
-        { n: '巫女', v: 'genres/shrine-maiden' },
-        { n: '手淫', v: 'genres/a815466d96' },
-        { n: '战斗机', v: 'genres/martial-artist' },
-        { n: 'S 女人', v: 'genres/s' },
-        { n: '3D', v: 'genres/3d' },
-        { n: '眼罩', v: 'genres/blindfold' },
-        { n: '印度群岛', v: 'genres/indies' },
-        { n: '美丽', v: 'genres/beauty' },
-        { n: '催眠/洗脑', v: 'genres/hypnosisbrainwashing' },
-        { n: '16+小时', v: 'genres/over-16-hours' },
-        { n: 'W形手指人', v: 'genres/w' },
-        { n: '套装产品', v: 'genres/set-product' },
-        { n: '魔法少女', v: 'genres/magical-girl' },
-        { n: '重印', v: 'genres/reprint' },
-        { n: '女野市', v: 'genres/kunoichi' },
-        { n: '4K拍摄', v: 'genres/4k' },
-        { n: '2014年Av公开赛重量级', v: 'genres/av-open-2014-heavyweight' },
-        { n: '季节性/节日', v: 'genres/seasonalholiday' },
-        { n: '偶像', v: 'genres/2116ccf696-1' },
-        { n: '没有任何', v: 'genres/9e108af5d0' },
-        { n: 'F罩杯', v: 'genres/f-1' },
-        { n: '额外赠送', v: 'genres/716b636399' },
-        { n: '生的', v: 'genres/b30c1a985e' },
-        { n: '粗硬的头发', v: 'genres/33a0e9d009-1' },
-        { n: '体验告白', v: 'genres/confession-of-experience' },
-        { n: '口交', v: 'genres/d97496ec3b' },
-        { n: '弃', v: 'genres/neglect' },
-        { n: '传教士职位', v: 'genres/3144284b4b' },
-        { n: '西德克', v: 'genres/9198b827fe' },
-        { n: '两次射精', v: 'genres/b1b332b734' },
-        { n: '30年代', v: 'genres/30' },
-        { n: 'マーキュリー・FirstStar・ワー40%オフセール', v: 'genres/firststar40-1' },
-        { n: '中型头发', v: 'genres/medium-hair' },
-        { n: '纹身', v: 'genres/tattoo' },
-        { n: 'E杯', v: 'genres/e-1' },
-        { n: '美丽的肌肤', v: 'genres/fc43e2da49' },
-        { n: '2014年Av Open中级', v: 'genres/av-open-2014-middle-class' },
-        { n: '小胸', v: 'genres/70d2b9a4d3' },
-        { n: '伊卡斯游戏', v: 'genres/f5627f945b' },
-        { n: '2015年Av公开企划部', v: 'genres/av-open-2015-planning-division' },
-        { n: '食粪行为', v: 'genres/coprophagy' },
-        { n: '恭喜你成年啦！成年人专享40%折扣！', v: 'genres/511ff31f89' },
-        { n: 'Mercury、Firststar，40% 折扣促销', v: 'genres/firststar40' },
-        { n: '小胸', v: 'genres/4aa5600cd7' },
-        { n: '偏干', v: 'genres/boyish' },
-        { n: '方言', v: 'genres/dialect' },
-        { n: '一镜到底', v: 'genres/2ee8e88780' },
-        { n: '敏感的', v: 'genres/1ff879de5d' },
-        { n: '恐怖', v: 'genres/horror' },
-        { n: '钙', v: 'genres/ca' },
-        { n: '过去 1', v: 'genres/ab6c23aea2' },
-        { n: '埃布利', v: 'genres/edging' },
-        { n: 'ディスクオンデマンドセール', v: 'genres/c08a240662-1' },
-        { n: '尊享冬季庆典 - 最高可享50%折扣', v: 'genres/2de202ecda' },
-        { n: 'V-影院', v: 'genres/v-cinema' },
-        { n: '怀孕', v: 'genres/b48b612c43' },
-        { n: '妄想族・エマニエル40%オフセール', v: 'genres/40-4' },
-        { n: 'H罩杯', v: 'genres/h-1' },
-        { n: 'プレステージ40%オフセール', v: 'genres/40-2' },
-        { n: '虚拟主播', v: 'genres/v' },
-        { n: '卷发', v: 'genres/curly-hair' },
-        { n: '高的', v: 'genres/4ac27f00cf' },
-        { n: '全球媒体 40% 折扣促销', v: 'genres/89a5a51891' },
-        { n: '合作作品', v: 'genres/collaboration-work' },
-        { n: '19岁', v: 'genres/19' },
-        { n: 'Ipoke 活动', v: 'genres/3c4e72db34' },
-        { n: '一半在外面，一半在里面', v: 'genres/06ae3252c9' },
-        { n: '娃娃脸', v: 'genres/70ecf2ba69' },
-        { n: '18岁', v: 'genres/18' },
-        { n: '天真（幼稚）型', v: 'genres/6f61b9f992' },
-        { n: '第二轮', v: 'genres/420073d82a' },
-        { n: '束缚', v: 'genres/bondage-1' },
-        { n: '18', v: 'genres/6f4922f455' },
-        { n: '原始射精', v: 'genres/72c9b14385' },
-        { n: '阴毛', v: 'genres/de0737b86a' },
-        { n: '变态', v: 'genres/027267b1e5' },
-        { n: 'Threesome / Foursome', v: 'genres/threesome-foursome-1' },
-        { n: 'Av Open 2015 狂热/恋物癖部分', v: 'genres/av-open-2015-maniafetish-section' },
-        { n: '按需折扣促销', v: 'genres/c08a240662' },
-        { n: '高跟鞋', v: 'genres/high-heels-1' },
-        { n: '3次射精', v: 'genres/8bc0a4b00d' },
-        { n: '天堂电视台', v: 'genres/paradise-tv' },
-        { n: 'Av Open 2016 剧情/纪录片类', v: 'genres/av-open-2016-dramadocumentary-category' },
-        { n: '曼古里盖什', v: 'genres/3dbdbd029d' },
-        { n: '生哈梅', v: 'genres/57f900cfa6' },
-        { n: '同性恋', v: 'genres/gay' },
-        { n: 'Av Open 2016 疯狂/恋物部分', v: 'genres/av-open-2016-maniafetish-section' },
-        { n: '连续两次射精', v: 'genres/e538d644dd' },
-        { n: 'Prestige 40% 折扣促销', v: 'genres/59b6cd8984' },
-        { n: '吻', v: 'genres/3151a87f89' },
-        { n: '真正的奶油派', v: 'genres/68ef1e67bd' },
-        { n: '2 发', v: 'genres/9eb330fb55' },
-        { n: '2015 年 Av Open 小型/硬式', v: 'genres/av-open-2015-smhard' },
-        { n: '奇帕伊', v: 'genres/0262798b1a' },
-        { n: '阴毛', v: 'genres/285f1d32d0' },
-        { n: '绝佳风格', v: 'genres/5197f94a8c' },
-        { n: 'Mgs独家花絮', v: 'genres/mgs' },
-        { n: '米尼斯卡波利斯', v: 'genres/miniskirt-police' },
-        { n: '哥特洛丽塔', v: 'genres/gothic-lolita' },
-        { n: 'ネクストグループ感謝祭40%オフセール', v: 'genres/40' },
-        { n: 'Avopen2016 策划部', v: 'genres/avopen2016' },
-        { n: '2018 年 Av 公开赛狂热/恋物癖部分', v: 'genres/av-open-2018-maniafetish-section' },
-        { n: '大屁股', v: 'genres/af3731b1a3' },
-        { n: '萝莉', v: 'genres/68a853de7e' },
-        { n: '2016年Av公开赛业余组', v: 'genres/av-open-2016-amateur-division' },
-        { n: '舔乳头', v: 'genres/6000752b01' },
-        { n: '40年代', v: 'genres/40-3' },
-        { n: '2015年Av公开赛青少年组', v: 'genres/av-open-2015-maiden-division' },
-        { n: '2016年Av公开企划部', v: 'genres/av-open-2016-planning-division' },
-        { n: '大约40', v: 'genres/29b54e86a8' },
-        { n: '初井', v: 'genres/7af2301034' },
-        { n: '未公开', v: 'genres/360356cc66' },
-        { n: '无需分阶段', v: 'genres/1ac199e19d' },
-        { n: '难波大师', v: 'genres/ad615d068e' },
-        { n: '公主', v: 'genres/princess' },
-        { n: 'Nagae Style 40% 折扣促销', v: 'genres/92a5bfbda2' },
-        { n: '晨间性爱', v: 'genres/sex' },
-        { n: '单反', v: 'genres/60483a8c81' },
-        { n: '土豆', v: 'genres/d174f2fa2f' },
-        { n: '2015年Av公开赛女演员组', v: 'genres/av-open-2015-actress-category' },
-        { n: '施肥', v: 'genres/bdd6ddecb7' },
-        { n: 'I罩杯', v: 'genres/i-1' },
-        { n: '20岁', v: 'genres/20-2' },
-        { n: '受虐狂', v: 'genres/m-2' },
-        { n: '美丽的身体', v: 'genres/981d556942' },
-        { n: '额外赠送', v: 'genres/288b949695' },
-        { n: '5次射精', v: 'genres/168e962cc7' },
-        { n: '伊卡塞', v: 'genres/f3de6fe979' },
-        { n: '2017年Av Open纪录片组', v: 'genres/av-open-2017-documentary-division' },
-        { n: 'Crystal Video 限时4折优惠', v: 'genres/79591548e5' },
-        { n: '汗', v: 'genres/a009caa7d8' },
-        { n: '长的', v: 'genres/efb70a9ebd' },
-        { n: '真人游戏', v: 'genres/game-live-action' },
-        { n: '情色的声音', v: 'genres/73b3fb2c7b' },
-        { n: '2016年Av公开赛硬地组', v: 'genres/av-open-2016-hard-division' },
-        { n: '伦雷科米', v: 'genres/b193685f69' },
-        { n: '连续两次射击', v: 'genres/6269f71c84' },
-        { n: '2015年Av公开赛业余组', v: 'genres/av-open-2015-amateur-division' },
-        { n: '关系', v: 'genres/e91247059d' },
-        { n: '2016年Av公开赛女演员组', v: 'genres/av-open-2016-actress-category' },
-        { n: '浴室', v: 'genres/9ae6a51d56' },
-        { n: '勃起的阴茎', v: 'genres/9e5f956fbf' },
-        { n: '大屌', v: 'genres/1c26b087b6' },
-        { n: '2017年Av Open戏剧组', v: 'genres/av-open-2017-drama-division' },
-        { n: '诺克佐里', v: 'genres/63d62e674c' },
-        { n: '打桩机', v: 'genres/74045258fb' },
-        { n: 'ナガエスタイル40%オフセール', v: 'genres/40-1' },
-        { n: '潜望镜', v: 'genres/a9e3de41ce' },
-        { n: '三十岁', v: 'genres/e1d1b6803a' },
-        { n: '2017 年 Av Open Mania 赛区', v: 'genres/av-open-2017-mania-division' },
-        { n: '可用奖金(Avbaseball)', v: 'genres/with-benefits-av-baseball' },
-        { n: '爱神', v: 'genres/eros' },
-        { n: '心理惊悚片', v: 'genres/psycho-thriller' },
-        { n: '第二轮', v: 'genres/11e98d336a' },
-        { n: '清白的', v: 'genres/d4072c2279-1' },
-        { n: '连续两次射精', v: 'genres/1a84c82331' },
-        { n: '离婚', v: 'genres/e7a61bc461' },
-        { n: '差距', v: 'genres/ad7c62202d' },
-        { n: '车站便当（火车站便当盒）', v: 'genres/19772ca0cb' },
-        { n: '黑色丝袜', v: 'genres/fb3e1c40c2' },
-        { n: '最可爱的', v: 'genres/a8a35b28c7' },
-        { n: '性吸引力', v: 'genres/5075d717b1' },
-        { n: 'D罩杯', v: 'genres/d-1' },
-        { n: '神体', v: 'genres/e171e172a0' },
-        { n: '成人', v: 'genres/4ff0077a46' },
-        { n: '双和平', v: 'genres/caffa39254' },
-        { n: '音乐系学生', v: 'genres/7922d155a1' },
-        { n: '张口射精', v: 'genres/b6e4df7da5' },
-        { n: '魅力四射', v: 'genres/447f9b7430' },
-        { n: '性感内衣', v: 'genres/188ac4f9d0' },
-        { n: '美男子', v: 'genres/7644a5ef05' },
-        { n: 'Vibe（那个糟糕的）', v: 'genres/bb707bbfd7' },
-        { n: '全身渔网袜', v: 'genres/517f59875f' },
-        { n: '眼罩', v: 'genres/a02753a6b7' },
-        { n: '游泳俱乐部', v: 'genres/45f6bdf642' },
-        { n: '溅', v: 'genres/be98be125c' },
-        { n: '日本动画片', v: 'genres/anime' },
-        { n: '乌贼', v: 'genres/91438c2572' },
-        { n: '小脸', v: 'genres/fd8dfe8caa' },
-        { n: '厨房', v: 'genres/68f8697c8c' },
-        { n: '小阴唇', v: 'genres/bb1ee8eb76' },
-        { n: '纯的', v: 'genres/c6ae14637d' },
-        { n: '游戏', v: 'genres/a6dc80113e' },
-        { n: '20多岁', v: 'genres/20' },
-        { n: '抖音', v: 'genres/tiktok' },
-      ] },
-    ],
-    actresses: [
-      { key: 'sub', name: '女演员', value: [
-        { n: 'Yui Hatano', v: 'actresses/yui-hatano' },
-        { n: 'Shinoda Yu', v: 'actresses/shinoda-yu' },
-        { n: 'Hibiki Ohtsuki', v: 'actresses/hibiki-ohtsuki' },
-        { n: 'Hamazaki Mao', v: 'actresses/hamazaki-mao' },
-        { n: 'Kana Morisawa (Kanako Iioka)', v: 'actresses/kana-morisawa-kanako-iioka' },
-        { n: 'Ichika Matsumoto', v: 'actresses/ichika-matsumoto' },
-        { n: 'Hasumi Claire', v: 'actresses/hasumi-claire' },
-        { n: 'Niimura Akari', v: 'actresses/niimura-akari' },
-        { n: 'Aika', v: 'actresses/aika' },
-        { n: 'Mizuki Yayoi', v: 'actresses/mizuki-yayoi-1' },
-        { n: 'Kobayakawa Reiko', v: 'actresses/kobayakawa-reiko' },
-        { n: 'Waka Misono', v: 'actresses/waka-misono' },
-        { n: 'Aki Sasaki', v: 'actresses/aki-sasaki' },
-        { n: 'Julia', v: 'actresses/julia' },
-        { n: 'Asahi Mizuno', v: 'actresses/asahi-mizuno' },
-        { n: 'Kinoshita Himari (Hanazawa Himari)', v: 'actresses/kinoshita-himari-hanazawa-himari' },
-        { n: 'Mitsuki Nagisa', v: 'actresses/mitsuki-nagisa' },
-        { n: 'Yuu Kawakami (Shizuku Morino)', v: 'actresses/yuu-kawakami-shizuku-morino' },
-        { n: 'Yumi Kazama', v: 'actresses/yumi-kazama' },
-        { n: 'Akari Mitani', v: 'actresses/akari-mitani' },
-        { n: 'Alice Otsu', v: 'actresses/alice-otsu' },
-        { n: 'Minazuki Hikaru', v: 'actresses/minazuki-hikaru' },
-        { n: 'Ayumi Shinoda', v: 'actresses/ayumi-shinoda' },
-        { n: 'Kimishima Mio', v: 'actresses/kimishima-mio' },
-        { n: 'Yuria Yoshine', v: 'actresses/yuria-yoshine' },
-        { n: 'Sumire Kuramoto', v: 'actresses/sumire-kuramoto' },
-        { n: 'Satsuki Ena', v: 'actresses/satsuki-ena' },
-        { n: 'Aoi Kururugi', v: 'actresses/aoi-kururugi' },
-        { n: 'Yui Tenma', v: 'actresses/yui-tenma' },
-        { n: 'Oshikawa Yuri', v: 'actresses/oshikawa-yuri' },
-        { n: 'S** Chisato', v: 'actresses/shota-chisato' },
-        { n: 'Hana Haruna', v: 'actresses/hana-haruna' },
-        { n: 'Rena Aoi', v: 'actresses/rena-aoi' },
-        { n: 'Himesaki Hana', v: 'actresses/himesaki-hana' },
-        { n: 'Kanna Misaki', v: 'actresses/kanna-misaki' },
-        { n: 'Nene Tanaka', v: 'actresses/nene-tanaka' },
-        { n: 'Tsubomi', v: 'actresses/tsubomi-1' },
-        { n: 'Mei Satsuki', v: 'actresses/mei-satsuki' },
-        { n: 'Miho Tsuno', v: 'actresses/miho-tsuno' },
-        { n: 'Eimi Fukada', v: 'actresses/eimi-fukada' },
-        { n: 'Arimura Nozomi', v: 'actresses/arimura-nozomi' },
-        { n: 'Hinako Mori', v: 'actresses/hinako-mori' },
-        { n: 'Hachino Tsubasa', v: 'actresses/hachino-tsubasa' },
-        { n: 'Ai Mukai', v: 'actresses/ai-mukai' },
-        { n: 'Mao Kurata', v: 'actresses/mao-kurata' },
-        { n: 'Maki Kyoko', v: 'actresses/maki-kyoko' },
-        { n: 'Hojo Asahi', v: 'actresses/hojo-asahi' },
-        { n: 'Tsubaki Rika', v: 'actresses/tsubaki-rika' },
-        { n: 'Ayaka Tomoda', v: 'actresses/ayaka-tomoda' },
-        { n: 'Mina Kitano', v: 'actresses/mina-kitano' },
-        { n: 'Shiina Sora', v: 'actresses/shiina-sora' },
-        { n: 'Riho Fujimori', v: 'actresses/riho-fujimori' },
-        { n: 'Sumire Kurokawa', v: 'actresses/sumire-kurokawa' },
-        { n: 'Of Sato (Momo Kato)', v: 'actresses/of-sato-momo-kato' },
-        { n: 'Takarada Monami', v: 'actresses/takarada-monami' },
-        { n: 'Honoka Tsujii', v: 'actresses/honoka-tsujii' },
-        { n: 'Jun Suehiro', v: 'actresses/jun-suehiro' },
-        { n: 'Konno Hikaru', v: 'actresses/konno-hikaru' },
-        { n: 'Natsu Tojo', v: 'actresses/natsu-tojo' },
-        { n: 'Mari Rika', v: 'actresses/mari-rika' },
-        { n: 'Jinguji Nao', v: 'actresses/jinguji-nao' },
-        { n: 'Winter Love', v: 'actresses/winter-love' },
-        { n: 'Really', v: 'actresses/really' },
-        { n: 'Ruka Inaba', v: 'actresses/ruka-inaba' },
-        { n: 'Mary Tachibana', v: 'actresses/mary-tachibana' },
-        { n: 'Reiko Sawamura (Honami Takasaka, Masumi Takasaka)', v: 'actresses/reiko-sawamura-honami-takasaka-masumi-takasaka-1' },
-        { n: 'Nanami Matsumoto', v: 'actresses/nanami-matsumoto' },
-        { n: 'Yui Nagase', v: 'actresses/yui-nagase' },
-        { n: 'Kasumi Tsukino', v: 'actresses/kasumi-tsukino' },
-        { n: 'Shiori Tsukada', v: 'actresses/shiori-tsukada' },
-        { n: 'Mihina (Azumi Hina, Nagai Mihina)', v: 'actresses/mihina-azumi-hina-nagai-mihina' },
-        { n: 'Abe Mikako', v: 'actresses/abe-mikako' },
-        { n: 'Nozomi Hazuki', v: 'actresses/nozomi-hazuki' },
-        { n: 'Abeno Miku', v: 'actresses/abeno-miku' },
-        { n: 'Yuuri Maina', v: 'actresses/yuuri-maina' },
-        { n: 'Noa Eikawa', v: 'actresses/noa-eikawa' },
-        { n: 'Kashiwagi Konatsu', v: 'actresses/kashiwagi-konatsu' },
-        { n: 'Sayama Love', v: 'actresses/sayama-love' },
-        { n: 'Ichijo Mio', v: 'actresses/ichijo-mio' },
-        { n: 'Luna Tsukino', v: 'actresses/luna-tsukino' },
-        { n: 'Tsubaki Kato (Kaoru Natsuki)', v: 'actresses/tsubaki-kato-kaoru-natsuki' },
-        { n: 'Yuna Shiina', v: 'actresses/yuna-shiina' },
-        { n: 'Kitagawa Erika', v: 'actresses/kitagawa-erika' },
-        { n: 'Sarina Momonaga', v: 'actresses/sarina-momonaga' },
-        { n: 'Non Kobana', v: 'actresses/non-kobana' },
-        { n: 'Miu Arioka', v: 'actresses/miu-arioka' },
-        { n: 'Shuri Atomi', v: 'actresses/shuri-atomi' },
-        { n: 'Ayaka Mochizuki', v: 'actresses/ayaka-mochizuki' },
-        { n: 'Mirai Sunohara', v: 'actresses/mirai-sunohara' },
-        { n: 'Saki Okuda', v: 'actresses/saki-okuda' },
-        { n: 'Oda Mako', v: 'actresses/oda-mako' },
-        { n: 'Ai Uehara', v: 'actresses/ai-uehara' },
-        { n: 'Suwon Miso', v: 'actresses/suwon-miso' },
-        { n: 'Kawakami Nanami', v: 'actresses/kawakami-nanami' },
-        { n: 'Arisa Hanyu', v: 'actresses/arisa-hanyu' },
-        { n: 'Akiho Yoshizawa', v: 'actresses/akiho-yoshizawa' },
-        { n: 'Kanou Flower', v: 'actresses/kanou-flower' },
-        { n: 'Yurika Aoi', v: 'actresses/yurika-aoi' },
-        { n: 'Lima Arai', v: 'actresses/lima-arai' },
-        { n: 'Kanae Ruka', v: 'actresses/kanae-ruka' },
-      ] },
-    ],
-    makers: [
-      { key: 'sub', name: '制作商', value: [
-        { n: 'Fc2', v: 'makers/fc2' },
-        { n: 'Moody\'s', v: 'makers/moodys' },
-        { n: 'Sod Create', v: 'makers/sod-create' },
-        { n: 'Madonna', v: 'makers/madonna' },
-        { n: 'Prestige', v: 'makers/prestige' },
-        { n: 'S1 Number One Style', v: 'makers/s1-number-one-style' },
-        { n: '电视机', v: 'makers/tv' },
-        { n: 'K.m. Produce', v: 'makers/km-produce' },
-        { n: 'Attackers', v: 'makers/attackers' },
-        { n: 'Idea Pocket', v: 'makers/idea-pocket' },
-        { n: 'Center Village', v: 'makers/center-village' },
-        { n: 'Hunter', v: 'makers/hunter' },
-        { n: 'Doc', v: 'makers/doc' },
-        { n: 'Glory Quest', v: 'makers/glory-quest' },
-        { n: 'Fitch', v: 'makers/fitch' },
-        { n: 'Venus', v: 'makers/venus' },
-        { n: '加勒比通讯', v: 'makers/caribbeancom' },
-        { n: 'Honchu', v: 'makers/honchu' },
-        { n: 'Yessssss!', v: 'makers/yessssss' },
-        { n: 'S-One 第一风格', v: 'makers/fb5491cb59' },
-        { n: 'Heyzo', v: 'makers/heyzo' },
-        { n: 'Premium', v: 'makers/premium' },
-        { n: 'Natural High', v: 'makers/natural-high' },
-        { n: 'Celebrity Friends', v: 'makers/celebrity-friends' },
-        { n: 'Planet Plus', v: 'makers/planet-plus' },
-        { n: 'One\'s Factory', v: 'makers/ones-factory' },
-        { n: 'Faleno', v: 'makers/faleno' },
-        { n: '尊贵高级版', v: 'makers/prestige-premium' },
-        { n: 'Takara Video', v: 'makers/takara-video' },
-        { n: 'Kawaii', v: 'makers/kawaii' },
-        { n: 'E-Body', v: 'makers/e-body' },
-        { n: 'Crystal Video', v: 'makers/crystal-video' },
-        { n: 'Tameike Goro', v: 'makers/tameike-goro' },
-        { n: 'Deeps', v: 'makers/deeps' },
-        { n: '1Pondo', v: 'makers/1pondo' },
-        { n: 'Oppai', v: 'makers/oppai' },
-        { n: 'S-Cute', v: 'makers/s-cute' },
-        { n: '10Musume', v: 'makers/10musume' },
-        { n: '东京热', v: 'makers/tokyo-hot' },
-        { n: 'I\'m An Amateur -Z-', v: 'makers/im-an-amateur-z' },
-        { n: 'First Star', v: 'makers/first-star' },
-        { n: 'Energy', v: 'makers/energy' },
-        { n: 'Maximizing', v: 'makers/maximizing' },
-        { n: 'Alice Japan', v: 'makers/alice-japan' },
-        { n: 'Mercury', v: 'makers/mercury' },
-        { n: '帕科帕科马', v: 'makers/pacopacomama' },
-        { n: 'H4610', v: 'makers/h4610' },
-        { n: 'Max A', v: 'makers/max-a' },
-        { n: 'Ruby', v: 'makers/ruby' },
-        { n: 'Big Mocal', v: 'makers/big-mocal' },
-        { n: 'Hmp', v: 'makers/hmp' },
-        { n: 'Rocket', v: 'makers/rocket' },
-        { n: 'C0930', v: 'makers/c0930' },
-        { n: 'H0930', v: 'makers/h0930' },
-        { n: '第一颗星', v: 'makers/714b15b1cf' },
-        { n: 'Aurora Project Annex', v: 'makers/aurora-project-annex' },
-        { n: 'Momotaro Video Publishing', v: 'makers/momotaro-video-publishing' },
-        { n: 'Avs Collector\'s', v: 'makers/avs-collectors' },
-        { n: '荡妇天堂', v: 'makers/fa47310ad1' },
-        { n: '荡妇', v: 'makers/3d449fba56' },
-        { n: 'Innocence', v: 'makers/innocence' },
-        { n: 'Hmn Works', v: 'makers/hmn-works' },
-        { n: 'Nagae Style', v: 'makers/nagae-style' },
-        { n: 'S Class Amateur', v: 'makers/s-class-amateur' },
-        { n: '火箭', v: 'makers/a755f04771' },
-        { n: 'Warp Entertainment', v: 'makers/warp-entertainment' },
-        { n: 'Switch', v: 'makers/switch' },
-        { n: 'Dogma', v: 'makers/dogma' },
-        { n: 'Akinori', v: 'makers/akinori' },
-        { n: 'Fa Pro', v: 'makers/fa-pro' },
-        { n: 'Jet Video', v: 'makers/jet-video' },
-        { n: 'Hibino', v: 'makers/hibino' },
-        { n: 'Hot Entertainment', v: 'makers/hot-entertainment' },
-        { n: 'Kanbi', v: 'makers/kanbi' },
-        { n: 'Abc/Delusion Group', v: 'makers/abcdelusion-group' },
-        { n: 'Kira☆Kira', v: 'makers/kirakira' },
-        { n: 'Sadistic Village', v: 'makers/sadistic-village' },
-        { n: 'Rebecca', v: 'makers/rebecca' },
-        { n: 'Amateur Clover', v: 'makers/amateur-clover' },
-        { n: 'Real Works', v: 'makers/real-works' },
-        { n: 'Dahlia', v: 'makers/dahlia' },
-        { n: 'Giga', v: 'makers/giga' },
-        { n: 'Aroma Planning', v: 'makers/aroma-planning' },
-        { n: 'Dream Ticket', v: 'makers/dream-ticket' },
-        { n: 'Tma', v: 'makers/tma' },
-        { n: 'Plum', v: 'makers/plum' },
-        { n: 'Blushing Girl', v: 'makers/blushing-girl' },
-        { n: 'Paradise Tv', v: 'makers/paradise-tv' },
-        { n: 'Mbm', v: 'makers/mbm' },
-        { n: 'K-Trib', v: 'makers/k-trib' },
-        { n: '魔法', v: 'makers/c2104f6b6b' },
-        { n: 'Faleno Tube', v: 'makers/faleno-tube' },
-        { n: 'Office K\'s', v: 'makers/office-ks' },
-        { n: 'Pink', v: 'makers/pink' },
-        { n: 'Global Media Entertainment', v: 'makers/global-media-entertainment' },
-        { n: 'Dandy', v: 'makers/dandy' },
-        { n: 'Mr. Michiru', v: 'makers/mr-michiru' },
-        { n: 'M\'s Video Group', v: 'makers/ms-video-group' },
-        { n: '日本成熟女性', v: 'makers/japan' },
-        { n: 'Yamato Sora/Delusion Group', v: 'makers/yamato-soradelusion-group' },
-      ] },
-    ],
-    series: [
-      { key: 'sub', name: '系列', value: [
-        { n: '杂技性爱！', v: 'series/sex' },
-        { n: '业余视听采访', v: 'series/av' },
-        { n: '豪华电视', v: 'series/tv' },
-        { n: '【初拍】申请Av在线→Av体验拍摄', v: 'series/avav' },
-        { n: 'Ntr（Netorare - 日本电视剧中的一个角色）', v: 'series/ntr' },
-        { n: '非常轻佻，第一次拍摄。', v: 'series/90cf840150' },
-        { n: '喝精液的M女人', v: 'series/m' },
-        { n: '东京热', v: 'series/tokyo-hot' },
-        { n: '魔镜', v: 'series/58b73f0b7a' },
-        { n: '草皮女员工', v: 'series/sod' },
-        { n: '街角业余搭讪', v: 'series/8196dba1e7' },
-        { n: '一位普通的家庭主妇误入了允许群交的男女混浴温泉！', v: 'series/ok' },
-        { n: '豪华奥尔', v: 'series/ol' },
-        { n: '可爱* 美女群交', v: 'series/kawaii' },
-        { n: '招聘频道~寻找普通业余女性~', v: 'series/17096c5428' },
-        { n: '首次拍摄已婚女性纪录片', v: 'series/5544c187a6' },
-        { n: '黑人巨根，真他妈爽翻了', v: 'series/fuck' },
-        { n: '翔太君的恶作剧', v: 'series/h' },
-        { n: 'Av 出道 (Kimihore)', v: 'series/av-debut' },
-        { n: '魔镜（Mm）', v: 'series/mm' },
-        { n: '性交时体液外流，激烈性行为', v: 'series/c57a2f91ff' },
-        { n: '独家1号款式', v: 'series/no1-style' },
-        { n: '我叫了个应召女郎，结果发现是我老家那个身材丰满的朋友……', v: 'series/cny' },
-        { n: 'W 肛门婊子', v: 'series/w' },
-        { n: '勃起展示情况', v: 'series/d02f8e8c51' },
-        { n: 'Ultra Best（胜夫物产/梦祖族）', v: 'series/best' },
-        { n: 'B', v: 'series/b' },
-        { n: '全国已婚妇女情色百科全书', v: 'series/b1d1e35f96' },
-        { n: '业余女孩搭讪！！', v: 'series/94eb7f9462' },
-        { n: '请原谅我...', v: 'series/a40f66720e' },
-        { n: '车站便当中出 J○ 志●', v: 'series/j' },
-        { n: 'Ai 数字修复版 1080P', v: 'series/ai1080p' },
-        { n: '母子乱伦', v: 'series/9f61ce493a' },
-        { n: '勒索套件', v: 'series/3b9ff7135f' },
-        { n: '猎人黑', v: 'series/3d9c8e4266' },
-        { n: '完全成熟（E-Body）', v: 'series/e-body' },
-        { n: 'S', v: 'series/s' },
-        { n: '一个古怪的业余颜艺Xx', v: 'series/bafceb204b' },
-        { n: '禁止照护', v: 'series/7141f8bf63' },
-        { n: '我可以送你回家吗？', v: 'series/eb5f32eede' },
-        { n: '我挚爱的人，在虚拟现实中等我。', v: 'series/vr' },
-        { n: '拍摄一段彻底羞辱的视频', v: 'series/5e97ec73d1' },
-        { n: '第一印象', v: 'series/first-impression' },
-        { n: 'S1 女童系列', v: 'series/s1-girls-collection' },
-        { n: '珍藏的猫咪精选', v: 'series/treasured-pussy-selection' },
-        { n: '通过甜心约会认识我的异地恋男友', v: 'series/jpy' },
-        { n: '在丈夫面前被强奸', v: 'series/1f089303de' },
-        { n: 'Boin“○○”盒子', v: 'series/boinbox' },
-        { n: 'Catwalk Poison（蓝光）', v: 'series/blu-ray' },
-        { n: 'S1 Vr', v: 'series/s1-vr' },
-        { n: '第一次体内射精（真精液）', v: 'series/4670310bc7' },
-        { n: '出租女友', v: 'series/33d3f643f5' },
-        { n: '本书首次亮相', v: 'series/260cf5f1b7' },
-        { n: '已婚妇女的婚外情', v: 'series/2dda438621' },
-        { n: '未完成的Vr', v: 'series/unfinished-vr' },
-        { n: '我岳母比我老婆好多了……', v: 'series/4117bb0961' },
-        { n: '独家第一风格', v: 'series/no1style' },
-        { n: '爱情旅馆纪录片（2小时休息）', v: 'series/f4103d1312' },
-        { n: '上帝泳装', v: 'series/03aa0ab3e4' },
-        { n: '阴道百科全书', v: 'series/a1bcc7495c' },
-      ] },
-    ],
+      genres: [{ key: 'sub', name: '类别', value: tax.genres }],
+      makers: [{ key: 'sub', name: '制作商', value: tax.makers }],
     },
   };
 }
 
+// 女演员索引卡（点开进该演员的影片夹）
+function parseActressIndex(html) {
+  const items = [];
+  const seen = {};
+  const re = /<a class="actress__name" href="\/(?:cn|en)\/actresses\/([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+  let m;
+  while ((m = re.exec(html))) {
+    const slug = m[1];
+    if (seen[slug]) continue;
+    seen[slug] = 1;
+    const name = t(m[2].replace(/<[^>]+>/g, ' ')) || slug;
+    let avatar = '';
+    const before = html.slice(Math.max(0, m.index - 500), m.index);
+    const am = before.match(/actress__avatar"[^>]*style="background-image:url\('([^']+)'\)/i);
+    if (am) avatar = am[1];
+    items.push({
+      vod_id: 'idx:actresses/' + slug,
+      vod_name: name,
+      vod_pic: avatar,
+      vod_remarks: '演员',
+    });
+  }
+  return items;
+}
+
+// 系列索引卡（点开进该系列的影片夹）
+function parseSeriesIndex(html) {
+  const items = [];
+  const seen = {};
+  const re = /<a class="srow" href="\/(?:cn|en)\/series\/([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+  let m;
+  while ((m = re.exec(html))) {
+    const slug = m[1];
+    if (seen[slug]) continue;
+    seen[slug] = 1;
+    const nm = m[2].match(/class="srow__name"[^>]*>([^<]+)</i);
+    const mm = m[2].match(/class="srow__meta"[^>]*>([^<]+)</i);
+    items.push({
+      vod_id: 'idx:series/' + slug,
+      vod_name: nm ? t(nm[1]) : slug,
+      vod_pic: '',
+      vod_remarks: mm ? t(mm[1]) : '系列',
+    });
+  }
+  return items;
+}
+
+// 详情元数据：watch__info-row 的 dt/dd
+function parseInfoRows(html) {
+  const rows = {};
+  const re = /<div class="watch__info-row">\s*<dt>([^<]+)<\/dt>\s*<dd[^>]*>([\s\S]*?)<\/dd>/gi;
+  let m;
+  while ((m = re.exec(html))) {
+    const key = t(m[1]);
+    const links = [];
+    const lr = /<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+    let lm;
+    while ((lm = lr.exec(m[2]))) {
+      const name = t(lm[2].replace(/<[^>]+>/g, ' '));
+      if (name) links.push({ href: lm[1], name });
+    }
+    rows[key] = { text: t(m[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')), links };
+  }
+  return rows;
+}
+
+
 async function category(reqIn) {
   const body = reqIn?.body || {};
-  const tid = String(body.id || 'new');
+  const tid = String(body.id || body.tid || 'new');
   const extend = body.filters || body.extend || {};
-  // 四个维度走筛选卡片：选中卡片取卡片地址，未选默认取该组第一项；卡片须属于当前维度才生效
-  const DIM_DEFAULT = { genres: 'genres/solowork', actresses: 'actresses/yui-hatano', makers: 'makers/fc2', series: 'series/sex' };
-  const sub = extend.sub || '';
-  const eff = (tid in DIM_DEFAULT) ? ((sub && sub.startsWith(tid + '/')) ? sub : DIM_DEFAULT[tid]) : tid;
-
   const page = Math.max(1, parseInt(body.page, 10) || 1);
+
+  // 索引类：女演员/系列出索引卡，下拉加载取完所有页
+  if (tid === 'actresses' || tid === 'series') {
+    const html = await fetchHtml('/' + LANG + '/' + tid + (page > 1 ? '?page=' + page : ''));
+    if (cfBlocked(html)) {
+      return { page, pagecount: page, limit: PAGE_SIZE, total: 0, list: [], msg: 'Cloudflare 拦截' };
+    }
+    const list = tid === 'actresses' ? parseActressIndex(html) : parseSeriesIndex(html);
+    const pc = list.length ? maxPageOf(html) : page;
+    return { page, pagecount: pc, limit: list.length, total: pc * PAGE_SIZE, list };
+  }
+
+  // 类别/制作商走筛选：选中卡片取卡片地址，未选默认取该组第一项
+  const DIM_DEFAULT = { genres: 'genres/solowork', makers: 'makers/fc2' };
+  const sub = extend.sub || '';
+  let eff = tid;
+  if (tid in DIM_DEFAULT) {
+    eff = (sub && sub.startsWith(tid + '/')) ? sub : DIM_DEFAULT[tid];
+  } else if (tid === 'all-today') eff = 'all?sort=today';
+  else if (tid === 'all-week') eff = 'all?sort=week';
+  else if (tid === 'all-month') eff = 'all?sort=month';
+
   const path = '/' + LANG + '/' + eff;
-  const urlPath = page > 1 ? path.replace(/\/$/, '') + '?page=' + page : path;
+  const urlPath = page > 1 ? path + (path.indexOf('?') >= 0 ? '&' : '?') + 'page=' + page : path;
   const html = await fetchHtml(urlPath);
   if (cfBlocked(html)) {
     return { page, pagecount: page, limit: PAGE_SIZE, total: 0, list: [], msg: 'Cloudflare 拦截' };
   }
   const list = parseList(html);
+  const pc = list.length ? Math.max(maxPageOf(html), page) : page;
   return {
     page,
-    pagecount: 999,
+    pagecount: pc,
     limit: list.length,
-    total: 999 * PAGE_SIZE,
+    total: pc * PAGE_SIZE,
     list,
   };
 }
+
 
 async function search(reqIn) {
   const body = reqIn?.body || {};
@@ -1053,10 +462,57 @@ async function search(reqIn) {
   };
 }
 
+
+// 演员/系列影片夹：逐页取该分类全部影片作集（上限 40 页），集点击走 play 的影片路径解析
+async function taxonomyFolder(dim, slug) {
+  const items = [];
+  const seen = {};
+  let name = slug;
+  let pic = '';
+  for (let p = 1; p <= 40; p++) {
+    const html = await fetchHtml('/' + LANG + '/' + dim + '/' + slug + (p > 1 ? '?page=' + p : ''));
+    if (cfBlocked(html)) break;
+    if (p === 1) {
+      const hm = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+      if (hm) name = t(hm[1].replace(/<[^>]+>/g, ' ')) || slug;
+      const am = html.match(/https?:\/\/icdn\.123av\.me\/images\/actresses\/[^"'\s)]+/i);
+      if (am) pic = am[0];
+    }
+    const list = parseList(html);
+    if (!list.length) break;
+    let added = 0;
+    list.forEach((v) => {
+      if (!seen[v.vod_id]) { seen[v.vod_id] = 1; items.push(v); added++; }
+    });
+    if (!added || p >= maxPageOf(html)) break;
+  }
+  if (!items.length) return null;
+  if (!pic) pic = items[0].vod_pic || '';
+  const eps = items.map((v, i) => {
+    const code = subExtractCode(v.vod_name || '') || ('第' + (i + 1) + '部');
+    return code + '$' + v.vod_id;
+  }).join('#');
+  return {
+    vod_id: 'idx:' + dim + '/' + slug,
+    vod_name: name,
+    vod_pic: pic,
+    vod_remarks: items.length + ' 部',
+    vod_play_from: NAME,
+    vod_play_url: eps,
+  };
+}
+
 async function detail(reqIn) {
   const ids = Array.isArray(reqIn?.body?.id) ? reqIn.body.id : [reqIn?.body?.id];
   const list = [];
   for (const rawId of (ids || []).filter(Boolean)) {
+    // 索引卡点开：演员/系列的影片夹（逐页取完，上限 40 页）
+    const idxM = t(rawId).match(/^idx:(actresses|series)\/([^/]+)$/);
+    if (idxM) {
+      const folder = await taxonomyFolder(idxM[1], idxM[2]);
+      if (folder) list.push(folder);
+      continue;
+    }
     const path = parsePath(rawId);
     if (!path) continue;
     const html = await fetchHtml(path);
@@ -1090,30 +546,37 @@ async function detail(reqIn) {
     }
     cover = t(cover).replace(/[)'"]+$/, '');
 
-    // REX 模式：detail 时直接 resolve 到 m3u8 真实地址（逐个线路尝试）
+    // 每集一个 embed，播放时现解析（流地址带时效 token，不预解析）
     const embeds = extractEmbeds(html);
-    let streamUrl = '';
-    let embedOrigin = '';
-    for (const e of embeds) {
-      try {
-        const s = await resolveStream(e.url);
-        if (s) {
-          streamUrl = s;
-          const om = String(e.url).match(/^(https?:\/\/[^/]+)/);
-          embedOrigin = om ? om[1] : '';
-          break;
-        }
-      } catch (err) {}
-    }
-    // vod_play_url 放 JSON{url, origin}：m3u8 有 Referer 检查，必须用 embed 源站的 Referer/Origin 才能 200
-    const vodPlayUrl = streamUrl
-      ? `播放$${JSON.stringify({ url: streamUrl, origin: embedOrigin })}`
-      : embeds.map((e) => `${e.name}$${JSON.stringify({ url: e.url, embed: 1 })}`).join('#');
+    const vodPlayUrl = embeds
+      .map((e, i) => `${embeds.length > 1 ? '第' + (i + 1) + '集' : '播放'}$${JSON.stringify({ url: e.url, embed: 1 })}`)
+      .join('#');
+
+    // 元数据：演员/类别/制作商/日期/时长（点演员名走 App 搜索对应内容）
+    const info = parseInfoRows(html);
+    const actors = info['演员'] ? info['演员'].links.map((l) => l.name).join(',') : '';
+    const classes = []
+      .concat(info['类型'] ? info['类型'].links.map((l) => l.name) : [])
+      .concat(info['类别'] ? info['类别'].links.map((l) => l.name) : [])
+      .join(',');
+    const maker = info['制作商'] ? info['制作商'].links.map((l) => l.name).join(',') : '';
+    const descParts = [];
+    if (info['代码']) descParts.push('代码：' + info['代码'].text);
+    if (info['发布日期']) descParts.push('发布日期：' + info['发布日期'].text);
+    if (info['时长']) descParts.push('时长：' + info['时长'].text);
+    if (maker) descParts.push('制作商：' + maker);
+    if (info['标签']) descParts.push('标签：' + info['标签'].text);
 
     const item = {
       vod_id: 'javxx:' + path,
       vod_name: title,
       vod_pic: cover,
+      vod_actor: actors,
+      vod_class: classes,
+      vod_director: maker,
+      vod_year: info['发布日期'] ? info['发布日期'].text.slice(0, 4) : '',
+      vod_remarks: info['时长'] ? info['时长'].text : '',
+      vod_content: descParts.join('\n'),
       vod_play_from: NAME,
       vod_play_url: vodPlayUrl,
     };
@@ -1156,6 +619,28 @@ async function play(reqIn) {
       url: raw,
       header: { 'User-Agent': UA, Referer: HOST + '/' + LANG + '/' },
     }, subsP);
+  }
+
+  // 情形2.5：影片路径（演员/系列夹的集）：取详情页 embed 现解析
+  const vpath = parsePath(raw);
+  if (/^\/(cn|en)\/v\//.test(vpath)) {
+    try {
+      const html = await fetchHtml(vpath);
+      if (!cfBlocked(html)) {
+        const embeds = extractEmbeds(html);
+        for (const e of embeds) {
+          const s = await resolveStream(e.url);
+          if (s) {
+            return subAttach({
+              parse: 0,
+              url: s,
+              header: playHeadersForEmbed(e.url),
+            }, subsP);
+          }
+        }
+      }
+    } catch (e) {}
+    return { parse: 0, url: '', message: '未获取到播放地址' };
   }
 
   // 情形3：仍是 embed 地址则实时解析
