@@ -109,6 +109,17 @@ async function getHtml(url, timeoutMs) {
   return timedFetchText(url, headers, timeoutMs || 15000);
 }
 
+// 站方列表改 AJAX（/index.php/ajax/data.html），HTML 页已无卡片
+async function fetchAjaxList(tid, page, wd) {
+  const url = SITE + '/index.php/ajax/data.html?mid=1&page=' + page + '&limit=20' + (wd ? '&wd=' + encodeURIComponent(wd) : '&tid=' + encodeURIComponent(tid));
+  const txt = await getHtml(url);
+  if (!txt) return { list: [], pagecount: page, total: 0 };
+  let j = null;
+  try { j = JSON.parse(txt); } catch (e) { return { list: [], pagecount: page, total: 0 }; }
+  const list = ((j && j.list) || []).filter(v => v && v.vod_id).map(v => ({ vod_id: String(v.vod_id), vod_name: clean(v.vod_name || ''), vod_pic: fixUrl(v.vod_pic || ''), vod_remarks: clean(v.vod_remarks || '') }));
+  return { list, pagecount: (j && j.pagecount) || page, total: (j && j.total) || list.length };
+}
+
 // 解析网格卡片 (首页/分类通用: public-list-box)
 function parseCards(html) {
   const out = [];
@@ -186,8 +197,7 @@ async function init(reqIn) {
 
 async function home(reqIn) {
   const cls = CATS.map(c => ({ type_id: c.type_id, type_name: c.type_name }));
-  const html = await getHtml(SITE + '/');
-  const list = html ? parseCards(html).slice(0, 30) : [];
+  const list = (await fetchAjaxList('1', 1, '')).list.slice(0, 30);
   return { class: cls, list };
 }
 
@@ -195,11 +205,9 @@ async function category(reqIn) {
   const body = reqIn?.body || {};
   const tid = t(body.tid || body.id) || '1';
   const page = Math.max(1, parseInt(body.page, 10) || 1);
-  const html = await getHtml(catUrl(tid, page));
-  if (!html) return { page, pagecount: page, limit: 48, total: 0, list: [] };
-  const list = parseCards(html);
-  const pc = parsePagecount(html);
-  return { page, pagecount: Math.max(pc, page), limit: 48, total: list.length, list };
+  const aj = await fetchAjaxList(tid, page, '');
+  const list = aj.list;
+  return { page, pagecount: Math.max(aj.pagecount, page), limit: 20, total: aj.total, list };
 }
 
 async function detail(reqIn) {
@@ -304,13 +312,8 @@ async function search(reqIn) {
   const wd = t(body.wd);
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   if (!wd) return { page, pagecount: page, limit: 10, total: 0, list: [] };
-  const enc = encodeURIComponent(wd);
-  const url = page > 1 ? `${SITE}/vodsearch/${enc}----------${page}---.html` : `${SITE}/vodsearch/${enc}-------------.html`;
-  const html = await getHtml(url);
-  if (!html) return { page, pagecount: page, limit: 10, total: 0, list: [] };
-  const list = parseSearchCards(html);
-  const pc = parsePagecount(html);
-  return { page, pagecount: Math.max(pc, page), limit: 10, total: list.length, list };
+  const aj = await fetchAjaxList('', page, wd);
+  return { page, pagecount: Math.max(aj.pagecount, page), limit: 20, total: aj.total, list: aj.list };
 }
 
 // ---------------- 字幕聚合 (Layer A 铺开, 2026-10-23) ----------------
