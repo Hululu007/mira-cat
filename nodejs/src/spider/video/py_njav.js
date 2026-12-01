@@ -203,7 +203,7 @@ async function mint(slug) {
   const jmM = /"(\/jm\/[A-Za-z0-9+/=]+)"/.exec(vv);
   if (!jmM) return null;
   const play = await getHtml(HOST + jmM[1], HOST + '/vv/' + slug);
-  const mM = /"m3u8"\s*:\s*"([^"]+)"/.exec(play);
+  const mM = /"m3u8"\s*:\s*"([^"]+)"/.exec(play) || /file\s*:\s*"([^"]+\.m3u8[^"]*)"/.exec(play) || /(https?:\\?\/\\?\/[^\s"']+\.m3u8[^\s"']*)/.exec(play);
   if (!mM) return null;
   const aM = /"alternate720"\s*:\s*"([^"]*)"/.exec(play);
   const res = {
