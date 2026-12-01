@@ -22,6 +22,7 @@ const NAME = 'ToJav';
 const HOST = 'https://tojav.net';
 const EMBED = 'https://vid-snap-player.com';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+const MOBILE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
 const PAGE_SIZE = 30;
 
 function t(v) { return String(v == null ? '' : v).trim(); }
@@ -606,7 +607,7 @@ async function play(reqIn) {
     }
     embedUrl = EMBED + '/embed/' + m[1];
     const tr = await reqGet(EMBED + '/api/playlist-token/' + m[1],
-      { Accept: 'application/json', 'User-Agent': UA, Referer: embedUrl });
+      { Accept: 'application/json', 'User-Agent': MOBILE_UA, Referer: embedUrl });
     let token = '';
     if (tr.status === 200) {
       try { token = JSON.parse(tr.body).t || ''; } catch (e) { /* 忽略 */ }
