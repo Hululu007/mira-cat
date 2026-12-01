@@ -220,6 +220,8 @@ async function getPage(path, opts) {
   // 行为与 v9 一致；fetch 腿拿不到/被挑战页时只算失败、不影响 req 腿。
   if (typeof fetch === 'function') {
     legs.push({ via: 'jina-fetch', ms: 20000, kind: 'md', u: JINA + url, transport: 'fetch' });
+    // v11：jina html 模式回完整渲染 HTML（含 script payload），可作 html 腿（REX 端已实证详情+播放通）
+    legs.push({ via: 'jina-html', ms: 25000, kind: 'html', u: JINA + url, transport: 'fetch', jinaHtml: true });
     if (opts && opts.htmlOnly) {
       legs.push({ via: 'direct-fetch', ms: 15000, kind: 'html', u: url, transport: 'fetch' });
       legs.push({ via: 'worker-fetch', ms: 15000, kind: 'html', u: viaWorker(url), transport: 'fetch' });
@@ -238,7 +240,8 @@ async function getPage(path, opts) {
         let abortTimer;
         const aborted = new Promise((resolve) => { abortTimer = setTimeout(() => { try { ctrl.abort(); } catch (e) { /* ignore */ } resolve(null); }, leg.ms); });
         try {
-          const r = await Promise.race([fetch(leg.u, { headers, signal: ctrl.signal }), aborted]);
+          const legHeaders = leg.jinaHtml ? { 'User-Agent': UA, 'x-respond-with': 'html' } : headers;
+          const r = await Promise.race([fetch(leg.u, { headers: legHeaders, signal: ctrl.signal }), aborted]);
           if (!r) return null;
           status = r.status;
           body = await withTimeout(r.text(), leg.ms, '');
