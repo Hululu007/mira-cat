@@ -10,6 +10,7 @@ const UA =
   'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2_1 like Mac OS X)AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1';
 
 const CLASSES = [
+  { type_id: 'leak', type_name: '无码流出' },
   { type_id: '1', type_name: '中文字幕' },
   { type_id: '2', type_name: '日韩有码' },
   { type_id: '3', type_name: '日韩无码' },
@@ -79,28 +80,42 @@ async function init() {
   return {};
 }
 
+// 列表走 MacCMS AJAX（/index.php/ajax/data.html），比 HTML 解析稳
+async function fetchAjaxList(tid, page, wd) {
+  const url = HOST + '/index.php/ajax/data.html?mid=1&page=' + page + '&limit=24' + (wd ? '&wd=' + encodeURIComponent(wd) : '&tid=' + encodeURIComponent(tid));
+  const txt = await getHtml(url);
+  if (!txt) return { list: [], pagecount: page, total: 0 };
+  let j = null;
+  try { j = JSON.parse(txt); } catch (e) { return { list: [], pagecount: page, total: 0 }; }
+  const list = ((j && j.list) || []).filter(v => v && v.vod_id).map(v => ({
+    vod_id: HOST + '/index.php/vod/play/id/' + v.vod_id + '/sid/1/nid/1.html',
+    vod_name: String(v.vod_name || '').trim(),
+    vod_pic: absUrl(v.vod_pic || ''),
+    vod_remarks: String(v.vod_remarks || '').trim(),
+  }));
+  return { list, pagecount: (j && j.pagecount) || page, total: (j && j.total) || list.length };
+}
+
 async function home() {
   return { class: CLASSES, filters: {} };
 }
 
 async function homeVod() {
-  const html = await getHtml(HOST + '/');
-  return { list: parseCards(html).slice(0, 20) };
+  const aj = await fetchAjaxList('1', 1, '');
+  return { list: aj.list.slice(0, 20) };
 }
 
 async function category(reqIn) {
   const body = reqIn?.body || {};
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   const tid = String(body.id || '1');
-  const url = `${HOST}/index.php/vod/type/id/${tid}/page/${page}.html`;
-  const html = await getHtml(url);
-  const list = parseCards(html);
+  const aj = tid === 'leak' ? await fetchAjaxList('', page, '流出') : await fetchAjaxList(tid, page, '');
   return {
     page,
-    pagecount: 9999,
-    limit: list.length || 24,
-    total: 999999,
-    list,
+    pagecount: Math.max(aj.pagecount, page),
+    limit: 24,
+    total: aj.total,
+    list: aj.list,
   };
 }
 
@@ -169,16 +184,13 @@ async function search(reqIn) {
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   const wd = String(body.wd || '').trim();
   if (!wd) return { page, pagecount: page, limit: 24, total: 0, list: [] };
-  const text = encodeURIComponent(wd);
-  const url = `${HOST}/index.php/vod/search/by/time_add/page/${page}/wd/${text}.html`;
-  const html = await getHtml(url);
-  const list = parseCards(html);
+  const aj = await fetchAjaxList('', page, wd);
   return {
     page,
-    pagecount: 9999,
-    limit: list.length || 24,
-    total: list.length,
-    list,
+    pagecount: Math.max(aj.pagecount, page),
+    limit: 24,
+    total: aj.total,
+    list: aj.list,
   };
 }
 
