@@ -104,13 +104,15 @@ function parseCards(html) {
 }
 
 const CATS = {
+  'leak': { api: 'genre:232', name: '无码流出' },
+  'bigass': { api: 'genre:230', name: '大屁股' },
   'new': { path: '/zh/new-releases', name: '最新' },
   'hot': { path: '/zh/hot', name: '热门' },
   'uncensored': { path: '/zh/uncensored', name: '无码' },
   'censored': { path: '/zh/censored', name: '有码' },
   'subtitle': { path: '/zh/subtitle', name: '字幕' },
-  'series': { path: '/zh/series', name: '系列' },
-  'studios': { path: '/zh/studios', name: '片商' },
+  'series': { api: 'seriesIndex', name: '系列' },
+  'studios': { api: 'studioIndex', name: '片商' },
 };
 
 // videoSources is embedded as escaped JSON in the detail HTML:
@@ -151,11 +153,42 @@ async function home() {
   return { class: classes, filters: {}, list: [] };
 }
 
+async function apiJson(path) {
+  try {
+    const { data, status } = await req.get(HOST + path, { headers: { Accept: 'application/json', 'User-Agent': UA }, timeout: 20000 });
+    if (status !== 200) return null;
+    return typeof data === 'string' ? JSON.parse(data) : data;
+  } catch { return null; }
+}
+
+function apiMoviesToList(movies) {
+  return (movies || []).map((m) => ({
+    vod_id: '/zh/videos/' + (m.code || m.id),
+    vod_name: m.title || m.name || '',
+    vod_pic: m.localImg ? 'https://static.worldstatic.com' + m.localImg : (m.posterUrl || ''),
+    vod_remarks: m.durationFormatted || m.duration || '',
+  })).filter((v) => v.vod_name);
+}
+
 async function category(reqIn) {
   const body = reqIn?.body || {};
   const tid = String(body.id || 'new');
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   const cat = CATS[tid] || CATS['new'];
+  if (cat.api) {
+    let list = [];
+    if (cat.api.startsWith('genre:')) {
+      const d = await apiJson(`/api/genres/${cat.api.slice(6)}?locale=zh&page=${page}&limit=24`);
+      list = apiMoviesToList(d?.data?.movies);
+    } else if (cat.api === 'seriesIndex') {
+      const d = await apiJson(`/api/series?locale=zh&limit=100&page=${page}`);
+      list = (d?.data?.series || []).map((x) => ({ vod_id: 'series:' + x.id, vod_name: x.name, vod_pic: '', vod_remarks: (x.movieCount || '') + ' 部' }));
+    } else if (cat.api === 'studioIndex') {
+      const d = await apiJson(`/api/studios?locale=zh&limit=100&page=${page}`);
+      list = (d?.data?.studios || []).map((x) => ({ vod_id: 'studio:' + x.id, vod_name: x.name, vod_pic: '', vod_remarks: (x.movieCount || '') + ' 部' }));
+    }
+    return { page, pagecount: list.length >= 24 ? page + 1 : page, limit: 24, total: list.length, list };
+  }
   const html = await fetchHtml(`${cat.path}?page=${page}`);
   const list = parseCards(html);
   return {
@@ -171,6 +204,23 @@ async function detail(reqIn) {
   const ids = Array.isArray(reqIn?.body?.id) ? reqIn.body.id : [reqIn?.body?.id];
   const list = [];
   for (const id of (ids || []).filter(Boolean)) {
+    if (String(id).startsWith('series:') || String(id).startsWith('studio:')) {
+      const isSeries = String(id).startsWith('series:');
+      const tid2 = String(id).slice(isSeries ? 7 : 7);
+      const d = await apiJson(`/api/${isSeries ? 'series' : 'studios'}/${encodeURIComponent(tid2)}?locale=zh&page=1&limit=100`);
+      const movies = d?.data?.movies || [];
+      if (movies.length) {
+        list.push({
+          vod_id: id,
+          vod_name: d.data.name || (isSeries ? '系列' : '片商'),
+          vod_pic: '',
+          vod_content: (isSeries ? '系列' : '片商') + ' · 共 ' + (d.data.total || d.data.movieCount || movies.length) + ' 部（点线路播放对应影片）',
+          vod_play_from: isSeries ? '系列' : '片商',
+          vod_play_url: movies.map((m) => `${(m.code || m.id)}$/zh/videos/${m.code || m.id}`).join('#'),
+        });
+      }
+      continue;
+    }
     const html = await fetchHtml(id);
     if (!html) continue;
     // title from <title> or JSON-LD
@@ -222,6 +272,14 @@ async function play(reqIn) {
       url: id,
       header: { Referer: HOST + '/zh', 'User-Agent': UA },
     }, subsP);
+  }
+  // 系列/片商线路传的是详情页路径：现取 videoSources 直链
+  if (id.startsWith('/zh/videos/')) {
+    const html = await fetchHtml(id);
+    const tracks = parseVideoSources(html);
+    if (tracks.length) {
+      return subAttach({ parse: 0, url: tracks[0].url, header: { Referer: HOST + '/zh', 'User-Agent': UA } }, subsP);
+    }
   }
   // fallback: sniff on the video page
   const pageUrl = id.startsWith('http') ? id : HOST + id;
