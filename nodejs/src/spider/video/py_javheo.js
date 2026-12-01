@@ -403,9 +403,14 @@ async function play(reqIn) {
   // 未点名档位 (正片线) 或档位失配时给最高档, 不给站方默认 720p
   if (!hit) hit = chain.qualities[0];
   const subsP = subSearchAll(subNormKey(durl)).catch(() => []);
+  // okcdn 签名直链在播放器侧加载失败（REX 侧同链须经 javlust-r2 中转才播得动），
+  // 猫源同样包中转，与 REX 一致。
+  const playUrl = /okcdn\.ru\//i.test(hit.url)
+    ? 'https://javlust-r2.li768435813.workers.dev/play?u=' + encodeURIComponent(hit.url)
+    : hit.url;
   return subAttach({
     parse: 0,
-    url: hit.url,
+    url: playUrl,
     header: { 'User-Agent': UA, 'Referer': chain.convertUrl || durl },
   }, subsP);
 }
