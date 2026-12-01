@@ -58,8 +58,8 @@ import req from '../../util/req.js';
 
 const KEY = 'py_javgg';
 const NAME = 'JavGG';
-const SITE = 'https://javgg.net';
-const BACKUP_SITE = 'https://javgg.co';
+const SITE = 'https://javgg.co';
+const BACKUP_SITE = 'https://javgg.net';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 const REFERER = SITE + '/';
 // vidhide 全链代理 Worker 基址（用户手动部署 javgg-vidhide-worker.js 后填入，
@@ -220,7 +220,9 @@ async function getTextInner(url, headers, minLen, timeoutMs) {
 async function getText(url, headers, minLen, timeoutMs) {
   let txt = await getTextInner(url, headers, minLen, timeoutMs);
   if (txt) return txt;
-  if (url.includes('javgg.net')) {
+  if (url.includes('javgg.co')) {
+    txt = await getTextInner(switchDomain(url, 'javgg.co', 'javgg.net'), headers, minLen, timeoutMs);
+  } else if (url.includes('javgg.net')) {
     txt = await getTextInner(switchDomain(url, 'javgg.net', 'javgg.co'), headers, minLen, timeoutMs);
     if (txt) return txt;
   }
