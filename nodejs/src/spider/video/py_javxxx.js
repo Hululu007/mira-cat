@@ -35,6 +35,8 @@ const CLASSES = [
   { type_id: 'censored', type_name: 'Censored' },
   { type_id: 'uncensored', type_name: 'Uncensored' },
   { type_id: 'amateur', type_name: 'Amateur' },
+  { type_id: 'tags', type_name: '标签' },
+  { type_id: 'studios', type_name: '片商' },
 ];
 
 // 子分类筛选卡片（value = 子分类 slug；LTX：Decensored、Uncensored Leaked）
@@ -98,30 +100,39 @@ function isCfBlock(t) {
 // 取页：直连优先，失败/被 CF 拦则走 jina 兜底（直连被拦时设备上 5G 移动 IP 也常被拦）。
 // 直连回 HTML，jina 回 Markdown；列表解析两种都认，详情仍需直连 HTML 才有 data-ts-live。
 async function getText(url, referer) {
-  // ① 直连
-  try {
-    const r = await req.get(url, {
-      headers: {
-        'User-Agent': UA,
-        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'Accept-Language': 'en-US,en;q=0.9',
-        'Referer': referer || HOST + '/',
-      },
-      timeout: 20000,
-    });
-    const t = typeof r.data === 'string' ? r.data : '';
-    if (isRealHtml(t)) return t;
-  } catch (e) { /* 落到 jina */ }
-  // ② jina HTML 模式：回渲染后完整 HTML（含 data-ts-live / data-wpsrc 真封面），
-  // Markdown 会丢播放属性、封面常变 blob:（前几页封面不出、详情不出线即此因）
-  try {
-    const r = await req.get(JINA + url, {
-      headers: { 'User-Agent': UA, 'x-respond-with': 'html' },
-      timeout: 30000,
-    });
-    const t = typeof r.data === 'string' ? r.data : '';
-    if (t && t.length > 1000 && !isCfBlock(t) && /thumb-block|player-wrapper|video-img/.test(t)) return t;
-  } catch (e) { /* 落到 jina Markdown */ }
+  // ①② 直连与 jina HTML 并行竞速，先到先用（串行等直连超时太慢）
+  const legDirect = (async () => {
+    try {
+      const r = await req.get(url, {
+        headers: {
+          'User-Agent': UA,
+          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.9',
+          'Referer': referer || HOST + '/',
+        },
+        timeout: 15000,
+      });
+      const t = typeof r.data === 'string' ? r.data : '';
+      return isRealHtml(t) ? t : '';
+    } catch (e) { return ''; }
+  })();
+  const legJina = (async () => {
+    try {
+      const r = await req.get(JINA + url, {
+        headers: { 'User-Agent': UA, 'x-respond-with': 'html' },
+        timeout: 30000,
+      });
+      const t = typeof r.data === 'string' ? r.data : '';
+      return (t && t.length > 1000 && !isCfBlock(t) && /thumb-block|player-wrapper|video-img/.test(t)) ? t : '';
+    } catch (e) { return ''; }
+  })();
+  const raced = await new Promise((resolve) => {
+    let done = false;
+    let pending = 2;
+    const fin = (v) => { if (!done) { done = true; resolve(v); } };
+    [legDirect, legJina].forEach((p) => p.then((v) => { if (v) fin(v); else if (--pending === 0) fin(''); }).catch(() => { if (--pending === 0) fin(''); }));
+  });
+  if (raced) return raced;
   // ③ jina Markdown 兜底
   try {
     const r = await req.get(JINA + url, {
@@ -546,8 +557,57 @@ async function init() {
   return {};
 }
 
+// 标签/片商筛选卡：现取站方索引页生成（缓存 30 分钟），取不到回落常用清单
+let taxCache = { ts: 0, tags: null, studios: null };
+const TAG_FALLBACK = [
+  ['big-tits', 'Big Tits'], ['creampie', 'Creampie'], ['big-ass', 'Big Ass'], ['solowork', 'Solowork'],
+  ['married-woman', 'Married Woman'], ['mature-woman', 'Mature Woman'], ['beautiful-girl', 'Beautiful Girl'],
+  ['digital-mosaic', 'Digital Mosaic'], ['slender', 'Slender'], ['squirting', 'Squirting'], ['pov', 'Pov'],
+  ['drama', 'Drama'], ['blowjob', 'Blowjob'], ['cuckold', 'Cuckold'], ['older-sister', 'Older Sister'],
+  ['variety', 'Variety'], ['documentary', 'Documentary'], ['voyeur', 'Voyeur'], ['cosplay', 'Cosplay'],
+  ['facial', 'Facial'], ['handjob', 'Handjob'], ['over-4-hours', 'Over 4 Hours'], ['hi-def', 'Hi-Def'],
+  ['featured-actress', 'Featured Actress'], ['amateur', 'Amateur'], ['beautiful-tits', 'Beautiful Tits'],
+];
+const STUDIO_FALLBACK = [
+  ['s1-no-1-style', 'S1 NO.1 Style'], ['moodyz', 'MOODYZ'], ['madonna', 'MADONNA'], ['prestige', 'Prestige'],
+  ['sod-create', 'SOD Create'], ['idea-pocket', 'Idea Pocket'], ['fc2', 'FC2'],
+];
+async function loadTaxonomy() {
+  if (taxCache.tags && Date.now() - taxCache.ts < 30 * 60 * 1000) return taxCache;
+  const pairs = (html, re) => {
+    const out = [];
+    const seen = new Set();
+    let m;
+    while ((m = re.exec(html || '')) !== null) {
+      const slug = m[1].toLowerCase();
+      const name = cleanText(m[2]);
+      if (!slug || !name || seen.has(slug)) continue;
+      seen.add(slug);
+      out.push({ n: name, v: slug });
+      if (out.length >= 150) break;
+    }
+    return out;
+  };
+  try {
+    const th = await getText(HOST + '/tags/', HOST + '/');
+    const tags = pairs(th, /href="[^"]*\/tag\/([a-z0-9\-]+)\/"[^>]*>([^<]{1,40})</gi);
+    if (tags.length) taxCache.tags = tags;
+  } catch (e) { /* 回落 */ }
+  try {
+    const sh = await getText(HOST + '/studios/', HOST + '/');
+    const studios = pairs(sh, /href="[^"]*\/studio\/([a-z0-9\-]+)\/"[^>]*>([^<]{1,40})</gi);
+    if (studios.length) taxCache.studios = studios;
+  } catch (e) { /* 回落 */ }
+  taxCache.ts = Date.now();
+  return taxCache;
+}
 async function home() {
-  return { class: CLASSES, filters: FILTERS };
+  const tax = await loadTaxonomy();
+  const filters = Object.assign({}, FILTERS, {
+    tags: [{ key: 'tag', name: '标签', value: tax.tags || TAG_FALLBACK.map(([v, n]) => ({ n, v })) }],
+    studios: [{ key: 'studio', name: '片商', value: tax.studios || STUDIO_FALLBACK.map(([v, n]) => ({ n, v })) }],
+  });
+  return { class: CLASSES, filters };
 }
 
 async function category(reqIn) {
@@ -557,6 +617,16 @@ async function category(reqIn) {
   const extend = body.filters || body.extend || {};
   const sub = String(extend.sub || '').trim().toLowerCase();
   const slug = sub || tid;
+  // 标签筛选卡 / 片商筛选卡
+  if (tid === 'tags' || tid === 'studios') {
+    const key = tid === 'tags' ? 'tag' : 'studio';
+    const tslug = String(extend[key] || '').trim().toLowerCase() || (tid === 'tags' ? 'big-tits' : 's1-no-1-style');
+    const turl = HOST + (tid === 'tags' ? '/tag/' : '/studios/') + tslug + '/' + (page > 1 ? 'page/' + page + '/' : '');
+    const thtml = await getText(turl, HOST + '/');
+    const tlist = parseCards(thtml, HOST);
+    const tpc = tlist.length ? parsePagecount(thtml, page) : page;
+    return { page, pagecount: tpc, limit: tlist.length || 12, total: tpc * 12, list: tlist };
+  }
   // 标签类（大屁股/巨乳）走 /tag/；减码走站内搜索 Reducing Mosaic
   if (slug.startsWith('tag-')) {
     const tslug = slug.slice(4);
@@ -596,19 +666,38 @@ async function category(reqIn) {
   return { page, pagecount, limit: list.length || 12, total: pagecount * 12, list };
 }
 
+
+// 详情 HTML + 解析线短缓存：detail 刚解析完，play 直接复用，省一整轮取页+铸造
+const JX_CACHE = new Map();
+async function jxGetDetailHtml(detailUrl, forceFresh) {
+  const hit = JX_CACHE.get(detailUrl);
+  if (!forceFresh && hit && hit.html && Date.now() - hit.ts < 120000) return hit.html;
+  const html = await getText(detailUrl, HOST + '/');
+  if (html) JX_CACHE.set(detailUrl, { html, ts: Date.now(), resolved: forceFresh ? null : (hit && hit.resolved) || null });
+  return html;
+}
+async function jxResolveCached(detailUrl, html, forceFresh) {
+  const hit = JX_CACHE.get(detailUrl);
+  if (!forceFresh && hit && hit.resolved && Date.now() - hit.ts < 90000) return hit.resolved;
+  const resolved = await resolvePlay(detailUrl, html);
+  if (resolved && resolved.lines && resolved.lines.length) {
+    JX_CACHE.set(detailUrl, { html, ts: Date.now(), resolved });
+  }
+  return resolved;
+}
 async function detail(reqIn) {
   const body = reqIn?.body || {};
   const id = String(Array.isArray(body.id) ? body.id[0] : body.id || '').trim();
   if (!id) return { list: [] };
   const detailUrl = absUrl(id);
-  const html = await getText(detailUrl, HOST + '/');
+  const html = await jxGetDetailHtml(detailUrl);
   const $ = cheerio.load(html || '');
   const name = cleanText($('meta[property="og:title"]').attr('content')) || cleanText($('h1').first().text()) || cleanText($('title').text());
   const cover = absUrl($('meta[property="og:image"]').attr('content'), HOST);
   const content = cleanText($('meta[property="og:description"]').attr('content'));
   const code = cleanText($('.movie-description').text().match(/Code:\s*([A-Za-z0-9\-]+)/)?.[1] || '');
   const eps = [];
-  const resolved = await resolvePlay(detailUrl, html);
+  const resolved = await jxResolveCached(detailUrl, html);
   if (resolved && resolved.lines) {
     // 集 id 用 jx token：播放时在手机出口现铸现解（站方令牌全链绑出口 IP，
     // 详情时铸的直链到播放时常已失效/绑错出口，直出必加载失败）。
@@ -618,19 +707,11 @@ async function detail(reqIn) {
       eps.push(ln.name + '$' + (slug ? ('jx:' + slug + '@@' + (ln.ep || 1) + '@@' + (ln.idx || 0)) : ln.url));
     }
   }
-  let jxRemark = '';
-  try {
-    const slugM2 = detailUrl.match(/\/video\/([a-z0-9-]+)/i);
-    const l0 = resolved && resolved.lines && resolved.lines[0];
-    let lh = '';
-    if (l0 && l0.url) { try { lh = new URL(l0.url).hostname; } catch (e) { /* ignore */ } }
-    jxRemark = '诊断:slug=' + (slugM2 ? 'ok' : 'MISS') + ' lines=' + ((resolved && resolved.lines) ? resolved.lines.length : 0) + (lh ? ' host=' + lh : '');
-  } catch (e) { jxRemark = '诊断:EXC'; }
   const vod = {
     vod_id: detailUrl,
     vod_name: name,
     vod_pic: cover,
-    vod_remarks: jxRemark,
+    vod_remarks: code,
     vod_content: content,
     vod_play_from: NAME,
     vod_play_url: eps.join('#'),
@@ -714,6 +795,7 @@ function jxRewriteM3u8(raw, playlistUrl, selfBase, referer) {
   });
   return out.join('\n');
 }
+const JX_PL_CACHE = new Map();
 async function jxProxy(request, reply) {
   const q = request?.query || {};
   let uEnc = q.u || '';
@@ -756,7 +838,11 @@ async function jxProxy(request, reply) {
       reply.send(got.buf);
       return;
     }
-    const got = await jxFetchBytes(target, referer, '');
+    let got = JX_PL_CACHE.get(target);
+    if (!got || Date.now() - got.ts > 30000) {
+      got = await jxFetchBytes(target, referer, '');
+      if (got && got.buf.length) JX_PL_CACHE.set(target, { buf: got.buf, finalUrl: got.finalUrl, ts: Date.now() });
+    }
     if (!got || !got.buf.length) { reply.redirect(target); return; }
     const head = got.buf.subarray(0, Math.min(got.buf.length, 16)).toString('utf8');
     if (head.trimStart().startsWith('#EXTM3U')) {
@@ -843,10 +929,10 @@ async function play(reqIn) {
     return result;
   };
   // 手机侧现铸现解（探活失败再现铸一轮：VPN 出口轮换会让首铸令牌对不上）
-  async function mintLine() {
+  async function mintLine(forceFresh) {
     try {
-      const html = await getText(detailUrl, HOST + '/');
-      const resolved = html ? await resolvePlay(detailUrl, html) : null;
+      const html = await jxGetDetailHtml(detailUrl, forceFresh);
+      const resolved = html ? await jxResolveCached(detailUrl, html, forceFresh) : null;
       if (resolved && resolved.lines && resolved.lines.length) {
         return resolved.lines.find((l) => (l.ep || 1) === wantEp && (l.idx || 0) === wantIdx)
           || resolved.lines[wantIdx] || resolved.lines[0];
@@ -871,7 +957,7 @@ async function play(reqIn) {
       const pu = jxProxyUrl(reqIn, isM3u8 ? 'm3u8' : 'mp4', line.url, referer);
       if (pu) return attach({ parse: 0, url: pu, header: { 'User-Agent': UA } });
     } else {
-      const line2 = await mintLine();
+      const line2 = await mintLine(true);
       if (line2 && line2.url && line2.url !== line.url) {
         const isM3u82 = /\.m3u8(\?|$)/i.test(line2.url);
         const referer2 = /tapecontent\.net|streamtape\.com/i.test(line2.url)
