@@ -193,11 +193,12 @@ function rc4(keyBytes, dataBytes) {
 }
 // _0xfme 复现：
 //   isFirst=true（取 sources token）：后缀 '_0x48107a'；
-//   isFirst=false（解响应 data 得 iframe 地址）：后缀 'WMWQo'。
+//   isFirst=false（解响应 data 得 iframe 地址）：后缀为字面量 'undefined'
+//   （cast.js 2.3.1 实测，旧版 WMWQo 已失效）。
 // 密钥 = reverse(btoa(tsId + 后缀))；密文 = atob(输入)；
 // RC4 解密后是 base64 串，再 atob 一次得明文。
 function fme(tsId, encB64, isFirst) {
-  const suffix = isFirst ? '_0x48107a' : 'WMWQo';
+  const suffix = isFirst ? '_0x48107a' : 'undefined';
   const keyB64 = bytesToB64(strToBytes(String(tsId) + suffix));
   const keyStr = keyB64.split('').reverse().join('');
   const keyBytes = strToBytes(keyStr);
@@ -377,23 +378,31 @@ function extractMediaFromIframe(html, base) {
   return urls;
 }
 
-// 详情页 -> 真播放地址。返回 { url, referer }，失败返回 null。
-// 链路：data-ts-live --RC4(后缀_0x48107a)--> sources token
-//   --POST /api2/play/ {sources, ver:2}--> {"status":true,"data":"密文"}
-//   --RC4(后缀WMWQo)--> //video.{domain}/... iframe 地址
-//   --取 iframe 页--> m3u8/mp4 直链。
-async function resolvePlay(detailUrl, detailHtml) {
-  const $ = cheerio.load(detailHtml || '');
-  const wrap = $('#player-wrapper');
-  const tsId = wrap.attr('data-ts-id') || '';
-  const tsLive = wrap.attr('data-ts-live') || '';
-  if (!tsId || !tsLive) return null;
-  const token = fme(tsId, tsLive, true);
-  if (!token) return null;
-  // POST /api2/play/（jQuery $.ajax 默认 form 编码）
-  const apiUrl = HOST + '/api2/play/';
-  const body = 'sources=' + encodeURIComponent(token) + '&ver=2';
-  let respText = '';
+// 详情页 -> 真播放地址。返回 { lines: [{name, url}], referer }，失败返回 null。
+// 链路（2026-12-03 按站方 cast.js 2.3.1 + video 页 main.js 0.17.0 实测重写）：
+//   data-ts-live --RC4(后缀_0x48107a)--> sources token
+//   --POST /api/play/ {sources, ep, ver:2}--> {"status":true,"data":"密文"}
+//   --RC4(后缀'undefined')--> //video.{domain}/p/<id>?t=&s= iframe 地址
+//   --取 iframe 页--> #jwplayer data-config 密文
+//   --RC4(key=reverse(btoa(btoa(path+search).substring(6,22)+'_0x59a0e4')))--> JSON
+//   --atob(src)--> [{file,type,label}] 真播放地址（Streamtape get_video 再跟跳到最终 mp4）。
+function configDecrypt(blob, iframeAbs) {
+  try {
+    const m = String(iframeAbs || '').match(/^https?:\/\/[^/]+([^?#]*)(\?[^#]*)?/);
+    const pathSearch = (m ? m[1] : '') + (m && m[2] ? m[2] : '');
+    const keyStr = bytesToB64(strToBytes(pathSearch)).substring(6, 22);
+    const keyB64 = bytesToB64(strToBytes(keyStr + '_0x59a0e4'));
+    const keyBytes = strToBytes(keyB64.split('').reverse().join(''));
+    const cipher = b64ToBytes(blob);
+    if (!cipher.length || !keyBytes.length) return null;
+    const plain = b64ToBytes(bytesToStr(rc4(keyBytes, cipher)));
+    if (!plain.length) return null;
+    return JSON.parse(bytesToStr(plain));
+  } catch (e) { return null; }
+}
+
+async function postPlayApi(detailUrl, body) {
+  const apiUrl = HOST + '/api/play/';
   try {
     const r = await req.post(apiUrl, body, {
       headers: {
@@ -406,48 +415,124 @@ async function resolvePlay(detailUrl, detailHtml) {
       },
       timeout: 20000,
     });
-    respText = typeof r.data === 'string' ? r.data : JSON.stringify(r.data || '');
-  } catch (e) { return null; }
-  let resp = null;
-  try { resp = JSON.parse(respText); } catch (e) { resp = null; }
-  if (!resp || resp.status !== true || !resp.data) {
-    // 直连 POST 被拦时走中转 POST（token 与出口无关，中转可铸）
-    try {
-      const r2 = await req.post('https://f4-sess-acme-a76e1.vercel.app/api/jpost?u=' + encodeURIComponent(apiUrl), body, {
-        headers: { 'User-Agent': UA, 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'x-ref': detailUrl },
-        timeout: 20000,
-      });
-      const t2 = typeof r2.data === 'string' ? r2.data : JSON.stringify(r2.data || '');
-      try { resp = JSON.parse(t2); } catch (e) { resp = null; }
-    } catch (e) { resp = null; }
-  }
-  if (!resp || resp.status !== true || !resp.data) return null;
-  const iframeUrl = fme(tsId, String(resp.data), false);
-  if (!iframeUrl) return null;
-  const iframeAbs = absUrl(iframeUrl, HOST);
-  // iframe 地址本身就是 m3u8/mp4 时直接用
-  if (/\.(m3u8|mp4)(\?[^"'<>\s]*)?$/i.test(iframeAbs)) {
-    return { url: iframeAbs, referer: detailUrl };
-  }
-  // 否则取 iframe 页抽直链（iframe 页可能很小，不用 getText 的 1000 字符门槛）
-  let iframeHtml = '';
+    const t = typeof r.data === 'string' ? r.data : JSON.stringify(r.data || '');
+    const resp = JSON.parse(t);
+    if (resp && resp.status === true && resp.data) return resp;
+  } catch (e) { /* fallthrough to relay */ }
+  try {
+    const r2 = await req.post('https://f4-sess-acme-a76e1.vercel.app/api/jpost?u=' + encodeURIComponent(apiUrl), body, {
+      headers: { 'User-Agent': UA, 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'x-ref': detailUrl },
+      timeout: 20000,
+    });
+    const t2 = typeof r2.data === 'string' ? r2.data : JSON.stringify(r2.data || '');
+    const resp2 = JSON.parse(t2);
+    if (resp2 && resp2.status === true && resp2.data) return resp2;
+  } catch (e) { /* no relay */ }
+  return null;
+}
+
+async function fetchIframeHtml(iframeAbs, detailUrl) {
   try {
     const r = await req.get(iframeAbs, {
       headers: { 'User-Agent': UA, 'Referer': detailUrl, 'Accept': 'text/html,application/xhtml+xml,*/*;q=0.8' },
       timeout: 20000,
     });
     const t = typeof r.data === 'string' ? r.data : '';
-    if (t && !t.includes('Just a moment...') && !t.includes('Attention Required')) iframeHtml = t;
-  } catch (e) {}
+    if (t && t.includes('data-config')) return t;
+  } catch (e) { /* fallthrough */ }
+  try {
+    const r2 = await req.get('https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=' + encodeURIComponent(iframeAbs), {
+      headers: { 'User-Agent': UA },
+      timeout: 20000,
+    });
+    const t2 = typeof r2.data === 'string' ? r2.data : '';
+    if (t2 && t2.includes('data-config')) return t2;
+  } catch (e) { /* no relay */ }
+  return '';
+}
+
+// Streamtape get_video 是 IP 绑定签名链：跟跳到最终 tapecontent mp4 再出（最终链不绑 IP）。
+async function resolveStreamtape(file) {
+  if (!/streamtape\.com\/get_video/i.test(file)) return file;
+  try {
+    const r = await req.get(file, {
+      headers: { 'User-Agent': UA, 'Referer': 'https://streamtape.com/' },
+      timeout: 15000, maxRedirects: 0, validateStatus: () => true,
+    });
+    const loc = r.headers && (r.headers.location || r.headers.Location);
+    if (loc && /^https?:\/\//i.test(loc)) return loc;
+  } catch (e) { /* keep original */ }
+  return file;
+}
+
+async function resolveEp(detailUrl, tsId, token, ep) {
+  const body = 'sources=' + encodeURIComponent(token) + '&ep=' + ep + '&ver=2';
+  const resp = await postPlayApi(detailUrl, body);
+  if (!resp) return [];
+  const iframeUrl = fme(tsId, String(resp.data), false);
+  if (!iframeUrl) return [];
+  const iframeAbs = absUrl(iframeUrl, HOST);
+  if (/\.(m3u8|mp4)(\?[^"'<>\s]*)?$/i.test(iframeAbs)) {
+    return [{ name: '正片', url: iframeAbs }];
+  }
+  const iframeHtml = await fetchIframeHtml(iframeAbs, detailUrl);
+  const blob = (iframeHtml.match(/data-config="([^"]+)"/) || [])[1] || '';
+  if (blob) {
+    const cfg = configDecrypt(blob, iframeAbs);
+    if (cfg && cfg.src) {
+      try {
+        const sources = JSON.parse(bytesToStr(b64ToBytes(String(cfg.src))));
+        const lines = [];
+        for (const srcItem of sources || []) {
+          if (!srcItem || !srcItem.file) continue;
+          const file = await resolveStreamtape(String(srcItem.file).replace(/\\\//g, '/'));
+          const label = String(srcItem.label || '').trim();
+          const type = String(srcItem.type || '').trim();
+          lines.push({ name: label && label !== 'auto' ? label : (type ? type.toUpperCase() : '正片'), url: file });
+        }
+        if (lines.length) return lines;
+      } catch (e) { /* fallthrough */ }
+    }
+  }
   const media = extractMediaFromIframe(iframeHtml, iframeAbs);
   if (media.length) {
-    // 优先 m3u8，其次 mp4；多档时取第一条（详情只列一条正片）
     const m3u8 = media.filter((u) => /\.m3u8(\?|$)/i.test(u));
-    const pick = m3u8.length ? m3u8[0] : media[0];
-    return { url: pick, referer: detailUrl };
+    return [{ name: '正片', url: m3u8.length ? m3u8[0] : media[0] }];
   }
-  // iframe 页抽不到直链：把 iframe 地址本身当播放地址交播放器（站内播放器页）
-  return { url: iframeAbs, referer: detailUrl };
+  return [{ name: '站内播放', url: iframeAbs }];
+}
+
+async function resolvePlay(detailUrl, detailHtml) {
+  const $ = cheerio.load(detailHtml || '');
+  const wrap = $('#player-wrapper');
+  const tsId = wrap.attr('data-ts-id') || '';
+  const tsLive = wrap.attr('data-ts-live') || '';
+  if (!tsId || !tsLive) return null;
+  const token = fme(tsId, tsLive, true);
+  if (!token) return null;
+  // 多场景：#scenes ul li a[index] 逐场景解析（ep=index）
+  const scenes = [];
+  $('#scenes ul li a').each((_, el) => {
+    const idx = parseInt($(el).attr('index'), 10);
+    if (idx >= 1) scenes.push({ ep: idx, name: cleanText($(el).text()) });
+  });
+  if (scenes.length > 1) {
+    const picked = scenes.slice(0, 20);
+    const results = await Promise.all(picked.map(async (sc) => {
+      const lines = await resolveEp(detailUrl, tsId, token, sc.ep);
+      return { sc, lines };
+    }));
+    const eps = [];
+    for (const { sc, lines } of results) {
+      if (!lines.length) continue;
+      const base = sc.name || ('场景' + sc.ep);
+      lines.forEach((ln, i) => eps.push({ name: lines.length > 1 ? base + '·' + ln.name : base, url: ln.url }));
+    }
+    if (eps.length) return { lines: eps, referer: detailUrl };
+  }
+  const lines = await resolveEp(detailUrl, tsId, token, 1);
+  if (!lines.length) return null;
+  return { lines, referer: detailUrl };
 }
 
 async function init() {
@@ -501,8 +586,8 @@ async function detail(reqIn) {
   const code = cleanText($('.movie-description').text().match(/Code:\s*([A-Za-z0-9\-]+)/)?.[1] || '');
   const eps = [];
   const resolved = await resolvePlay(detailUrl, html);
-  if (resolved && resolved.url) {
-    eps.push('正片$' + resolved.url);
+  if (resolved && resolved.lines) {
+    for (const ln of resolved.lines) eps.push(ln.name + '$' + ln.url);
   }
   const vod = {
     vod_id: detailUrl,
