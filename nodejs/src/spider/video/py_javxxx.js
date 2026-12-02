@@ -596,10 +596,19 @@ async function detail(reqIn) {
       eps.push(ln.name + '$' + (slug ? ('jx:' + slug + '@@' + (ln.ep || 1) + '@@' + (ln.idx || 0)) : ln.url));
     }
   }
+  let jxRemark = '';
+  try {
+    const slugM2 = detailUrl.match(/\/video\/([a-z0-9-]+)/i);
+    const l0 = resolved && resolved.lines && resolved.lines[0];
+    let lh = '';
+    if (l0 && l0.url) { try { lh = new URL(l0.url).hostname; } catch (e) { /* ignore */ } }
+    jxRemark = '诊断:slug=' + (slugM2 ? 'ok' : 'MISS') + ' lines=' + ((resolved && resolved.lines) ? resolved.lines.length : 0) + (lh ? ' host=' + lh : '');
+  } catch (e) { jxRemark = '诊断:EXC'; }
   const vod = {
     vod_id: detailUrl,
     vod_name: name,
     vod_pic: cover,
+    vod_remarks: jxRemark,
     vod_content: content,
     vod_play_from: NAME,
     vod_play_url: eps.join('#'),
@@ -784,16 +793,19 @@ async function play(reqIn) {
     if (subs && subs.length) result.subs = subs;
     return result;
   };
-  // 手机侧现铸现解
-  let line = null;
-  try {
-    const html = await getText(detailUrl, HOST + '/');
-    const resolved = html ? await resolvePlay(detailUrl, html) : null;
-    if (resolved && resolved.lines && resolved.lines.length) {
-      line = resolved.lines.find((l) => (l.ep || 1) === wantEp && (l.idx || 0) === wantIdx)
-        || resolved.lines[wantIdx] || resolved.lines[0];
-    }
-  } catch (e) { line = null; }
+  // 手机侧现铸现解（探活失败再现铸一轮：VPN 出口轮换会让首铸令牌对不上）
+  async function mintLine() {
+    try {
+      const html = await getText(detailUrl, HOST + '/');
+      const resolved = html ? await resolvePlay(detailUrl, html) : null;
+      if (resolved && resolved.lines && resolved.lines.length) {
+        return resolved.lines.find((l) => (l.ep || 1) === wantEp && (l.idx || 0) === wantIdx)
+          || resolved.lines[wantIdx] || resolved.lines[0];
+      }
+    } catch (e) { /* ignore */ }
+    return null;
+  }
+  let line = await mintLine();
   if (line && line.url) {
     const isM3u8 = /\.m3u8(\?|$)/i.test(line.url);
     const referer = /tapecontent\.net|streamtape\.com/i.test(line.url)
@@ -808,6 +820,23 @@ async function play(reqIn) {
     if (ok) {
       const pu = jxProxyUrl(reqIn, isM3u8 ? 'm3u8' : 'mp4', line.url, referer);
       if (pu) return attach({ parse: 0, url: pu, header: { 'User-Agent': UA } });
+    } else {
+      const line2 = await mintLine();
+      if (line2 && line2.url && line2.url !== line.url) {
+        const isM3u82 = /\.m3u8(\?|$)/i.test(line2.url);
+        const referer2 = /tapecontent\.net|streamtape\.com/i.test(line2.url)
+          ? 'https://streamtape.com/' : 'https://video.javxxx.me/';
+        const probe2 = await jxFetchBytes(line2.url, referer2, isM3u82 ? '' : 'bytes=0-1023');
+        let ok2 = false;
+        if (probe2 && probe2.buf.length) {
+          if (isM3u82) ok2 = probe2.buf.toString('utf8').includes('#EXTM3U');
+          else ok2 = probe2.buf.length > 100 && !probe2.buf.toString('utf8', 0, 20).includes('unauthorized');
+        }
+        if (ok2) {
+          const pu2 = jxProxyUrl(reqIn, isM3u82 ? 'm3u8' : 'mp4', line2.url, referer2);
+          if (pu2) return attach({ parse: 0, url: pu2, header: { 'User-Agent': UA } });
+        }
+      }
     }
   }
   // 中转兜底：Vercel 单次调用内铸造+取流
