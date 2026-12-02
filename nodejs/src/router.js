@@ -123,6 +123,8 @@ import podjav from './spider/video/podjav.js';
 import popjav from './spider/video/popjav.js';
 import tinyav from './spider/video/tinyav.js';
 
+import javxxx from './spider/video/py_javxxx.js';
+
 const spiders = [
     missav,
     av123,
@@ -198,6 +200,7 @@ const spiders = [
     javshujin,
     javtiful,
     javtubs,
+    javxxx,
     jinguo,
     juheduanju,
     kanav,
