@@ -614,7 +614,32 @@ async function play(reqIn) {
     }
     const subs = await subsP;
     if (token) {
-      const res = { parse: 0, url: EMBED + '/v/' + token, header: { Referer: embedUrl, 'User-Agent': UA } };
+      let playUrl = EMBED + '/v/' + token;
+      try {
+        const mr = await reqGet(playUrl, { 'User-Agent': MOBILE_UA, Referer: embedUrl });
+        if (mr && mr.body && mr.body.indexOf('#EXT-X-STREAM-INF') >= 0) {
+          const vars = [];
+          const lines = String(mr.body).split('\n');
+          for (let i = 0; i < lines.length; i++) {
+            if (lines[i].indexOf('#EXT-X-STREAM-INF') !== 0) continue;
+            let h = 0;
+            const rm2 = lines[i].match(/RESOLUTION=(\d+)x(\d+)/);
+            if (rm2) h = parseInt(rm2[2], 10);
+            let u2 = '';
+            for (let j = i + 1; j < lines.length; j++) { const t2 = lines[j].trim(); if (t2) { u2 = t2; break; } }
+            if (!u2) continue;
+            if (!/^https?:\/\//i.test(u2)) {
+              const bp = playUrl.split('?')[0];
+              u2 = u2.indexOf('//') === 0 ? 'https:' + u2 : (u2.charAt(0) === '/' ? bp.replace(/^(https?:\/\/[^/]+).*/, '$1') + u2 : bp.slice(0, bp.lastIndexOf('/') + 1) + u2);
+            }
+            vars.push({ h, url: u2 });
+          }
+          vars.sort((a, b) => b.h - a.h);
+          const hi = vars.filter(v => v.h >= 720);
+          if (vars.length) playUrl = (hi.length ? hi[0] : vars[0]).url;
+        }
+      } catch (e) {}
+      const res = { parse: 0, url: playUrl, header: { Referer: embedUrl, 'User-Agent': MOBILE_UA } };
       if (subs && subs.length) res.subs = subs;
       return res;
     }
