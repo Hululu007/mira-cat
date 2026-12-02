@@ -660,34 +660,52 @@ async function doodGet(url, referer, cookie) {
   const ck = (Array.isArray(sc) ? sc : [sc]).map((x) => String(x).split(';')[0]).filter(Boolean).join('; ');
   return { status: r.status, body: typeof r.data === 'string' ? r.data : '', location: (r.headers && r.headers.location) || '', cookie: ck || cookie || '' };
 }
+let DD_STAGE = '';
 async function resolveDood(embed, durl) {
   try {
-    let url = embed;
-    let cookie = '';
+    const codeM = String(embed).match(/\/e\/([A-Za-z0-9_-]+)/);
+    const code = codeM ? codeM[1] : '';
+    const candidates = [embed];
+    if (code) {
+      for (const mir of ['doodstream.com', 'dood.li', 'd000d.com', 'dood.pm', 'dood.ws']) {
+        candidates.push('https://' + mir + '/e/' + code);
+      }
+    }
     let html = '';
     let finalUrl = embed;
-    for (let hop = 0; hop < 5; hop++) {
-      const r = await doodGet(url, durl || HOST + '/', cookie);
-      cookie = r.cookie;
-      finalUrl = url;
-      if (r.status >= 300 && r.status < 400 && r.location) { url = new URL(r.location, url).href; continue; }
-      html = r.body;
-      break;
+    let cookie = '';
+    let m = null;
+    for (const cand of candidates) {
+      let url = cand;
+      let ck = '';
+      let page = '';
+      let fin = cand;
+      for (let hop = 0; hop < 5; hop++) {
+        const r = await doodGet(url, durl || HOST + '/', ck);
+        ck = r.cookie;
+        fin = url;
+        if (r.status >= 300 && r.status < 400 && r.location) { url = new URL(r.location, url).href; continue; }
+        page = r.body;
+        if (r.status === 403) DD_STAGE = 'EMBED_403';
+        break;
+      }
+      const mm = page && page.match(/\/pass_md5\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+)/);
+      if (mm) { html = page; finalUrl = fin; cookie = ck; m = mm; break; }
+      if (page && /Just a moment|Attention Required|challenges\.cloudflare/i.test(page)) DD_STAGE = 'EMBED_CF';
+      else if (page) DD_STAGE = 'NO_PASS';
     }
-    if (!html) return '';
-    const m = html.match(/\/pass_md5\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+)/);
     if (!m) return '';
     const origin = new URL(finalUrl).origin;
     const pm = await doodGet(origin + '/pass_md5/' + m[1] + '/' + m[2], finalUrl, cookie);
     const base = String(pm.body || '').trim();
-    if (!/^https?:\/\//i.test(base)) return '';
+    if (!/^https?:\/\//i.test(base)) { DD_STAGE = 'PM_FAIL'; return ''; }
     let rnd = '';
     const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
     for (let i = 0; i < 10; i++) rnd += chars.charAt(Math.floor(Math.random() * chars.length));
     const mp4 = base + rnd + '?token=' + m[2] + '&expiry=' + Date.now();
     try {
       const pr = await req.get(mp4, { headers: { 'User-Agent': UA, 'Referer': origin + '/', 'Range': 'bytes=0-1023' }, timeout: 12000, responseType: 'arraybuffer', validateStatus: () => true });
-      if (pr.status === 403 || pr.status === 404) return '';
+      if (pr.status === 403 || pr.status === 404) { DD_STAGE = 'PROBE_' + pr.status; return ''; }
     } catch (e) { /* 探活异常不否决 */ }
     return mp4;
   } catch (e) { return ''; }
@@ -755,6 +773,24 @@ async function play(reqIn) {
         if (subs && subs.length) result.subs = subs;
         return result;
       }
+      // CF 验证墙兜底：WebView 嗅探嵌页（真浏览器过验证，页内取流）
+      try {
+        const sniffer = await reqIn.server.messageToDart({
+          action: 'sniff',
+          opt: { url: embed, timeout: 25000, rule: 'http((?!http).){12,}?\\.(mp4|m3u8)' },
+        });
+        if (sniffer && sniffer.url) {
+          const sref = (sniffer.headers && (sniffer.headers['referer'] || sniffer.headers['Referer'])) || (new URL(embed).origin + '/');
+          const result = { parse: 0, url: sniffer.url, header: { 'User-Agent': UA, 'Referer': sref } };
+          if (subs && subs.length) result.subs = subs;
+          return result;
+        }
+        DD_STAGE = (DD_STAGE || 'FAIL') + '+SNIFF0';
+      } catch (e) { DD_STAGE = (DD_STAGE || 'FAIL') + '+SNIFF_EXC'; }
+      // 最后兜底：App 内置浏览器打开嵌页播（站内播放器）
+      const wresult = { parse: 1, jx: 0, url: embed, header: { 'User-Agent': UA, 'Referer': durl } };
+      if (subs && subs.length) wresult.subs = subs;
+      return wresult;
     }
     // 其他宿主（US 等 XFS 系）：先蜘蛛侧直解（手机出口取嵌页解包，
     // hls3 > hls2 验播单；验不过回直链原地址），无链可解才回 Worker /v
