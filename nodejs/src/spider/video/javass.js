@@ -51,7 +51,7 @@ const BUNNY_VZ = 'https://vz-9f2ab8d8-84b.b-cdn.net';
 //   蜘蛛只把签名 master 地址交给 Worker，播放器全程只见 Worker 自身地址。
 const JAVASS_HLS = 'https://javass-hls.li768435813.workers.dev';
 const JAVASS_RELAY_KEY = 'lai-hls-1';
-const LULU_HOSTS = ['luluvido.com', 'luluvdo.com', 'lulust.com'];
+const LULU_HOSTS = ['lplaygo.com', 'luluvido.com', 'luluvdo.com', 'lulust.com'];
 
 // 分类 32 个：首页最新 + 6 个站内顶级分类（/categories/ 下全部；站方拼写是 jav-censured，
 // jav-censored 是 404 死 slug）+ 25 个标签（首页 p1 出现 >=3 次的有意义标签）。
@@ -321,7 +321,7 @@ function extractLuluEmbed(html) {
   const iframes = html.match(/<iframe[^>]+src="([^"]+)"[^>]*>/gi) || [];
   for (const tag of iframes) {
     const um = tag.match(/src="([^"]+)"/i);
-    if (um && /lulu(?:vido|vdo|st)\.com\/e\//i.test(um[1])) return um[1].replace(/&amp;/g, '&');
+    if (um && /(?:lulu(?:vido|vdo|st)|lplaygo)\.com\/e\//i.test(um[1])) return um[1].replace(/&amp;/g, '&');
   }
   return '';
 }
@@ -368,6 +368,43 @@ async function resolveLulu(embedUrl, referer) {
     if (!unpacked) continue;
     const um = unpacked.match(/https?:\/\/[a-z0-9\-.]+\.tnmr\.org\/[^\s"'\\]+\.m3u8[^\s"'\\]*/i);
     if (um) return um[0];
+  }
+  return '';
+}
+
+
+// playmogo（DoodStream 系，LTX 常用）：嵌页 pass_md5 现解。机房出口被 Turnstile
+// 拦，手机住宅出口直取嵌页可能直接给播放器页（含 pass_md5 路径）；取不到不列线。
+async function resolvePlaymogo(embedUrl, referer) {
+  try {
+    const r = await req.get(embedUrl, {
+      headers: { 'User-Agent': UA, 'Referer': referer || HOST + '/', 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' },
+      timeout: 15000, responseType: 'text', transformResponse: [(d) => d],
+    });
+    const page = r && typeof r.data === 'string' ? r.data : '';
+    if (!page) return '';
+    const pm = page.match(/\/pass_md5\/[^"'\s]+/);
+    if (!pm) return '';
+    const path = pm[0];
+    const token = path.split('/').pop();
+    const r2 = await req.get('https://playmogo.com' + path, {
+      headers: { 'User-Agent': UA, 'Referer': embedUrl, 'Accept': '*/*' },
+      timeout: 15000, responseType: 'text', transformResponse: [(d) => d],
+    });
+    const base = r2 && typeof r2.data === 'string' ? r2.data.trim() : '';
+    if (!/^https?:\/\//i.test(base)) return '';
+    let rnd = '';
+    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+    for (let i = 0; i < 10; i++) rnd += chars.charAt(Math.floor(Math.random() * chars.length));
+    return base + rnd + '?token=' + token + '&expiry=' + Date.now();
+  } catch (e) { return ''; }
+}
+
+function extractPlaymogoEmbed(html) {
+  const iframes = html.match(/<iframe[^>]+src="([^"]+)"[^>]*>/gi) || [];
+  for (const tag of iframes) {
+    const um = tag.match(/src="([^"]+)"/i);
+    if (um && /playmogo\.com\/e\//i.test(um[1])) return um[1].replace(/&amp;/g, '&');
   }
   return '';
 }
@@ -465,9 +502,16 @@ async function detail(reqIn) {
         if (luluVariants.length) {
           // Lulu master 只有一个变体（实测 720p）；出线只列这一档，Worker 地址指向 master，
           // 播放器在改写后的 master 里只见到这一个变体。绝不把同一地址按档位重复列。
-          eps.push(luluVariants[0].label + '$' + luluWorkerUrl(luluMaster));
+          eps.push(luluVariants[0].label + '$' + JAVASS_HLS + '/lulu?u=' + encodeURIComponent(luluEmbed) + '&k=' + JAVASS_RELAY_KEY + '&r=' + encodeURIComponent(url));
         }
       }
+    }
+  }
+  if (!eps.length) {
+    const pmEmbed = extractPlaymogoEmbed(html);
+    if (pmEmbed) {
+      const pmUrl = await resolvePlaymogo(pmEmbed, url);
+      if (pmUrl) eps.push('正片$' + pmUrl);
     }
   }
   const playUrl = eps.join('#');
