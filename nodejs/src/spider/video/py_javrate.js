@@ -1,4 +1,5 @@
 import req from '../../util/req.js';
+import crypto from 'crypto';
 
 // JavRate https://www.javrate.com/ —— 鑑黃師（站方自称 Javrate；标题“正妹AV,日本A片,國產AV,免費在綫看 - Javrate”）
 // *** 2026-11-04 用户点名先写这 8 个，故本源已导入（原协调员 HELD 意见被用户指令取代）。
@@ -1131,6 +1132,64 @@ async function mintBunny(bareUrl) {
   return '';
 }
 
+// 2026-12-03：bunnytoken 接口已 404，站方真链改为 /api/token/generate：
+// 播放页 config 含 sessionId/movieId/guidId/apiSecret/apiSecretIssuedAt，
+// signature = base64(HMAC-SHA256(apiSecret, movieId|timestamp|sessionId))，
+// POST 后回 {tokenPath, token, expires}。token 绑铸造出口 IP——必须在手机侧
+// 直连铸（req 走手机出口），中转铸的 token 分片必 403。直连被墙时回落 jpost 中转。
+function extractPlayerCfg(html) {
+  const get = (k) => {
+    const m = html.match(new RegExp(k + ":\\s*'([^']+)'")) || html.match(new RegExp(k + ':\\s*(\\d+)'));
+    return m ? m[1] : '';
+  };
+  const cfg = {
+    sessionId: get('sessionId'), movieId: get('movieId'), guidId: get('guidId'),
+    apiSecret: get('apiSecret'), apiSecretIssuedAt: get('apiSecretIssuedAt'),
+    initialSignedUrl: get('initialSignedUrl'),
+  };
+  return (cfg.sessionId && cfg.movieId && cfg.guidId && cfg.apiSecret) ? cfg : null;
+}
+
+async function mintTokenApi(cfg, playerUrl) {
+  const ts = Math.floor(Date.now() / 1000);
+  const signature = crypto.createHmac('sha256', cfg.apiSecret).update(cfg.movieId + '|' + ts + '|' + cfg.sessionId).digest('base64');
+  const body = JSON.stringify({
+    sessionId: cfg.sessionId, movieId: cfg.movieId, guidId: cfg.guidId,
+    apiSecretIssuedAt: parseInt(cfg.apiSecretIssuedAt, 10) || ts,
+    timestamp: ts, url: playerUrl, signature,
+  });
+  const parseTok = (r) => {
+    if (!r) return null;
+    let j = null;
+    const raw = typeof r.data === 'string' ? r.data : (r.data ? JSON.stringify(r.data) : '');
+    try { j = JSON.parse(raw); } catch (e) { j = null; }
+    const d = j && j.data;
+    return (d && d.token) ? { token: String(d.token), tokenPath: String(d.tokenPath || ''), expires: parseInt(d.expires, 10) || (ts + 30) } : null;
+  };
+  try {
+    const r = await withTimeout(req({
+      method: 'POST', url: HOST + '/api/token/generate',
+      data: body,
+      headers: { 'User-Agent': UA, 'Referer': playerUrl, 'Origin': HOST, 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      timeout: 10000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true, maxRedirects: 5,
+    }), 10000, null);
+    const tok = parseTok(r);
+    if (tok) return tok;
+  } catch (e) { /* 回落中转 */ }
+  try {
+    const r2 = await withTimeout(req({
+      method: 'POST',
+      url: 'https://f4-sess-acme-a76e1.vercel.app/api/jpost?u=' + encodeURIComponent(HOST + '/api/token/generate'),
+      data: body,
+      headers: { 'User-Agent': UA, 'Content-Type': 'application/json', 'x-json': '1', 'x-ref': playerUrl },
+      timeout: 10000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true, maxRedirects: 5,
+    }), 10000, null);
+    const tok2 = parseTok(r2);
+    if (tok2) return tok2;
+  } catch (e) { /* 无中转 */ }
+  return null;
+}
+
 async function mintMaster(durl, payload, bare) {
   const nowS = Math.floor(Date.now() / 1000);
   const cacheKey = jrCacheKey(payload, bare);
@@ -1146,12 +1205,12 @@ async function mintMaster(durl, payload, bare) {
     // 片签名地址必 404，探活无意义），直走 /player/v2 的 resolveSignedMaster（详情正是此路，
     // 已证实能拿到 cloud-warm-N 真链）；videocdn 等非 b-cdn.net 才走 mintBunny（UMAN-017
     // 靠此路）。这样 play 与 detail 走同一条真链，不再分叉。
-    if (bare && bare.indexOf('b-cdn.net') < 0) {
+    // 2026-12-03：bunnytoken 已 404，主路改 /player/v2 + /api/token/generate 手机侧现铸。
+    if (payload) master = await resolveSignedMaster(durl, payload);
+    if (!master && bare && bare.indexOf('b-cdn.net') < 0) {
       const cand = await mintBunny(bare);
       if (cand) master = cand;
     }
-    // 回落：现行 /player/v2 HTML 老路（需 payload；无 bare、bare 在 b-cdn.net、或 bunny 失败时）。
-    if (!master && payload) master = await resolveSignedMaster(durl, payload);
     if (!master) return hit || null;
     const q = (master.split('?')[1] || '');
     const expM = q.match(/expires=(\d+)/);
@@ -1377,7 +1436,21 @@ async function resolveSignedMaster(durl, payload) {
     const u = unescapeHtml(m[0]);
     if (u.indexOf('token=') >= 0 && found.indexOf(u) < 0) found.push(u);
   }
-  return found.length ? found[0] : '';
+  if (!found.length) return '';
+  // 页面自带 token 绑取页出口 IP（中转腿取页时手机取分片必 403）：
+  // 用 config 的 apiSecret 在手机侧现铸新 token 替换。
+  const cfg = extractPlayerCfg(playerHtml);
+  if (cfg) {
+    const playerUrl = HOST + '/player/v2?payload=' + encodeURIComponent(payload);
+    const tok = await mintTokenApi(cfg, playerUrl);
+    if (tok) {
+      const base = (cfg.initialSignedUrl && cfg.initialSignedUrl.indexOf('playlist.m3u8') >= 0)
+        ? unescapeHtml(cfg.initialSignedUrl) : found[0];
+      const noq = base.split('?')[0];
+      return noq + '?token=' + encodeURIComponent(tok.token) + '&expires=' + tok.expires;
+    }
+  }
+  return found[0];
 }
 
 // v5：变体地址直接构造——实测两部片 master 文本的变体 URI 均为相对路径
