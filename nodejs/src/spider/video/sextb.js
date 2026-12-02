@@ -454,16 +454,46 @@ function cookieOf(headers) {
 }
 
 // 直取详情页，同时拿 Cookie（与 pt 同会话；jina 腿无 Cookie，不走这路）
+// 手动跟跳逐跳收 set-cookie 进 jar：axios 自动跟跳只暴露末跳响应头，
+// 中间跳的会话 cookie 会丢，pt 与会话对不上时 ajax 被站方拒（全线转圈）。
 async function fetchDetailDirect(url) {
   let origin = '';
   try { origin = new URL(url).origin; } catch (e) { origin = REFERER; }
-  try {
-    const r = await req.get(url, { headers: pageHeaders(origin + '/'), timeout: 10000 });
-    if (r && r.status === 200 && typeof r.data === 'string' && !isBlockedPage(r.data)) {
-      return { html: r.data, cookie: cookieOf(r.headers) };
+  const jar = {};
+  const jarStr = () => Object.keys(jar).map((k) => k + '=' + jar[k]).join('; ');
+  const absorb = (headers) => {
+    const c = cookieOf(headers);
+    if (!c) return;
+    for (const pair of c.split('; ')) {
+      const i = pair.indexOf('=');
+      if (i > 0) jar[pair.slice(0, i).trim()] = pair.slice(i + 1).trim();
     }
-  } catch (e) { /* 回落 getHtml */ }
-  return { html: '', cookie: '' };
+  };
+  let cur = url;
+  for (let hop = 0; hop < 5; hop++) {
+    let r = null;
+    try {
+      const hd = pageHeaders(origin + '/');
+      const ck = jarStr();
+      if (ck) hd['Cookie'] = ck;
+      r = await req.get(cur, {
+        headers: hd, timeout: 12000, responseType: 'text',
+        transformResponse: [(d) => d], validateStatus: () => true, maxRedirects: 0,
+      });
+    } catch (e) { break; }
+    if (!r) break;
+    absorb(r.headers);
+    const loc = r.headers && (r.headers.location || r.headers.Location);
+    if (loc && r.status >= 300 && r.status < 400) {
+      try { cur = new URL(loc, cur).toString(); } catch (e) { break; }
+      continue;
+    }
+    if (r.status === 200 && typeof r.data === 'string' && !isBlockedPage(r.data)) {
+      return { html: r.data, cookie: jarStr() };
+    }
+    break;
+  }
+  return { html: '', cookie: jarStr() };
 }
 
 const B64TAB = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -508,11 +538,11 @@ function embedFromAjaxJson(j, pk) {
 }
 
 // 设备侧 POST /ajax/player（Worker v4Ajax 同款请求体与请求头）
-async function postAjaxPlayer(origin, filmId, episode, pt, pk, cookie) {
+async function postAjaxPlayer(origin, filmId, episode, pt, pk, cookie, durl) {
   const body = 'episode=' + encodeURIComponent(episode) + '&filmId=' + encodeURIComponent(filmId) + '&pt=' + encodeURIComponent(pt);
   const headers = {
     'User-Agent': UA,
-    'Referer': origin + '/',
+    'Referer': durl || (origin + '/'),
     'Origin': origin,
     'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
     'Accept': 'application/json, text/javascript, */*; q=0.01',
@@ -565,7 +595,7 @@ async function ajaxEmbed(durl, epName) {
     if (!ep) return '';
     // 主：设备侧 POST。filmId 必须是页面级的视频 id（extractPlayerInfo 返回的 filmId），
     // 绝不能是按钮的 data-source（那是线路编号；发错站方直接拒，见 extractPlayerInfo 注）。
-    const em = await postAjaxPlayer(origin, filmId, ep.episode, pt, pk, cookie);
+    const em = await postAjaxPlayer(origin, filmId, ep.episode, pt, pk, cookie, durl);
     if (em) return em;
     // 回落：Worker /ajax（站方 403 封 CF，基本已死，留作兜底）
     const u = SEXTB_WORKER + '/ajax?o=' + encodeURIComponent(origin)
@@ -768,29 +798,74 @@ function b64url(s) {
 function unb64url(s) {
   return Buffer.from(String(s || '').replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
 }
-function proxyPlayUrl(reqIn, targetUrl, embedUrl) {
+function proxyPlayUrl(reqIn, targetUrl, embedUrl, cookie) {
   try {
     const server = reqIn?.server;
     const dynamic = server?.address?.()?.dynamic || 'js2p://_WEB_';
     const prefix = server?.prefix || ('/spider/' + KEY + '/3');
-    return `${dynamic}${prefix}/proxy/m3u8?u=${b64url(targetUrl)}&r=${b64url(embedUrl || '')}`;
+    return `${dynamic}${prefix}/proxy/m3u8?u=${b64url(targetUrl)}&r=${b64url(embedUrl || '')}${cookie ? '&c=' + b64url(cookie) : ''}`;
   } catch (e) { return ''; }
 }
-async function fetchBytesH(url, embedUrl, timeoutMs) {
+async function fetchBytesH(url, embedUrl, timeoutMs, cookie) {
   let eorg = '';
   try { eorg = new URL(embedUrl).origin; } catch (e) { /* ignore */ }
   const hd = { 'User-Agent': UA, 'Referer': embedUrl || '', 'Accept': '*/*' };
   if (eorg) hd['Origin'] = eorg;
-  try {
-    const r = await req.get(url, { headers: hd, timeout: timeoutMs || 15000, responseType: 'arraybuffer', maxRedirects: 5, validateStatus: () => true });
-    if (r.status >= 200 && r.status < 300 && r.data) return { buf: Buffer.from(r.data), finalUrl: (r.request && r.request.res && r.request.res.responseUrl) || url };
-  } catch (e) { /* fallthrough */ }
+  if (cookie) hd['Cookie'] = cookie;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const r = await req.get(url, { headers: hd, timeout: timeoutMs || 30000, responseType: 'arraybuffer', maxRedirects: 5, validateStatus: () => true });
+      if (r.status >= 200 && r.status < 300 && r.data) return { buf: Buffer.from(r.data), finalUrl: (r.request && r.request.res && r.request.res.responseUrl) || url };
+    } catch (e) { /* 重试，落空走 302 降级 */ }
+  }
   return null;
+}
+// 剥掉分片开头的 PNG 占位头（24jav 同款：首字节非 0x47 时找首个 188 对齐同步点）
+function stripPngPrefix(buf) {
+  if (!buf || !buf.length) return buf;
+  if (buf[0] === 0x47) return buf;
+  for (let off = 0; off + 376 < buf.length; off++) {
+    if (buf[off] === 0x47 && buf[off + 188] === 0x47 && buf[off + 376] === 0x47) {
+      return buf.subarray(off);
+    }
+  }
+  return buf;
+}
+// 改写清单（24jav 先例式）：master 的 variant 行与 URI 行走查询串 /proxy/m3u8?u=&r=；
+// 媒体清单分片行走路径段 /proxy/<b64u>/<b64r>.ts（过 ffmpeg 分片后缀白名单）。
+// 按 isMaster 判定，不看扩展名（StreamHG variant 地址常无 .m3u8 后缀，
+// 旧版按扩展名判定会把 variant 当分片改写，播放器解析不出）。
+function rewriteSxM3u8(raw, playlistUrl, selfBase, embed, cookie) {
+  const isMaster = String(raw).includes('#EXT-X-STREAM-INF');
+  const cEnc = cookie ? '&c=' + b64url(cookie) : '';
+  const lines = String(raw).split(/\r?\n/);
+  const out = lines.map((line) => {
+    const s2 = line.trim();
+    if (!s2) return line;
+    if (s2.startsWith('#')) {
+      if (s2.includes('URI="')) {
+        return line.replace(/URI="([^"]+)"/g, (m, uri) => {
+          try {
+            const abs = new URL(uri, playlistUrl).toString();
+            return `URI="${selfBase}/proxy/m3u8?u=${b64url(abs)}&r=${b64url(embed || '')}${cEnc}"`;
+          } catch (e) { return m; }
+        });
+      }
+      return line;
+    }
+    try {
+      const abs = new URL(s2, playlistUrl).toString();
+      if (isMaster) return `${selfBase}/proxy/m3u8?u=${b64url(abs)}&r=${b64url(embed || '')}${cEnc}`;
+      return `${selfBase}/proxy/${b64url(abs)}/${b64url(embed || '-')}.ts${cookie ? '?c=' + b64url(cookie) : ''}`;
+    } catch (e) { return line; }
+  });
+  return out.join('\n');
 }
 async function sxProxy(request, reply) {
   const q = request?.query || {};
   let uEnc = q.u || '';
-  const rEnc = q.r || '';
+  let rEnc = q.r || '';
+  let cEnc = q.c || '';
   if (!uEnc) {
     const wild = request?.params && request.params['*'];
     let segs = [];
@@ -801,51 +876,138 @@ async function sxProxy(request, reply) {
       if (pi >= 0) segs = rawPath.slice(pi + 7).split('/').filter(Boolean);
     }
     if (segs.length && segs[segs.length - 1].endsWith('.ts')) segs[segs.length - 1] = segs[segs.length - 1].slice(0, -3);
-    if (segs.length) uEnc = segs[0];
+    if (segs.length) { uEnc = segs[0]; rEnc = segs[1] || ''; }
   }
   if (!uEnc) { reply.code(400).send('missing u'); return; }
   let target = '';
   let embed = '';
-  try { target = unb64url(uEnc); embed = rEnc ? unb64url(rEnc) : ''; } catch (e) { reply.code(400).send('bad u'); return; }
+  let cookie = '';
+  try {
+    target = unb64url(uEnc);
+    embed = rEnc && rEnc !== '-' ? unb64url(rEnc) : '';
+    cookie = cEnc ? unb64url(cEnc) : '';
+  } catch (e) { reply.code(400).send('bad u'); return; }
   if (!/^https?:\/\//.test(target)) { reply.code(400).send('bad u'); return; }
   const host = request.headers && request.headers.host;
   const selfBase = host ? `http://${host}/spider/${KEY}/3` : '';
-  const got = await fetchBytesH(target, embed, 15000);
-  if (!got) { reply.code(502).send('upstream error'); return; }
-  const head = got.buf.slice(0, 7).toString('utf8');
-  if (head.includes('#EXTM3U')) {
-    const text = got.buf.toString('utf8');
-    const base = got.finalUrl;
-    const out = text.split(/\r?\n/).map((line) => {
-      const s2 = line.trim();
-      if (!s2) return line;
-      if (s2.startsWith('#')) {
-        return line.replace(/URI="([^"]+)"/g, (m, uri) => {
-          let abs = uri;
-          try { abs = new URL(uri, base).href; } catch (e) { /* keep */ }
-          return `URI="${selfBase}/proxy/${b64url(abs)}.ts?r=${b64url(embed)}"`;
-        });
-      }
-      let abs = s2;
-      try { abs = new URL(s2, base).href; } catch (e) { /* keep */ }
-      if (/\.m3u8($|\?)/i.test(abs) || /\.txt($|\?)/i.test(abs)) return `${selfBase}/proxy/m3u8?u=${b64url(abs)}&r=${b64url(embed)}`;
-      return `${selfBase}/proxy/${b64url(abs)}.ts?r=${b64url(embed)}`;
-    }).join('\n');
-    reply.header('Content-Type', 'application/vnd.apple.mpegurl').code(200).send(out);
-    return;
-  }
-  // StreamHG 系分片常带假 PNG 头（70 字节小 PNG 后接真 TS）：剥头只回纯 TS，
-  // 原生播放器啃 PNG 头会一直转圈（Worker /s 同款处理）。
-  let outBuf = got.buf;
-  if (outBuf.length >= 1024 && outBuf[0] === 0x89 && outBuf[1] === 0x50 && outBuf[2] === 0x4e && outBuf[3] === 0x47) {
-    for (let off = 1; off < 1024; off++) {
-      if (outBuf[off] === 0x47 && outBuf[off + 188] === 0x47 && outBuf[off + 376] === 0x47 && outBuf[off + 564] === 0x47) {
-        outBuf = outBuf.slice(off);
-        break;
+  try {
+    const got = await fetchBytesH(target, embed, 30000, cookie);
+    if (!got || !got.buf.length) { reply.redirect(target); return; }
+    const head = got.buf.subarray(0, Math.min(got.buf.length, 16)).toString('utf8');
+    if (head.trimStart().startsWith('#EXTM3U')) {
+      reply.header('Content-Type', 'application/vnd.apple.mpegurl');
+      reply.header('Cache-Control', 'no-cache');
+      reply.send(rewriteSxM3u8(got.buf.toString('utf8'), got.finalUrl, selfBase, embed, cookie));
+      return;
+    }
+    const ts = stripPngPrefix(got.buf);
+    const range = request?.headers && request.headers.range;
+    const m = range ? String(range).match(/bytes=(\d+)-(\d*)/) : null;
+    reply.header('Content-Type', 'video/mp2t');
+    reply.header('Cache-Control', 'no-cache');
+    reply.header('Accept-Ranges', 'bytes');
+    if (m) {
+      const start = Math.min(parseInt(m[1], 10) || 0, ts.length);
+      const end = m[2] ? Math.min(parseInt(m[2], 10), ts.length - 1) : ts.length - 1;
+      if (start <= end) {
+        reply.code(206);
+        reply.header('Content-Range', 'bytes ' + start + '-' + end + '/' + ts.length);
+        reply.send(ts.subarray(start, end + 1));
+        return;
       }
     }
+    reply.send(ts);
+  } catch (e) {
+    try { reply.redirect(target); } catch (e2) { /* 已发送则忽略 */ }
   }
-  reply.header('Content-Type', 'video/mp2t').code(200).send(outBuf);
+}
+
+// ---------- F4 设备侧解析（Worker /f4 同款链，手机出口；Worker 验不过时兜底）----------
+function f4OriginOf(embedUrl) {
+  try {
+    const h = new URL(embedUrl).hostname;
+    if (/(^|\.)f4scdn\.com$/i.test(h) || /(^|\.)f4jav\.xyz$/i.test(h) || /(^|\.)f4splay\.vip$/i.test(h)) return 'https://f4stream.com';
+    return new URL(embedUrl).origin;
+  } catch (e) { return 'https://f4stream.com'; }
+}
+async function resolveF4Direct(embedUrl, durl) {
+  let page = '';
+  let finalUrl = embedUrl;
+  let ckEmbed = '';
+  try {
+    const r = await req.get(embedUrl, {
+      headers: { 'User-Agent': UA, 'Referer': durl || '', 'Accept': 'text/html,*/*' },
+      timeout: 12000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true, maxRedirects: 5,
+    });
+    if (r.status === 200 && typeof r.data === 'string') {
+      page = r.data;
+      finalUrl = (r.request && r.request.res && r.request.res.responseUrl) || embedUrl;
+      ckEmbed = cookieOf(r.headers);
+    }
+  } catch (e) { return null; }
+  if (!page) return null;
+  const idM = page.match(/data-video-id="([^"]+)"/) || page.match(/\/api\/play\/([0-9a-fA-F-]{36})/);
+  if (!idM) return null;
+  const origin = f4OriginOf(finalUrl);
+  let embed2 = finalUrl;
+  try { const eu = new URL(finalUrl); eu.protocol = 'https:'; eu.host = new URL(origin).host; embed2 = eu.href; } catch (e) { /* keep */ }
+  const ref = encodeURIComponent(durl || embed2);
+  for (const qq of ['?ab=0&sb=1&r=' + ref, '?ab=0&n=1&sb=1&r=' + ref]) {
+    try {
+      const hd = { 'User-Agent': UA, 'Referer': embed2, 'Origin': origin, 'Accept': 'application/json' };
+      if (ckEmbed) hd['Cookie'] = ckEmbed;
+      const r = await req.get(origin + '/api/play/' + idM[1] + qq, {
+        headers: hd, timeout: 10000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true,
+      });
+      if (r.status !== 200) continue;
+      const j = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
+      if (j && j.src && /^https?:\/\//.test(j.src)) {
+        const ckApi = cookieOf(r.headers);
+        const cookie = [ckEmbed, ckApi].filter(Boolean).join('; ');
+        return { src: j.src, embed: embed2, cookie };
+      }
+    } catch (e) { /* 下一试 */ }
+  }
+  return null;
+}
+
+// ---------- DD（DoodStream 系）设备侧解析 ----------
+function isDoodHost(u) {
+  let host = '';
+  try { host = new URL(u).hostname; } catch (e) { /* ignore */ }
+  return /(^|\.)(dood\.[a-z]+|dsvplay\.com|doodstream\.[a-z]+|playmogo\.com)$/i.test(host || '');
+}
+async function resolveDoodDirect(embedUrl, referer) {
+  let page = '';
+  let finalUrl = embedUrl;
+  try {
+    const r = await req.get(embedUrl, {
+      headers: { 'User-Agent': UA, 'Referer': referer || '', 'Accept': 'text/html,*/*' },
+      timeout: 12000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true, maxRedirects: 5,
+    });
+    if (r.status === 200 && typeof r.data === 'string') {
+      page = r.data;
+      finalUrl = (r.request && r.request.res && r.request.res.responseUrl) || embedUrl;
+    }
+  } catch (e) { return ''; }
+  if (!page) return '';
+  const pm = page.match(/\/pass_md5\/[^'"]+/) || page.match(/pass_md5\/[^'"]+/);
+  if (!pm) return '';
+  let host = '';
+  try { host = new URL(finalUrl).origin; } catch (e) { return ''; }
+  const passPath = pm[0].startsWith('/') ? pm[0] : '/' + pm[0];
+  const token = passPath.split('/').pop();
+  try {
+    const r = await req.get(host + passPath, {
+      headers: { 'User-Agent': UA, 'Referer': finalUrl, 'Accept': '*/*' },
+      timeout: 10000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true,
+    });
+    if (r.status === 200 && typeof r.data === 'string' && /^https?:\/\//.test(r.data.trim())) {
+      const rand = Math.random().toString(36).slice(2, 12);
+      return r.data.trim() + rand + '?token=' + token + '&expiry=' + Date.now();
+    }
+  } catch (e) { /* fallthrough */ }
+  return '';
 }
 
 async function play(reqIn) {
@@ -880,7 +1042,27 @@ async function play(reqIn) {
     if (!embed) return null;
     if (isF4Host(embed)) {
       const wu = SEXTB_WORKER + '/f4?u=' + encodeURIComponent(embed) + '&r=' + encodeURIComponent(durl);
+      // 先验 Worker 播单（媒体 host 轮换时 Worker 旧版会 403，验不过改设备侧解析走本地代理）
+      let wOk = false;
+      try {
+        const wr = await req.get(wu, { headers: { 'User-Agent': UA }, timeout: 15000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+        wOk = wr.status === 200 && typeof wr.data === 'string' && wr.data.includes('#EXTM3U');
+      } catch (e) { wOk = false; }
+      if (wOk) return subAttach({ parse: 0, url: wu, header: uaHead }, subsP);
+      const f4 = await resolveF4Direct(embed, durl);
+      if (f4) {
+        const pu = proxyPlayUrl(reqIn, f4.src, f4.embed, f4.cookie);
+        if (pu) return subAttach({ parse: 0, url: pu, header: uaHead }, subsP);
+      }
       return subAttach({ parse: 0, url: wu, header: uaHead }, subsP);
+    }
+    if (isDoodHost(embed)) {
+      const mp4 = await resolveDoodDirect(embed, durl);
+      if (mp4) {
+        let eorg = '';
+        try { eorg = new URL(embed).origin; } catch (e) { /* ignore */ }
+        return subAttach({ parse: 0, url: mp4, header: { 'User-Agent': UA, 'Referer': eorg + '/' } }, subsP);
+      }
     }
     const direct = await resolveXfsDirect(embed, durl);
     if (direct) {
