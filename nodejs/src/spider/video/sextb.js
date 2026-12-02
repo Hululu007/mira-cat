@@ -758,6 +758,85 @@ async function resolveViaWorker(durl, ep) {
   return null;
 }
 
+
+// ---- v14 本地 HLS 代理（SW/XFS 线）----
+// 直链行在真机一直转圈：播放器取分片时不带嵌页 Referer/Origin、或不跟 CDN 跳转。
+// 改由蜘蛛本地代理取播单+分片（手机出口、带全头、跟跳转），播放器只连本地地址。
+function b64url(s) {
+  return Buffer.from(String(s || ''), 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function unb64url(s) {
+  return Buffer.from(String(s || '').replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
+}
+function proxyPlayUrl(reqIn, targetUrl, embedUrl) {
+  try {
+    const server = reqIn?.server;
+    const dynamic = server?.address?.()?.dynamic || 'js2p://_WEB_';
+    const prefix = server?.prefix || ('/spider/' + KEY + '/3');
+    return `${dynamic}${prefix}/proxy/m3u8?u=${b64url(targetUrl)}&r=${b64url(embedUrl || '')}`;
+  } catch (e) { return ''; }
+}
+async function fetchBytesH(url, embedUrl, timeoutMs) {
+  let eorg = '';
+  try { eorg = new URL(embedUrl).origin; } catch (e) { /* ignore */ }
+  const hd = { 'User-Agent': UA, 'Referer': embedUrl || '', 'Accept': '*/*' };
+  if (eorg) hd['Origin'] = eorg;
+  try {
+    const r = await req.get(url, { headers: hd, timeout: timeoutMs || 15000, responseType: 'arraybuffer', maxRedirects: 5, validateStatus: () => true });
+    if (r.status >= 200 && r.status < 300 && r.data) return { buf: Buffer.from(r.data), finalUrl: (r.request && r.request.res && r.request.res.responseUrl) || url };
+  } catch (e) { /* fallthrough */ }
+  return null;
+}
+async function sxProxy(request, reply) {
+  const q = request?.query || {};
+  let uEnc = q.u || '';
+  const rEnc = q.r || '';
+  if (!uEnc) {
+    const wild = request?.params && request.params['*'];
+    let segs = [];
+    if (wild) segs = String(wild).split('/').filter(Boolean);
+    else {
+      const rawPath = String((request?.raw && request.raw.url) || request?.url || '').split('?')[0];
+      const pi = rawPath.indexOf('/proxy/');
+      if (pi >= 0) segs = rawPath.slice(pi + 7).split('/').filter(Boolean);
+    }
+    if (segs.length && segs[segs.length - 1].endsWith('.ts')) segs[segs.length - 1] = segs[segs.length - 1].slice(0, -3);
+    if (segs.length) uEnc = segs[0];
+  }
+  if (!uEnc) { reply.code(400).send('missing u'); return; }
+  let target = '';
+  let embed = '';
+  try { target = unb64url(uEnc); embed = rEnc ? unb64url(rEnc) : ''; } catch (e) { reply.code(400).send('bad u'); return; }
+  if (!/^https?:\/\//.test(target)) { reply.code(400).send('bad u'); return; }
+  const host = request.headers && request.headers.host;
+  const selfBase = host ? `http://${host}/spider/${KEY}/3` : '';
+  const got = await fetchBytesH(target, embed, 15000);
+  if (!got) { reply.code(502).send('upstream error'); return; }
+  const head = got.buf.slice(0, 7).toString('utf8');
+  if (head.includes('#EXTM3U')) {
+    const text = got.buf.toString('utf8');
+    const base = got.finalUrl;
+    const out = text.split(/\r?\n/).map((line) => {
+      const s2 = line.trim();
+      if (!s2) return line;
+      if (s2.startsWith('#')) {
+        return line.replace(/URI="([^"]+)"/g, (m, uri) => {
+          let abs = uri;
+          try { abs = new URL(uri, base).href; } catch (e) { /* keep */ }
+          return `URI="${selfBase}/proxy/${b64url(abs)}.ts?r=${b64url(embed)}"`;
+        });
+      }
+      let abs = s2;
+      try { abs = new URL(s2, base).href; } catch (e) { /* keep */ }
+      if (/\.m3u8($|\?)/i.test(abs) || /\.txt($|\?)/i.test(abs)) return `${selfBase}/proxy/m3u8?u=${b64url(abs)}&r=${b64url(embed)}`;
+      return `${selfBase}/proxy/${b64url(abs)}.ts?r=${b64url(embed)}`;
+    }).join('\n');
+    reply.header('Content-Type', 'application/vnd.apple.mpegurl').code(200).send(out);
+    return;
+  }
+  reply.header('Content-Type', 'video/mp2t').code(200).send(got.buf);
+}
+
 async function play(reqIn) {
   const body = reqIn?.body || {};
   let id = t(body.id);
@@ -794,6 +873,9 @@ async function play(reqIn) {
     }
     const direct = await resolveXfsDirect(embed, durl);
     if (direct) {
+      // v14：走蜘蛛本地代理（播单+分片由蜘蛛带嵌页头取，播放器只连本地）
+      const pu = proxyPlayUrl(reqIn, direct, embed);
+      if (pu) return subAttach({ parse: 0, url: pu, header: uaHead }, subsP);
       let eorg = '';
       try { eorg = new URL(embed).origin; } catch (e) { /* ignore */ }
       const hd = { 'User-Agent': UA, 'Referer': embed };
@@ -1300,6 +1382,8 @@ export default function createSpider() {
       fastify.post('/category', category);
       fastify.post('/detail', detail);
       fastify.post('/play', play);
+      fastify.get('/proxy/*', sxProxy);
+      fastify.get('/proxy/m3u8', sxProxy);
       fastify.post('/search', search);
     },
   };
