@@ -364,6 +364,26 @@ function labelOf(h) {
 // 从解包文本取 hls2 master 地址（绝对地址；仅作缓存参考，play()
 // 绝不使用详情时缓存的地址，点播时现解现取）。hls2 形如
 // "hls2":"/stream/.../master.m3u8"，或 jwplayer sources[0].file。
+function mastersFromEmbedHtml(html, embed) {
+  const up = unpackPacked(html || '');
+  if (!up) return [];
+  const out = [];
+  for (const k of ['hls3', 'hls4', 'hls2']) {
+    const m = up.match(new RegExp('"' + k + '"\\s*:\\s*"([^"]+)"'));
+    if (!m) continue;
+    let u = m[1].replace(/\\\//g, '/').replace(/\\u0026/g, '&');
+    if (!/^https?:\/\//i.test(u)) {
+      if (u.charAt(0) === '/') { const om = String(embed || '').match(/^(https?:\/\/[^\/]+)/); u = om ? om[1] + u : ''; }
+      else u = '';
+    }
+    if (u && !out.includes(u)) out.push(u);
+  }
+  if (!out.length) {
+    const m = up.match(/"file"\s*:\s*"([^"]*master\.m3u8[^"]*)"/);
+    if (m) { const u = m[1].replace(/\\\//g, '/'); if (/^https?:\/\//i.test(u)) out.push(u); }
+  }
+  return out;
+}
 function masterFromEmbedHtml(html, embed) {
   const up = unpackPacked(html || '');
   if (!up) return '';
@@ -543,12 +563,13 @@ async function resolveFresh(durl) {
       let fembed = embed;
       try { const fr = await getHtmlFinal(embed, durl); ehtml = fr.body; fembed = fr.finalUrl || embed; } catch (e) {}
       if (!ehtml) return null;
-      const master = masterFromEmbedHtml(ehtml, fembed);
+      const masters = mastersFromEmbedHtml(ehtml, fembed);
+      const master = masters[0] || masterFromEmbedHtml(ehtml, fembed);
       if (!master) return null;
-      return { embed: fembed, master, tiers: labelsFromEmbedHtml(ehtml) };
+      return { embed: fembed, master, masters, tiers: labelsFromEmbedHtml(ehtml) };
     });
     for (const r of await Promise.all(resJobs)) {
-      if (r && r.master) { out.master = r.master; out.embed = r.embed; if (r.tiers.length) out.tiers = r.tiers; break; }
+      if (r && r.master) { out.master = r.master; out.masters = r.masters || [r.master]; out.embed = r.embed; if (r.tiers.length) out.tiers = r.tiers; break; }
     }
   } catch (e) {}
   return out;
@@ -783,6 +804,15 @@ async function play(reqIn) {
   if (durl.indexOf('http') !== 0) durl = HOST + '/' + durl.replace(/^\//, '');
   try {
     const fr = await resolveFresh(durl);
+    // 老内容 hls3 主机可能已死：逐个候选 master 验活，活的作 fr.master
+    if (fr.masters && fr.masters.length > 1) {
+      for (const cand of fr.masters) {
+        try {
+          const mt0 = await getText200(cand, fr.embed);
+          if (mt0 && mt0.indexOf('#EXTM3U') >= 0) { fr.master = cand; break; }
+        } catch (e) {}
+      }
+    }
     // 嗅探行（详情时就没档位）或现解没拿到 master：回站内 embed
     if (want === 'app' || !fr.master) {
       return { parse: 1, url: fr.embed || durl };
