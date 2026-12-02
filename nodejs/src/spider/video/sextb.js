@@ -385,7 +385,7 @@ async function category(reqIn) {
 // 各自取、名字从去标签后的按钮文本取首个 [A-Z0-9]{2,} 词；VIP 按钮跳过）
 function extractPlayerInfo(html) {
   let filmId = '';
-  const fm = html.match(/filmId\s*=\s*["']?(\d+)/);
+  const fm = html.match(/filmId\s*[:=]\s*["']?(\d+)/);
   if (fm) filmId = fm[1];
   const episodes = [];
   const re = /<button[^>]*class="[^"]*btn-player[^"]*"[^>]*>([\s\S]{0,200}?)<\/button>/gi;
@@ -411,8 +411,8 @@ function extractPlayerInfo(html) {
 // 令牌提取：详情页 window.__pt/__pk（32 hex）。
 function tokensOf(html) {
   const h = String(html || '');
-  const pt = (h.match(/window\.__pt\s*=\s*"([0-9a-fA-F]{32})"/) || [])[1] || '';
-  const pk = (h.match(/window\.__pk\s*=\s*"([0-9a-fA-F]{32})"/) || [])[1] || '';
+  const pt = (h.match(/__pt\s*[:=]\s*["']([0-9a-fA-F]{16,})["']/) || [])[1] || '';
+  const pk = (h.match(/__pk\s*[:=]\s*["']([0-9a-fA-F]{16,})["']/) || [])[1] || '';
   return { pt, pk };
 }
 
@@ -553,8 +553,11 @@ async function postAjaxPlayer(origin, filmId, episode, pt, pk, cookie, durl) {
   try {
     const r = await req.post(origin + '/ajax/player', body, { headers, timeout: 12000 });
     const j = (typeof r.data === 'string') ? JSON.parse(r.data) : r.data;
+    if (j && j.error) sxStage('AJAX_ERR:' + String(j.error).slice(0, 24));
+    else if (r.status && r.status !== 200) sxStage('AJAX_HTTP:' + r.status);
     const em = embedFromAjaxJson(j, pk);
-    if (em) return em;
+    if (em) { sxStage('EMBED_OK'); return em; }
+    if (j && !j.error) sxStage('NO_EMBED');
   } catch (e) { /* 换 fetch 通道 */ }
   // 通道2: 原生 fetch POST
   try {
@@ -572,6 +575,11 @@ async function postAjaxPlayer(origin, filmId, episode, pt, pk, cookie, durl) {
   return '';
 }
 
+// 诊断阶段标记（2026-12-03）：ajax 各步结果记入 SX_STAGE，detail 探针写进 remarks 供真机截图定位。
+let SX_STAGE = '';
+const SX_EMBED_CACHE = new Map();
+function sxStage(x) { SX_STAGE = x; }
+
 // v12（2026-11-23）：设备侧 ajax 为主（见上注）；Worker /ajax 仅作回落。
 async function ajaxEmbed(durl, epName) {
   let origin = '';
@@ -583,10 +591,12 @@ async function ajaxEmbed(durl, epName) {
     const det = await fetchDetailDirect(durl);
     if (det.html) { html = det.html; cookie = det.cookie; }
     else html = await getHtml(durl);
-    if (!html) return '';
+    if (!html) { sxStage('NO_HTML'); return ''; }
     const { pt, pk } = tokensOf(html);
     const { filmId, episodes } = extractPlayerInfo(html);
-    if (!pt || !filmId || !episodes.length) return '';
+    if (!pt) { sxStage('NO_PT'); return ''; }
+    if (!filmId) { sxStage('NO_FILM'); return ''; }
+    if (!episodes.length) { sxStage('NO_EP'); return ''; }
     let ep = null;
     if (epName && epName !== '0') {
       ep = episodes.find((x) => t(x.name).toUpperCase() === String(epName).toUpperCase()) || null;
@@ -596,7 +606,7 @@ async function ajaxEmbed(durl, epName) {
     // 主：设备侧 POST。filmId 必须是页面级的视频 id（extractPlayerInfo 返回的 filmId），
     // 绝不能是按钮的 data-source（那是线路编号；发错站方直接拒，见 extractPlayerInfo 注）。
     const em = await postAjaxPlayer(origin, filmId, ep.episode, pt, pk, cookie, durl);
-    if (em) return em;
+    if (em) { SX_EMBED_CACHE.set(durl + '@' + ep.name, { embed: em, ts: Date.now() }); return em; }
     // 回落：Worker /ajax（站方 403 封 CF，基本已死，留作兜底）
     const u = SEXTB_WORKER + '/ajax?o=' + encodeURIComponent(origin)
       + '&filmId=' + encodeURIComponent(filmId)
@@ -616,6 +626,11 @@ async function ajaxEmbed(durl, epName) {
 // f4splay.vip host 全网 502，host 恢复前播不了，恢复后不需再推即可播；
 // 其余按 FL/DD/ST/PP/US/PM。无按钮时回落正片。）
 // 集 id 形如 F4$<durl>@F4，play 剥离 @ 后缀作优先线路提示。
+function isF4HostSafe(u) {
+  let host = '';
+  try { host = new URL(u).hostname; } catch (e) { /* ignore */ }
+  return /f4scdn\.com|f4jav\.xyz|f4splay\.vip|f4stream\.com/i.test(host || '');
+}
 function lineEpisodes(html, durl) {
   const { episodes } = extractPlayerInfo(html);
   const ORDER = { SW: 0, F4: 1, FL: 2, DD: 3, ST: 4, PP: 5, US: 6, PM: 7 };
@@ -663,11 +678,29 @@ async function detail(reqIn) {
     if (ogm) pic = ogm[1];
   }
 
+  // 诊断探针：详情打开时先跑一次 ajax 拿嵌页并缓存（play 直接复用），阶段写 remarks
+  let probeRemark = '';
+  try {
+    const firstLine = (lineEpisodes(html, durl).split('#')[0] || '').split('$')[0] || '0';
+    const pem = await ajaxEmbed(durl, firstLine);
+    if (pem) {
+      let ph = '';
+      try { ph = new URL(pem).hostname; } catch (e) { /* ignore */ }
+      probeRemark = '诊断:EMBED_OK ' + ph;
+      if (isF4HostSafe(pem)) probeRemark += ' F4';
+      else {
+        const xd = await resolveXfsDirect(pem, durl);
+        probeRemark += xd ? ' XFS_OK' : ' XFS_FAIL';
+      }
+    } else {
+      probeRemark = '诊断:' + (SX_STAGE || 'FAIL');
+    }
+  } catch (e) { probeRemark = '诊断:EXC'; }
   const vod = {
     vod_id: durl,
     vod_name: name || durl,
     vod_pic: fixUrl(pic),
-    vod_remarks: '',
+    vod_remarks: probeRemark,
     vod_content: name,
     vod_play_from: 'SexTB',
     vod_play_url: lineEpisodes(html, durl),
@@ -1038,7 +1071,10 @@ async function play(reqIn) {
   // 其他宿主 → 蜘蛛侧 XFS 直解（手机出口取嵌页解包，hls3 > hls2，不取 hls4）；
   // 直解无链可解时回嗅探兜底（parse:1）。
   async function tryResolve(ep) {
-    const embed = await ajaxEmbed(durl, ep);
+    let embed = '';
+    const cached = SX_EMBED_CACHE.get(durl + '@' + ep) || SX_EMBED_CACHE.get(durl + '@' + (hint || ''));
+    if (cached && Date.now() - cached.ts < 5 * 60 * 1000) embed = cached.embed;
+    if (!embed) embed = await ajaxEmbed(durl, ep);
     if (!embed) return null;
     if (isF4Host(embed)) {
       const wu = SEXTB_WORKER + '/f4?u=' + encodeURIComponent(embed) + '&r=' + encodeURIComponent(durl);
