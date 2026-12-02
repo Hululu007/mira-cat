@@ -104,6 +104,10 @@ async function getHtml(url, referer) {
     } catch (e) {}
     await new Promise((r) => setTimeout(r, 500));
   }
+  try {
+    const sf = await fetch('https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(url), { headers });
+    if (sf && sf.ok) { const t = await sf.text(); if (t && t.length > 200) return t; }
+  } catch (e) {}
   return '';
 }
 
