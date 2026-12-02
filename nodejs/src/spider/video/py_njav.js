@@ -106,8 +106,8 @@ async function getHtml(url, referer) {
     await new Promise((r) => setTimeout(r, 500));
   }
   try {
-    const sf = await fetch('https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(url), { headers });
-    if (sf && sf.ok) { const t = await sf.text(); if (t && t.length > 200) return t; }
+    const r = await req.get('https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(url), { headers, timeout: 20000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+    if (r && r.status === 200 && r.data && String(r.data).length > 200) return String(r.data);
   } catch (e) {}
   return '';
 }
@@ -115,8 +115,7 @@ async function getHtml(url, referer) {
 // 取 master：只带 iPhone UA，不要 Referer（2026-11-16 实测：无 Referer 200；
 // 桌面 UA 一律 403；helvid 按签名 d=apple 验 UA 类别）。
 async function getMaster(url, referer) {
-  const headers = { 'User-Agent': UA };
-  if (referer) { headers['Referer'] = referer; try { headers['Origin'] = new URL(referer).origin; } catch (e) {} }
+  const headers = { 'User-Agent': UA }; // helvid 配方：只带 iPhone UA、不带 Referer（REX 1.0.10 真机证实）
   for (let i = 0; i < 3; i++) {
     try {
       const r = await req.get(url, { headers, timeout: 20000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
@@ -408,8 +407,7 @@ async function play(reqIn) {
   if (!url) return { parse: 1, url: durl };
   // 字幕：只在 detail 登记过（即片名带番号）的地址上查；无登记不带 subs 键。
   const subs = subNameCache.has(id) ? await subSearchAll(id).catch(() => []) : [];
-  const playHdrs = { 'User-Agent': UA };
-  if (resolved.play) { playHdrs['Referer'] = resolved.play; try { playHdrs['Origin'] = new URL(resolved.play).origin; } catch (e) {} }
+  const playHdrs = { 'User-Agent': UA }; // helvid 配方：播放头只带 UA（REX 1.0.10 真机证实）
   const result = { parse: 0, url, header: playHdrs };
   if (subs && subs.length) result.subs = subs;
   return result;
