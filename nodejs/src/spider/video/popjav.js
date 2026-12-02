@@ -128,6 +128,41 @@ async function poolMap(items, limit, fn) {
   await Promise.all(Array.from({ length: n }, worker));
   return out;
 }
+
+// 嵌页解析走中转（手机只发 1-2 个串行请求，避免详情瞬间多连接打挂 VPN）；失败回落直解。
+const POPJAV_RELAY = 'https://f4-sess-acme-a76e1.vercel.app/api/popjav';
+async function relayJson(url, timeoutMs) {
+  try {
+    const r = await req.get(url, { headers: { 'User-Agent': UA, Accept: 'application/json' }, timeout: timeoutMs || 8000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+    if (r.status !== 200 || typeof r.data !== 'string') return null;
+    return JSON.parse(r.data);
+  } catch (e) { return null; }
+}
+async function resolveEmbedRelay(embedUrl) {
+  const host = (() => { try { return new URL(embedUrl).hostname; } catch (e) { return ''; } })();
+  try {
+    if (/vsembed\.com/i.test(host)) {
+      const m = String(embedUrl).match(/vsembed\.com\/([A-Za-z0-9]+)/i);
+      if (!m) return null;
+      const j = await relayJson(POPJAV_RELAY + '?mode=vslist&code=' + m[1], 8000);
+      if (!j || !j.ok || !j.tiers || !j.tiers.length) return null;
+      return j.tiers.map((tier) => ({ label: 'VS ' + String(tier).replace('p', 'P'), url: POPJAV_RELAY + '?mode=vs&code=' + m[1] + '&t=' + encodeURIComponent(tier), embed: embedUrl }));
+    }
+    if (/minochinos\.com/i.test(host)) {
+      const m2 = String(embedUrl).match(/\/v\/([A-Za-z0-9]+)/);
+      if (!m2) return null;
+      const j2 = await relayJson(POPJAV_RELAY + '?mode=mino&v=' + m2[1], 10000);
+      if (!j2 || !j2.ok || !j2.lines || !j2.lines.length) return null;
+      return j2.lines.map((ln) => ({ label: ln.label, url: ln.url, embed: embedUrl }));
+    }
+    if (/streamtape\.com/i.test(host)) {
+      const m3 = String(embedUrl).match(/\/e\/([A-Za-z0-9]+)/);
+      if (!m3) return null;
+      return [{ label: 'Streamtape', url: POPJAV_RELAY + '?mode=st&v=' + m3[1], embed: embedUrl }];
+    }
+  } catch (e) { return null; }
+  return null;
+}
 async function fetchHtml(url, timeoutMs) {
   try {
     const r = await req.get(url, {
@@ -422,7 +457,12 @@ async function detail(reqIn) {
   // 播放：解出嵌页，逐个解析成真地址；解析失败的线路直接省略。
   const embeds = extractEmbeds(html);
   const eps = [];
-  const allResolved = await poolMap(embeds.slice(0, 8), 3, (em) => resolveEmbed(em));
+  const allResolved = [];
+  for (const em of embeds.slice(0, 8)) {
+    let rows = await resolveEmbedRelay(em);
+    if (!rows || !rows.length) rows = await resolveEmbed(em).catch(() => []);
+    allResolved.push(rows || []);
+  }
   for (const resolved of allResolved) {
     for (const r of resolved) {
       if (r.url) eps.push(r.label + '$' + detailUrl + '@@' + encodeURIComponent(r.embed || '') + '@@' + r.url);
@@ -471,7 +511,9 @@ async function play(reqIn) {
   }
   if (!url) return { parse: 0, url: '' };
   const regTitle = subNameCache.get(url) || '';
-  const subs = subExtractCode(regTitle) ? await subSearchAll(url).catch(() => []) : [];
+  const subs = subExtractCode(regTitle)
+    ? await Promise.race([subSearchAll(url).catch(() => []), new Promise((r) => setTimeout(() => r([]), 3000))])
+    : [];
   const result = {
     parse: 0,
     url,
@@ -924,16 +966,16 @@ async function subSearchAll(durl) {
       const match = subMatchOf(durl, ctx);
       const bag = [];
       const ocache = new Map();
-      const jobs = [
-        subSlotOracle(subKeysX(ctx), '迅雷', 0, ctx, match, ocache, bag),
-        subSlotOracle(subKeysXL(ctx), '迅雷看看', 1, ctx, match, ocache, bag),
-        subFromSubtitleCat(ctx, match, bag),
-      ].map((jp) => Promise.resolve(jp).catch(() => {}));
-      const all = Promise.allSettled(jobs);
+      // 串行跑字幕源（并行突发请求会打挂用户 VPN）：一源有货就少跑后面
+      const all = (async () => {
+        await subSlotOracle(subKeysX(ctx), '迅雷', 0, ctx, match, ocache, bag).catch(() => {});
+        if (bag.length < 3) await subSlotOracle(subKeysXL(ctx), '迅雷看看', 1, ctx, match, ocache, bag).catch(() => {});
+        if (bag.length < 3) await subFromSubtitleCat(ctx, match, bag).catch(() => {});
+      })();
       // 总预算 6s: 到点先用已入 bag 的部分合并返回; 后台源跑完
       // 后若凑出结果再迟填缓存 (慢出口下 detail 预热靠此命中)。
       // 空结果不缓存 (无字幕的片每次点播重查, 由在途去重兜底)。
-      await Promise.race([all, new Promise((r) => setTimeout(r, 6000))]);
+      await Promise.race([all, new Promise((r) => setTimeout(r, 5000))]);
       subs = subMerge(bag);
       if (subs.length) {
         subResultCache.set(durl, { ts: Date.now(), subs });
@@ -957,7 +999,7 @@ async function subSearchAll(durl) {
 // detail 入口即预热 (不 await): 慢出口下单趟搜索可达数秒, 让它
 // 与详情页的铸造链并行跑, 用户点播时 play 直接命中缓存/在途。
 function subWarm(durl) {
-  subSearchAll(durl).catch(() => {});
+  // 不再详情预热：与详情解析叠加的突发请求会打挂用户 VPN；play 时 3 秒预算内现查+缓存
 }
 
 export default function spider() {
