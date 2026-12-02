@@ -547,7 +547,32 @@ async function detail(reqIn) {
 // F4/DD 两线皆通），直连 POST 从机房出口 403/超时。pt 疑似一次一用：中转
 // 拿到站方错误回包即视为 pt 已烧，不再用同一 pt 试直连，直接重抓详情换新 pt。
 // 重试取详情必须拿到含 __pt 的页：jina 加工页会剥掉 script，__pt 取不到，重试必败。
+const SESS_URL = 'https://f4-sess-acme-a76e1.vercel.app/api/sess';
+// f4-sess 会话配对：详情+ajax 在同一出口完成，绕开 pt/会话跨出口失效
+async function sessEmbedEp(durl, episode) {
+  try {
+    const r = await req.get(SESS_URL + '?u=' + encodeURIComponent(durl) + '&episode=' + encodeURIComponent(episode), {
+      headers: { 'User-Agent': UA, 'Accept': 'application/json' }, timeout: 30000,
+    });
+    const j = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
+    if (j && j.ok && j.embed) return j.embed;
+  } catch (e) { /* 落到旧腿 */ }
+  return '';
+}
+async function sessEmbedLine(durl, line) {
+  try {
+    const r = await req.get(SESS_URL + '?u=' + encodeURIComponent(durl) + '&line=' + encodeURIComponent(line), {
+      headers: { 'User-Agent': UA, 'Accept': 'application/json' }, timeout: 30000,
+    });
+    const j = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
+    if (j && j.ok && j.embed) return j.embed;
+  } catch (e) { /* 落到旧腿 */ }
+  return '';
+}
+
 async function ajaxPlayer(filmId, episode, pt, durl, pk) {
+  const se = await sessEmbedEp(durl, episode);
+  if (se) return { player_embed: se };
   // ⓪ Worker /ajax（2026-11-23 新增，已实测新鲜 pt 一次即通）：Worker 只做
   // POST /ajax/player + XOR 解密，蜘蛛/模块只提供令牌。site-fetch POST 已被拒
   // （E_XHR 403），直连 POST 仅手机住宅出口可能通，两者皆作回落。
