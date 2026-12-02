@@ -239,7 +239,14 @@ async function resolveMinochinos(embedUrl) {
   const up = unpackPacked(html) || html;
   const hls2 = (up.match(/"hls2"\s*:\s*"([^"]+)"/) || [])[1] || '';
   const hls3 = (up.match(/"hls3"\s*:\s*"([^"]+)"/) || [])[1] || '';
-  return hls2 || hls3 || '';
+  const cands = [];
+  if (hls2) cands.push(hls2);
+  if (hls3 && hls3 !== hls2) cands.push(hls3);
+  for (const c of cands) {
+    const text = await fetchMasterText(c, embedUrl);
+    if (text && text.includes('#EXTM3U')) return c;
+  }
+  return cands[0] || '';
 }
 
 // master.m3u8 解析档位（与 podjav 同款）。
@@ -276,25 +283,37 @@ function hostOf(u) {
 
 // 把一个嵌页解析成真地址（返回 {label, urls[]}，urls 为可播地址；
 // 解析失败返回空数组，该线路直接省略）。
+async function fetchMasterText(url, embedUrl) {
+  try {
+    const origin = (() => { try { return new URL(embedUrl).origin; } catch (e) { return HOST; } })();
+    const r = await req.get(url, {
+      headers: { 'User-Agent': UA, Accept: '*/*', Referer: embedUrl, Origin: origin },
+      timeout: 10000,
+      responseType: 'text',
+      transformResponse: [(d) => d],
+    });
+    return typeof r.data === 'string' ? r.data : '';
+  } catch (e) {
+    return '';
+  }
+}
 async function resolveEmbed(embedUrl) {
   const host = hostOf(embedUrl);
   // streamtape 线（用户令回到修前，加回来）。
   if (/streamtape\.com/i.test(host)) {
     const u = await resolveStreamtape(embedUrl);
-    return u ? [{ label: 'Streamtape', url: u }] : [];
+    return u ? [{ label: 'Streamtape', url: u, embed: embedUrl }] : [];
   }
   if (/minochinos\.com/i.test(host)) {
     const u = await resolveMinochinos(embedUrl);
     if (!u) return [];
-    // hls2 是 master：取一次播单按档位出；取不到则直接回 m3u8 本身。
-    if (/\.m3u8/i.test(u)) {
-      const text = await fetchText(u, 10000);
-      const variants = parseMasterVariants(text, u);
-      if (variants.length) {
-        return variants.map((v) => ({ label: 'Minochinos ' + v.res.replace('p', 'P'), url: v.url }));
-      }
+    // master 取播单须带嵌页 Referer+Origin，否则 CDN 403、档位全丢
+    const text = await fetchMasterText(u, embedUrl);
+    const variants = parseMasterVariants(text, u);
+    if (variants.length) {
+      return variants.map((v) => ({ label: 'Minochinos ' + v.res.replace('p', 'P'), url: v.url, embed: embedUrl }));
     }
-    return [{ label: 'Minochinos', url: u }];
+    return [{ label: 'Minochinos', url: u, embed: embedUrl }];
   }
   // vsembed 是 SPA，静态解析不到真地址，跳过。
   return [];
@@ -355,7 +374,7 @@ async function detail(reqIn) {
     try {
       const resolved = await resolveEmbed(em);
       for (const r of resolved) {
-        if (r.url) eps.push(r.label + '$' + detailUrl + '@@' + r.url);
+        if (r.url) eps.push(r.label + '$' + detailUrl + '@@' + encodeURIComponent(r.embed || '') + '@@' + r.url);
       }
     } catch (e) { /* 该线路跳过 */ }
   }
@@ -387,10 +406,18 @@ async function play(reqIn) {
   if (!id) return { parse: 0, url: '' };
   let durl = '';
   let url = id;
+  let embed = '';
   const at = id.indexOf('@@');
   if (at >= 0) {
     durl = id.slice(0, at);
-    url = id.slice(at + 2);
+    const rest = id.slice(at + 2);
+    const at2 = rest.indexOf('@@');
+    if (at2 >= 0) {
+      try { embed = decodeURIComponent(rest.slice(0, at2)); } catch (e) { embed = ''; }
+      url = rest.slice(at2 + 2);
+    } else {
+      url = rest;
+    }
   }
   if (!url) return { parse: 0, url: '' };
   const regTitle = subNameCache.get(url) || '';
@@ -398,7 +425,9 @@ async function play(reqIn) {
   const result = {
     parse: 0,
     url,
-    header: { 'User-Agent': UA, Referer: durl || HOST + '/', Origin: HOST },
+    header: embed
+      ? { 'User-Agent': UA, Referer: embed, Origin: (() => { try { return new URL(embed).origin; } catch (e) { return HOST; } })() }
+      : { 'User-Agent': UA, Referer: durl || HOST + '/', Origin: HOST },
   };
   if (subs && subs.length) result.subs = subs;
   return result;
