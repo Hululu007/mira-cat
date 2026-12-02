@@ -26,6 +26,12 @@ const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/6
 
 // 顶级分类（type_id = slug，不含 v 号）
 const CLASSES = [
+  { type_id: 'uncensored-leaked', type_name: '无码流出' },
+  { type_id: 'rm', type_name: '减码' },
+  { type_id: 'decensored', type_name: 'LTX' },
+  { type_id: 'rm2', type_name: '减少马赛克' },
+  { type_id: 'tag-big-ass', type_name: '大屁股' },
+  { type_id: 'tag-big-tits', type_name: '巨乳' },
   { type_id: 'censored', type_name: 'Censored' },
   { type_id: 'uncensored', type_name: 'Uncensored' },
   { type_id: 'amateur', type_name: 'Amateur' },
@@ -551,6 +557,22 @@ async function category(reqIn) {
   const extend = body.filters || body.extend || {};
   const sub = String(extend.sub || '').trim().toLowerCase();
   const slug = sub || tid;
+  // 标签类（大屁股/巨乳）走 /tag/；减码走站内搜索 Reducing Mosaic
+  if (slug.startsWith('tag-')) {
+    const tslug = slug.slice(4);
+    const turl = HOST + '/tag/' + tslug + '/' + (page > 1 ? 'page/' + page + '/' : '');
+    const thtml = await getText(turl, HOST + '/');
+    const tlist = parseCards(thtml, HOST);
+    const tpc = tlist.length ? parsePagecount(thtml, page) : page;
+    return { page, pagecount: tpc, limit: tlist.length || 12, total: tpc * 12, list: tlist };
+  }
+  if (slug === 'rm' || slug === 'rm2') {
+    const surl = HOST + '/?s=reducing+mosaic' + (page > 1 ? '&paged=' + page : '');
+    const shtml = await getText(surl, HOST + '/');
+    const slist = parseCards(shtml, HOST);
+    const spc = slist.length ? parsePagecount(shtml, page) : page;
+    return { page, pagecount: spc, limit: slist.length || 12, total: spc * 12, list: slist };
+  }
   // 先用 V_DEFAULT（已验正确），不先取首页——取首页要多一次 jina 调用，
   // 与分类页连发会撞 jina 限流。若列表为空再重解析首页取新 v 号重试。
   let v = vFor(slug, null);
@@ -765,6 +787,33 @@ async function jxProxy(request, reply) {
   }
 }
 
+
+// HLS 验活：播单 -> (变体) -> 首分片须为真 TS
+async function jxProbeHls(probe, url, referer) {
+  try {
+    const ptxt = probe.buf.toString('utf8');
+    if (!ptxt.includes('#EXTM3U')) return false;
+    const firstLine = (txt) => {
+      for (const pl of txt.split(/\r?\n/)) {
+        const s3 = pl.trim();
+        if (s3 && !s3.startsWith('#')) return s3;
+      }
+      return '';
+    };
+    const l1 = firstLine(ptxt);
+    if (!l1) return false;
+    let segUrl = new URL(l1, probe.finalUrl || url).toString();
+    if (ptxt.includes('#EXT-X-STREAM-INF')) {
+      const vp = await jxFetchBytes(segUrl, referer, '');
+      if (!vp || !vp.buf.length || !vp.buf.toString('utf8').includes('#EXTM3U')) return false;
+      const l2 = firstLine(vp.buf.toString('utf8'));
+      if (!l2) return false;
+      segUrl = new URL(l2, vp.finalUrl || segUrl).toString();
+    }
+    const sp = await jxFetchBytes(segUrl, referer, 'bytes=0-4095');
+    return !!(sp && sp.buf.length && jxStripPngPrefix(sp.buf)[0] === 0x47);
+  } catch (e) { return false; }
+}
 const JX_RELAY = 'https://f4-sess-acme-a76e1.vercel.app/api/jxrelay';
 async function play(reqIn) {
   const body = reqIn?.body || {};
@@ -811,10 +860,11 @@ async function play(reqIn) {
     const referer = /tapecontent\.net|streamtape\.com/i.test(line.url)
       ? 'https://streamtape.com/' : 'https://video.javxxx.me/';
     // 本地验活：同出口取首字节，通了才给本地代理（不通改中转）
+    // HLS 必须验到分片：播单能取但分片 403 的情况实测存在（maxstream）
     const probe = await jxFetchBytes(line.url, referer, isM3u8 ? '' : 'bytes=0-1023');
     let ok = false;
     if (probe && probe.buf.length) {
-      if (isM3u8) ok = probe.buf.toString('utf8').includes('#EXTM3U');
+      if (isM3u8) ok = await jxProbeHls(probe, line.url, referer);
       else ok = probe.buf.length > 100 && !probe.buf.toString('utf8', 0, 20).includes('unauthorized');
     }
     if (ok) {
@@ -829,7 +879,7 @@ async function play(reqIn) {
         const probe2 = await jxFetchBytes(line2.url, referer2, isM3u82 ? '' : 'bytes=0-1023');
         let ok2 = false;
         if (probe2 && probe2.buf.length) {
-          if (isM3u82) ok2 = probe2.buf.toString('utf8').includes('#EXTM3U');
+          if (isM3u82) ok2 = await jxProbeHls(probe2, line2.url, referer2);
           else ok2 = probe2.buf.length > 100 && !probe2.buf.toString('utf8', 0, 20).includes('unauthorized');
         }
         if (ok2) {
