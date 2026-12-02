@@ -530,7 +530,7 @@ async function resolveEmbed(embed, durl, serverName) {
   if (embed.includes('vid-snap-player.com/embed/')) {
     const uuid = embed.split('/').filter(Boolean).pop().split('?')[0];
     if (!uuid) return null;
-    const tj = await getJson(VIDSNAP + '/api/playlist-token/' + encodeURIComponent(uuid), embed);
+    const tj = await (async () => { try { const r = await req.get(VIDSNAP + '/api/playlist-token/' + encodeURIComponent(uuid), { headers: { 'User-Agent': MOBILE_UA, Referer: embed, Accept: 'application/json' }, timeout: 15000, validateStatus: () => true }); const t = r && r.data != null ? String(r.data) : ''; return t ? JSON.parse(t) : null; } catch (e) { return null; } })();
     const token = tj && tj.t ? String(tj.t) : '';
     if (token) return { url: VIDSNAP + '/v/' + token, embed, label: (serverName || 'VIP') + '·1080p' };
     return null;
