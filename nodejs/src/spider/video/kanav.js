@@ -11,6 +11,8 @@ const UA =
 
 const CLASSES = [
   { type_id: 'leak', type_name: '无码流出' },
+  { type_id: 'wd:大屁股', type_name: '大屁股' },
+  { type_id: 'wd:巨乳', type_name: '巨乳' },
   { type_id: '1', type_name: '中文字幕' },
   { type_id: '2', type_name: '日韩有码' },
   { type_id: '3', type_name: '日韩无码' },
@@ -49,7 +51,7 @@ function looksRealK(s) {
 async function getHtml(url, timeoutMs) {
   const headers = { 'User-Agent': UA, 'Referer': REFERER, 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' };
   const legs = [
-    (async () => { try { const { data } = await req.get(url, { headers, timeout: timeoutMs || 15000 }); return (typeof data === 'string' && data) ? data : ''; } catch (e) { return ''; } })(),
+    (async () => { try { const { data } = await req.get(url, { headers, timeout: timeoutMs || 15000 }); return (typeof data === 'string' && data) ? data : (data && typeof data === 'object' ? JSON.stringify(data) : ''); } catch (e) { return ''; } })(),
     (async () => { try { return await timedFetchText(SITE_FETCH_K + '/?u=' + encodeURIComponent(url), headers, 20000); } catch (e) { return ''; } })(),
     (async () => { try { return await timedFetchText('https://r.jina.ai/' + url, { ...headers, 'x-respond-with': 'html' }, 20000); } catch (e) { return ''; } })(),
   ];
@@ -147,11 +149,18 @@ async function homeVod() {
   return { list: aj.list.slice(0, 20) };
 }
 
+async function fetchSearchList(wd, page) {
+  const url = HOST + '/index.php/vod/search/by/time_add/page/' + page + '/wd/' + encodeURIComponent(wd) + '.html';
+  const html = await getHtml(url);
+  const cards = parseCards(html);
+  return { list: cards, pagecount: cards.length >= 20 ? page + 1 : page, total: cards.length };
+}
+
 async function category(reqIn) {
   const body = reqIn?.body || {};
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   const tid = String(body.id || '1');
-  const aj = tid === 'leak' ? await fetchAjaxList('', page, '流出') : await fetchAjaxList(tid, page, '');
+  const aj = tid === 'leak' ? await fetchSearchList('流出', page) : (tid.startsWith('wd:') ? await fetchSearchList(tid.slice(3), page) : await fetchAjaxList(tid, page, ''));
   return {
     page,
     pagecount: Math.max(aj.pagecount, page),
@@ -266,7 +275,7 @@ async function subHttp(url, headers, timeoutMs) {
       validateStatus: () => true,
       maxRedirects: 5,
     });
-    const text = typeof r.data === 'string' ? r.data : (r.data == null ? '' : String(r.data));
+    const text = typeof r.data === 'string' ? r.data : (r.data == null ? '' : JSON.stringify(r.data));
     const ok = r.status >= 200 && r.status < 300;
     return { status: r.status || 0, body: ok ? text : '' };
   } catch (e) {
