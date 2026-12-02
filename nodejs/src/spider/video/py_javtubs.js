@@ -508,24 +508,29 @@ async function resolveFresh(durl) {
     const nBtn = (html.match(/class="btn btn-server[^"]*"/g) || []).length;
     const nParts = linksVal.split(',,').length;
     const n = Math.max(nBtn, nParts, 1);
+    const optJobs = [];
     for (let opt = 1; opt <= n; opt++) {
-      let embed = '';
-      try {
-        const body = 'links=' + encodeURIComponent(linksVal) + '&option=' + opt;
-        const r = (await postForm(HOST + '/get_link.php', body, durl)).trim();
-        if (/^https?:\/\//i.test(r)) embed = r;
-      } catch (e) {}
-      if (!embed) continue;
-      if (!out.embed) out.embed = embed;
+      optJobs.push((async (o) => {
+        try {
+          const body = 'links=' + encodeURIComponent(linksVal) + '&option=' + o;
+          const r = (await postForm(HOST + '/get_link.php', body, durl)).trim();
+          return /^https?:\/\//i.test(r) ? r : '';
+        } catch (e) { return ''; }
+      })(opt));
+    }
+    const embeds = [];
+    for (const e of await Promise.all(optJobs)) { if (e && !embeds.includes(e)) embeds.push(e); }
+    if (embeds.length) out.embed = embeds[0];
+    const resJobs = embeds.map(async (embed) => {
       let ehtml = '';
       try { ehtml = await getHtml(embed, durl); } catch (e) {}
-      if (!ehtml) continue;
-      const labels = labelsFromEmbedHtml(ehtml);
+      if (!ehtml) return null;
       const master = masterFromEmbedHtml(ehtml, embed);
-      if (!master) continue;
-      out.master = master;
-      if (labels.length) out.tiers = labels;
-      break;
+      if (!master) return null;
+      return { embed, master, tiers: labelsFromEmbedHtml(ehtml) };
+    });
+    for (const r of await Promise.all(resJobs)) {
+      if (r && r.master) { out.master = r.master; out.embed = r.embed; if (r.tiers.length) out.tiers = r.tiers; break; }
     }
   } catch (e) {}
   return out;
