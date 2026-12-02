@@ -52,11 +52,18 @@ function H(referer) {
   };
 }
 
+function looksRealHtmlC(s) {
+  return !!s && s.length > 2000 && !/Your request was blocked|Just a moment|Checking your browser|Attention Required|cf-challenge/i.test(s);
+}
 async function getText(url, referer) {
-  try {
-    const { data } = await req.get(url, { headers: H(referer), timeout: 15000 });
-    return String(data || '');
-  } catch { return ''; }
+  const legs = [
+    (async () => { try { const { data } = await req.get(url, { headers: H(referer), timeout: 12000 }); return String(data || ''); } catch { return ''; } })(),
+    (async () => { try { const { data } = await req.get(SITE_FETCH + '/?u=' + encodeURIComponent(url), { headers: H(referer), timeout: 20000 }); return String(data || ''); } catch { return ''; } })(),
+    (async () => { try { const { data } = await req.get('https://r.jina.ai/' + url, { headers: { 'User-Agent': UA, 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'Referer': referer || HOST + '/', 'x-respond-with': 'html' }, timeout: 20000 }); return String(data || ''); } catch { return ''; } })(),
+  ];
+  const settled = await Promise.all(legs);
+  for (const v of settled) if (looksRealHtmlC(v)) return v;
+  return '';
 }
 
 function stripTags(s) {
@@ -202,7 +209,32 @@ async function resolveXfsDirect(embedUrl, referer) {
 // 中转 POST 回 200 + player_enc（2026-11-21 实测，F4/FL 两线皆通），且不
 // 需要 Cookie。故中转优先、直连回落。pt 疑似一次一用：中转拿到站方错误回包
 // 即视为 pt 已烧，不再用同一 pt 试直连，直接重抓详情换新 pt 重试一次。
+const SESS_URL = 'https://f4-sess-acme-a76e1.vercel.app/api/sess';
+// f4-sess 会话配对：详情+ajax 在同一出口完成，绕开 pt/会话跨出口失效
+async function sessEmbedEp(durl, episode) {
+  try {
+    const r = await req.get(SESS_URL + '?u=' + encodeURIComponent(durl) + '&episode=' + encodeURIComponent(episode), {
+      headers: { 'User-Agent': UA, 'Accept': 'application/json' }, timeout: 30000,
+    });
+    const j = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
+    if (j && j.ok && j.embed) return j.embed;
+  } catch (e) { /* 落到旧腿 */ }
+  return '';
+}
+async function sessEmbedLine(durl, line) {
+  try {
+    const r = await req.get(SESS_URL + '?u=' + encodeURIComponent(durl) + '&line=' + encodeURIComponent(line), {
+      headers: { 'User-Agent': UA, 'Accept': 'application/json' }, timeout: 30000,
+    });
+    const j = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
+    if (j && j.ok && j.embed) return j.embed;
+  } catch (e) { /* 落到旧腿 */ }
+  return '';
+}
+
 async function ajaxPlayer(filmId, episode, pt, durl) {
+  const se = await sessEmbedEp(durl, episode);
+  if (se) return { player_embed: se };
   let ajaxUrl = '';
   try { ajaxUrl = new URL(durl).origin + '/ajax/player'; } catch (e) { return null; }
   const body = 'episode=' + encodeURIComponent(episode) + '&filmId=' + encodeURIComponent(filmId) + '&pt=' + encodeURIComponent(pt);
@@ -479,7 +511,8 @@ async function play(reqIn) {
   }
   if (!json || json.error) return { parse: 0, url: '' };
   let playerHtml = '';
-  if (json.player_enc) playerHtml = xorDecrypt(json.player_enc, pk || '');
+  if (json.player_embed) playerHtml = '<iframe src="' + String(json.player_embed) + '"></iframe>';
+  else if (json.player_enc) playerHtml = xorDecrypt(json.player_enc, pk || '');
   else if (json.player) playerHtml = String(json.player);
   if (!playerHtml) return { parse: 0, url: '' };
   // 字幕：detail 预热过则命中缓存/在途；key 是入参复合串
