@@ -332,22 +332,103 @@ function proxyM3u8Url(reqIn, m3u8Url, referer) {
   } catch (e) { return ''; }
 }
 
+function unpackAll(html) {
+  const m = String(html || '').match(/eval\(function\(p,a,c,k,e,d\)\{[\s\S]*?\}\('((?:[^'\\]|\\.)*)',(\d+),(\d+),'((?:[^'\\]|\\.)*)'\.split\('\|'\)\)/);
+  if (!m) return '';
+  let p = m[1].replace(/\\'/g, "'").replace(/\\\\/g, '\\');
+  const a = parseInt(m[2], 10), c = parseInt(m[3], 10), k = m[4].split('|');
+  const chars = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  const tok = n => { let s = ''; while (n > 0) { s = chars[n % a] + s; n = Math.floor(n / a); } return s || '0'; };
+  for (let i = c - 1; i >= 0; i--) { if (k[i]) p = p.replace(new RegExp('\\b' + tok(i) + '\\b', 'g'), k[i]); }
+  return p;
+}
 async function resolveAudinifer(embedUrl) {
   const html = await getHtml(embedUrl, REFERER);
   if (!html) return '';
-  return unpackAudinifer(html);
+  const un = unpackAll(html);
+  const cand = [];
+  const re = /https?:\/\/[^\s"'\\]+\.(?:m3u8|txt)[^\s"'\\]*/g;
+  let mm;
+  while ((mm = re.exec(un))) cand.push(mm[0].replace(/\\\//g, '/'));
+  const h3 = cand.filter(u => /hls3/i.test(u));
+  const h2 = cand.filter(u => /hls2/i.test(u));
+  const ordered = h3.concat(h2).concat(cand.filter(u => !h3.includes(u) && !h2.includes(u)));
+  for (const u of ordered) {
+    const txt = await getHtml(u, embedUrl);
+    if (txt && txt.indexOf('#EXTM3U') >= 0) return u;
+  }
+  return ordered[0] || unpackAudinifer(html);
 }
 
 // 解析播放地址 (实时解析, token 时效约 30 分钟)
 // 返回 { url, parse, referer }: referer 必须与取源站点一致,
 // helvid.com 会 403 掉 Referer 为 javmobile.net 的请求, 必须用 upload18.org
+function variantsOfMaster(master, baseUrl) {
+  const out = [];
+  if (!master || master.indexOf('#EXT-X-STREAM-INF') < 0) return out;
+  const lines = String(master).split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].indexOf('#EXT-X-STREAM-INF') !== 0) continue;
+    let h = 0;
+    const rm = lines[i].match(/RESOLUTION=(\d+)x(\d+)/);
+    if (rm) h = parseInt(rm[2], 10);
+    const nm = lines[i].match(/NAME="([^"]+)"/);
+    const name = nm ? nm[1] : (h ? h + 'p' : '正片');
+    let url = '';
+    for (let j = i + 1; j < lines.length; j++) {
+      const t2 = lines[j].replace(/^\s+|\s+$/g, '');
+      if (t2) { url = t2; break; }
+    }
+    if (!url) continue;
+    if (!/^https?:\/\//i.test(url)) {
+      const bp = String(baseUrl || '').split('?')[0];
+      if (url.indexOf('//') === 0) url = 'https:' + url;
+      else if (url.charAt(0) === '/') url = bp.replace(/^(https?:\/\/[^/]+).*/, '$1') + url;
+      else url = bp.slice(0, bp.lastIndexOf('/') + 1) + url;
+    }
+    out.push({ name, h, url });
+  }
+  out.sort((a, b) => b.h - a.h);
+  return out;
+}
+async function rowsOfMaster(masterUrl, referer, label) {
+  let master = '';
+  try { master = await getHtml(masterUrl, referer); } catch (e) { master = ''; }
+  const vars = variantsOfMaster(master, masterUrl);
+  if (vars.length > 1) {
+    const hi = vars.filter(v => v.h >= 720);
+    const use = hi.length ? hi : vars;
+    return use.map(v => ({ name: label + ' · ' + v.name, url: v.url, referer }));
+  }
+  if (vars.length === 1) return [{ name: label + ' · ' + vars[0].name, url: vars[0].url, referer }];
+  return [{ name: label, url: masterUrl, referer }];
+}
+async function resolveRows(durl, htmlIn) {
+  const html = htmlIn || await getHtml(durl);
+  if (!html) return [];
+  const sources = extractSources(html);
+  let rows = [];
+  for (const s of sources) {
+    if (/upload18\.(org|click|to)|playrandom\.click/i.test(s)) {
+      const m3u8 = await resolveUpload18(s);
+      if (m3u8) rows = rows.concat(await rowsOfMaster(m3u8, s, '正片'));
+    }
+  }
+  for (const s of sources) {
+    if (/audinifer\.com/i.test(s)) {
+      const m3u8 = await resolveAudinifer(s);
+      if (m3u8) rows = rows.concat(await rowsOfMaster(m3u8, s, 'Server2'));
+    }
+  }
+  return rows;
+}
 async function resolvePlay(durl) {
   const html = await getHtml(durl);
   if (!html) return { url: '', parse: 0, referer: '' };
   const sources = extractSources(html);
   // 优先 Server1 (upload18, 直链 m3u8)
   for (const s of sources) {
-    if (/upload18\.(org|click)|playrandom\.click/i.test(s)) {
+    if (/upload18\.(org|click|to)|playrandom\.click/i.test(s)) {
       const m3u8 = await resolveUpload18(s);
       if (m3u8) return { url: m3u8, parse: 0, referer: s };
     }
@@ -444,7 +525,13 @@ async function detail(reqIn) {
     vod_remarks: '',
     vod_content: desc || name,
     vod_play_from: 'JavMobile',
-    vod_play_url: `正片$${durl}`,
+    vod_play_url: await (async () => {
+      try {
+        const rows = await resolveRows(durl, html);
+        if (rows.length) return rows.map(r => `${r.name}$${durl}@@${encodeURIComponent(r.name)}`).join('#');
+      } catch (e) {}
+      return `正片$${durl}`;
+    })(),
   };
   subRegister(id, vod);
   return { list: [vod] };
@@ -455,10 +542,21 @@ async function play(reqIn) {
   let id = t(body.id);
   if (!id) return { parse: 0, url: '' };
   if (id.includes('$')) id = id.split('$').pop().trim();
-  const durl = /^https?:\/\//.test(id) ? id : (SITE + '/' + id.replace(/^\/+|\/+$/g, '') + '/');
+  const idClean = id.split('@@')[0];
+  const durl = /^https?:\/\//.test(idClean) ? idClean : (SITE + '/' + idClean.replace(/^\/+|\/+$/g, '') + '/');
   const subsP = subSearchAll(subNormKey(durl)).catch(() => []);
 
-  const r = await resolvePlay(durl);
+  let wantLab = '';
+  const atIdx = id.indexOf('@@');
+  if (atIdx > 0) { try { wantLab = decodeURIComponent(id.slice(atIdx + 2)); } catch (e) { wantLab = id.slice(atIdx + 2); } }
+  const rows = await resolveRows(durl);
+  let r = null;
+  if (rows.length) {
+    const pick = rows.find(x => x.name === wantLab) || rows[0];
+    r = { url: pick.url, parse: 0, referer: pick.referer };
+  } else {
+    r = await resolvePlay(durl);
+  }
   if (!r.url) return { parse: 0, url: '' };
   // Referer 必须与视频源站点一致 (helvid 只认 upload18.org, 否则 403)
   // UA 必须用手机 UA：token 按设备签发 (d=apple)，与取 token 时的 UA 保持一致
