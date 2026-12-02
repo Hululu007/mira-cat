@@ -789,13 +789,8 @@ async function detail(reqIn) {
       const proxied2 = proxyUrl(reqIn, '/proxy/m3u8', meeStream, durl);
       playUrl = '正片$' + durl + '@@' + (proxied2 || meeStream);
     } else {
-      // 读 master 播单只为取档位名作标签；播放地址一律给 master 走本地代理（代理内再拆 variant + 音频轨，
-      // 1080p 音视频分离的片子才有声音；分片 PNG 头由代理剥掉，播放器才能建 VOD 时间轴、从头播、可拖动）。
-      const master = masterUrl(mee);
-      const variants = parseMasterVariants(await getText(master));
-      const label = variants.length ? variants[0].label : '正片';
-      const proxied = proxyUrl(reqIn, '/proxy/m3u8', master, durl);
-      playUrl = label + '$' + durl + '@@' + (proxied || master);
+      // 详情时 API 现取失败：只记 token，play() 点播时再现取（hlsr2 直拼 master 已死，不再用）。
+      playUrl = '正片$' + durl + '@@mee:' + mee.token;
     }
   }
   return {
@@ -812,26 +807,48 @@ async function detail(reqIn) {
 }
 
 
-// mee 播放器已迁 player.meeheeplayer.com（Next.js）：手机侧带详情页 Referer
-// 取 embed 页，RSC 载荷含 videoUrl；再试 /api/video/<token>。
+// mee 播放器（meeheeplayer / meeplayerv2 同款 Next.js）：流地址走 API 现取：
+// GET /api/video/<id> -> video.md5；POST /api/resolve {md5,hasSubtitle,videoId} -> videoUrl。
+async function meeJson(url, embed, bodyObj) {
+  try {
+    const headers = { 'User-Agent': UA, 'Referer': embed, 'Origin': embed.replace(/\/embed\/.*$/, ''), 'Accept': 'application/json' };
+    let r;
+    if (bodyObj) {
+      headers['Content-Type'] = 'application/json';
+      r = await req.post(url, JSON.stringify(bodyObj), { headers, timeout: 20000 });
+    } else {
+      r = await req.get(url, { headers, timeout: 20000 });
+    }
+    const data = r && r.data != null ? (typeof r.data === 'string' ? r.data : JSON.stringify(r.data)) : '';
+    if (!data) return null;
+    try { return JSON.parse(data); } catch (e) { return null; }
+  } catch (e) { return null; }
+}
+async function meeResolveOnHost(host, token) {
+  const embed = 'https://' + host + '/embed/' + token;
+  const vj = await meeJson('https://' + host + '/api/video/' + encodeURIComponent(token), embed, null);
+  const v = vj && vj.video;
+  if (!v || !v.md5) return '';
+  const rj = await meeJson('https://' + host + '/api/resolve', embed, { md5: v.md5, hasSubtitle: !!v.subtitle, videoId: token });
+  if (rj && typeof rj.videoUrl === 'string' && rj.videoUrl) return rj.videoUrl;
+  return '';
+}
 async function resolveMeehee(token, durl) {
-  const embed = 'https://player.meeheeplayer.com/embed/' + token;
-  const candidates = [];
-  const collect = (text) => {
-    if (!text) return;
-    const un = String(text).replace(/\\\//g, '/').replace(/\\u0026/g, '&');
-    const re = /https?:\/\/[^\s"'<>\\]+\.m3u8[^\s"'<>\\]*/gi;
-    let m;
-    while ((m = re.exec(un)) !== null) candidates.push(m[0]);
-  };
-  try { collect(await getText(embed, durl)); } catch (e) {}
-  if (!candidates.length) {
-    try { collect(await getText('https://player.meeheeplayer.com/api/video/' + token, embed)); } catch (e) {}
+  const hosts = ['player.meeheeplayer.com', 'player.meeplayerv2.com'];
+  for (const h of hosts) {
+    const u = await meeResolveOnHost(h, token);
+    if (u) return u;
   }
-  for (const c of candidates) {
-    if (/mee18player\.com|meeheeplayer\.com/i.test(c)) return c;
+  for (const h of hosts) {
+    try {
+      const html = await getText('https://' + h + '/embed/' + token, durl);
+      if (!html) continue;
+      const un = String(html).replace(/\\\//g, '/').replace(/\\u0026/g, '&');
+      const m = un.match(/https?:\/\/[^\s"'<>\\]+\.m3u8[^\s"'<>\\]*/i);
+      if (m) return m[0];
+    } catch (e) {}
   }
-  return candidates[0] || '';
+  return '';
 }
 
 async function play(reqIn) {
@@ -850,6 +867,21 @@ async function play(reqIn) {
       if (mee) target = masterUrl(mee);
     }
     if (!target) return { parse: 1, url: durl || HOST + '/' };
+  }
+  // mee 路：点播时 API 现取流地址，走本地代理出（代理拆 variant + 音频轨、剥 PNG 头）。
+  if (target.indexOf('mee:') === 0) {
+    const stream = await resolveMeehee(target.slice(4), durl);
+    if (stream) {
+      const proxied = proxyUrl(reqIn, '/proxy/m3u8', stream, durl);
+      const mTitle = subNameCache.get(durl) || '';
+      const mCode = subExtractCode(mTitle) || subExtractCode(durl);
+      const mSubsP = mCode ? subSearchAll(durl).catch(() => []) : Promise.resolve([]);
+      const mResult = { parse: 0, url: proxied || stream, header: { 'User-Agent': UA, 'Referer': 'https://player.meeheeplayer.com/embed/' + target.slice(4) } };
+      const mSubs = await mSubsP;
+      if (mSubs && mSubs.length) mResult.subs = mSubs;
+      return mResult;
+    }
+    return { parse: 1, url: 'https://player.meeheeplayer.com/embed/' + target.slice(4) };
   }
   // 无码 upload18 路：现取 m3u8（token 约 30 分钟，绝不复用详情时的旧地址）；失败回网页兜底，绝不回空 url。
   if (target.indexOf('u18:') === 0) {
