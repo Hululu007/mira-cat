@@ -85,6 +85,7 @@ function unescapeCfg(s) {
 
 // 取页：responseType:'text' + transformResponse 恒等（rdd22 教训：JSON 回包会被 axios
 // 解析成对象）；3 次重试；App 内无全局 fetch，fetch 分支只在有 fetch 的环境生效。
+let LAST_FINAL_URL = '';
 async function getHtml(url, referer) {
   const headers = {
     'User-Agent': UA,
@@ -94,12 +95,12 @@ async function getHtml(url, referer) {
   for (let i = 0; i < 3; i++) {
     try {
       const r = await req.get(url, { headers, timeout: 20000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
-      if (r && r.status === 200 && r.data) return String(r.data);
+      if (r && r.status === 200 && r.data) { LAST_FINAL_URL = (r.request && r.request.res && r.request.res.responseUrl) || url; return String(r.data); }
     } catch (e) {}
     try {
       if (typeof fetch === 'function') {
         const r = await fetch(url, { headers });
-        if (r && r.ok) return await r.text();
+        if (r && r.ok) { LAST_FINAL_URL = r.url || url; return await r.text(); }
       }
     } catch (e) {}
     await new Promise((r) => setTimeout(r, 500));
@@ -113,8 +114,9 @@ async function getHtml(url, referer) {
 
 // 取 master：只带 iPhone UA，不要 Referer（2026-11-16 实测：无 Referer 200；
 // 桌面 UA 一律 403；helvid 按签名 d=apple 验 UA 类别）。
-async function getMaster(url) {
+async function getMaster(url, referer) {
   const headers = { 'User-Agent': UA };
+  if (referer) { headers['Referer'] = referer; try { headers['Origin'] = new URL(referer).origin; } catch (e) {} }
   for (let i = 0; i < 3; i++) {
     try {
       const r = await req.get(url, { headers, timeout: 20000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
@@ -213,13 +215,15 @@ async function mint(slug) {
   const jmM = /"(\/jm\/[A-Za-z0-9+/=]+)"/.exec(vv);
   if (!jmM) return null;
   const play = await getHtml(HOST + jmM[1], HOST + '/vv/' + slug);
+  const playPage = LAST_FINAL_URL || (HOST + jmM[1]);
   const mM = /"m3u8"\s*:\s*"([^"]+)"/.exec(play) || /file\s*:\s*"([^"]+\.m3u8[^"]*)"/.exec(play) || /(https?:\\?\/\\?\/[^\s"']+\.m3u8[^\s"']*)/.exec(play);
   if (!mM) return null;
   const aM = /"alternate720"\s*:\s*"([^"]*)"/.exec(play);
   const res = {
     u: unescapeCfg(mM[1]),
     alt: aM ? unescapeCfg(aM[1]) : '',
-    exp: Date.now() + 100 * 60 * 1000,
+    play: playPage,
+    exp: Date.now() + 5 * 60 * 1000,
   };
   if (!res.u) return null;
   mintCache.set(slug, res);
@@ -231,9 +235,9 @@ async function mint(slug) {
 async function resolveTiers(slug) {
   const minted = await mint(slug);
   if (!minted) return { tiers: [], alt: '' };
-  const masterText = await getMaster(minted.u);
+  const masterText = await getMaster(minted.u, minted.play || '');
   const tiers = parseMaster(masterText, minted.u);
-  return { tiers, alt: minted.alt || '' };
+  return { tiers, alt: minted.alt || '', play: minted.play || '' };
 }
 
 function parseSlug(raw) {
@@ -404,7 +408,9 @@ async function play(reqIn) {
   if (!url) return { parse: 1, url: durl };
   // 字幕：只在 detail 登记过（即片名带番号）的地址上查；无登记不带 subs 键。
   const subs = subNameCache.has(id) ? await subSearchAll(id).catch(() => []) : [];
-  const result = { parse: 0, url, header: PLAY_HEADERS };
+  const playHdrs = { 'User-Agent': UA };
+  if (resolved.play) { playHdrs['Referer'] = resolved.play; try { playHdrs['Origin'] = new URL(resolved.play).origin; } catch (e) {} }
+  const result = { parse: 0, url, header: playHdrs };
   if (subs && subs.length) result.subs = subs;
   return result;
 }
