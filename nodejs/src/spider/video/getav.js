@@ -106,6 +106,7 @@ function parseCards(html) {
 const CATS = {
   'leak': { api: 'genre:232', name: '无码流出' },
   'bigass': { api: 'genre:230', name: '大屁股' },
+  'bigboobs': { api: 'genre:1', name: '巨乳' },
   'new': { path: '/zh/new-releases', name: '最新' },
   'hot': { path: '/zh/hot', name: '热门' },
   'uncensored': { path: '/zh/uncensored', name: '无码' },
@@ -148,9 +149,34 @@ async function init() {
   return {};
 }
 
+let taxCache = { series: null, studios: null, at: 0 };
+async function taxOptions(kind) {
+  const now = Date.now();
+  if (taxCache[kind] && now - taxCache.at < 30 * 60 * 1000) return taxCache[kind];
+  const out = [];
+  for (let page = 1; page <= 30; page++) {
+    const d = await apiJson(`/api/${kind}?locale=zh&limit=100&page=${page}`);
+    const arr = (d && d.data && (d.data[kind] || d.data.items)) || [];
+    if (!arr.length) break;
+    for (const x of arr) out.push({ n: x.name, v: String(x.id) });
+    if (arr.length < 100) break;
+  }
+  taxCache[kind] = out;
+  taxCache.at = now;
+  return out;
+}
+
 async function home() {
   const classes = Object.keys(CATS).map((k) => ({ type_id: k, type_name: CATS[k].name }));
-  return { class: classes, filters: {}, list: [] };
+  const [seriesOpts, studioOpts] = await Promise.all([taxOptions('series'), taxOptions('studios')]);
+  return {
+    class: classes,
+    filters: {
+      series: [{ key: 'series', name: '系列', value: seriesOpts }],
+      studios: [{ key: 'studio', name: '片商', value: studioOpts }],
+    },
+    list: [],
+  };
 }
 
 async function apiJson(path) {
@@ -194,12 +220,18 @@ async function category(reqIn) {
     if (cat.api.startsWith('genre:')) {
       const d = await apiJson(`/api/genres/${cat.api.slice(6)}?locale=zh&page=${page}&limit=24`);
       list = apiMoviesToList(d?.data?.movies);
-    } else if (cat.api === 'seriesIndex') {
-      const d = await apiJson(`/api/series?locale=zh&limit=100&page=${page}`);
-      list = (d?.data?.series || []).map((x) => ({ vod_id: 'series:' + x.id, vod_name: x.name, vod_pic: taxCover(x), vod_remarks: (x.movieCount || '') + ' 部' }));
-    } else if (cat.api === 'studioIndex') {
-      const d = await apiJson(`/api/studios?locale=zh&limit=100&page=${page}`);
-      list = (d?.data?.studios || []).map((x) => ({ vod_id: 'studio:' + x.id, vod_name: x.name, vod_pic: taxCover(x), vod_remarks: (x.movieCount || '') + ' 部' }));
+    } else if (cat.api === 'seriesIndex' || cat.api === 'studioIndex') {
+      const isSeries = cat.api === 'seriesIndex';
+      const flt = (body.filters || body.extend) || {};
+      let sel = String(flt[isSeries ? 'series' : 'studio'] || '');
+      if (!sel) {
+        const opts = await taxOptions(isSeries ? 'series' : 'studios');
+        sel = opts.length ? opts[0].v : '';
+      }
+      if (sel) {
+        const d = await apiJson(`/api/${isSeries ? 'series' : 'studios'}/${encodeURIComponent(sel)}?locale=zh&page=${page}&limit=24`);
+        list = apiMoviesToList(d?.data?.movies);
+      }
     }
     return { page, pagecount: list.length >= 24 ? page + 1 : page, limit: 24, total: list.length, list };
   }
