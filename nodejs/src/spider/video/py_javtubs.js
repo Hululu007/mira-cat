@@ -354,8 +354,12 @@ function labelOf(h) {
 function masterFromEmbedHtml(html, embed) {
   const up = unpackPacked(html || '');
   if (!up) return '';
-  let m = up.match(/"hls2"\s*:\s*"([^"]+)"/);
+  let m = up.match(/"hls3"\s*:\s*"([^"]+)"/);
   let u = m ? m[1] : '';
+  if (!u) {
+    m = up.match(/"hls2"\s*:\s*"([^"]+)"/);
+    u = m ? m[1] : '';
+  }
   if (!u) {
     m = up.match(/"file"\s*:\s*"([^"]*master\.m3u8[^"]*)"/);
     u = m ? m[1] : '';
@@ -513,7 +517,6 @@ async function resolveFresh(durl) {
       } catch (e) {}
       if (!embed) continue;
       if (!out.embed) out.embed = embed;
-      if (!/earnvidjavgg\.xyz/i.test(embed)) continue;
       let ehtml = '';
       try { ehtml = await getHtml(embed, durl); } catch (e) {}
       if (!ehtml) continue;
