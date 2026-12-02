@@ -456,44 +456,62 @@ function cookieOf(headers) {
 // 直取详情页，同时拿 Cookie（与 pt 同会话；jina 腿无 Cookie，不走这路）
 // 手动跟跳逐跳收 set-cookie 进 jar：axios 自动跟跳只暴露末跳响应头，
 // 中间跳的会话 cookie 会丢，pt 与会话对不上时 ajax 被站方拒（全线转圈）。
+let SX_DIR = '';
 async function fetchDetailDirect(url) {
-  let origin = '';
-  try { origin = new URL(url).origin; } catch (e) { origin = REFERER; }
-  const jar = {};
-  const jarStr = () => Object.keys(jar).map((k) => k + '=' + jar[k]).join('; ');
-  const absorb = (headers) => {
-    const c = cookieOf(headers);
-    if (!c) return;
-    for (const pair of c.split('; ')) {
-      const i = pair.indexOf('=');
-      if (i > 0) jar[pair.slice(0, i).trim()] = pair.slice(i + 1).trim();
-    }
-  };
-  let cur = url;
-  for (let hop = 0; hop < 5; hop++) {
-    let r = null;
-    try {
-      const hd = pageHeaders(origin + '/');
+  let path = '/';
+  try { const u = new URL(url); path = u.pathname + u.search; } catch (e) { /* 用原样 */ }
+  const hosts = hostOrder(url);
+  const diags = [];
+  for (const host of hosts) {
+    const jar = {};
+    const jarStr = () => Object.keys(jar).map((k) => k + '=' + jar[k]).join('; ');
+    const absorb = (headers) => {
+      const ck = cookieOf(headers);
+      if (!ck) return;
+      for (const pair of ck.split('; ')) {
+        const i = pair.indexOf('=');
+        if (i > 0) jar[pair.slice(0, i).trim()] = pair.slice(i + 1).trim();
+      }
+    };
+    const getOnce = async (cur) => {
+      const hd = pageHeaders(host + '/');
+      hd['Sec-CH-UA'] = '"Google Chrome";v="128", "Chromium";v="128", "Not;A=Brand";v="24"';
+      hd['Sec-CH-UA-Mobile'] = '?0';
+      hd['Sec-CH-UA-Platform'] = '"Windows"';
+      hd['Upgrade-Insecure-Requests'] = '1';
       const ck = jarStr();
       if (ck) hd['Cookie'] = ck;
-      r = await req.get(cur, {
+      return req.get(cur, {
         headers: hd, timeout: 12000, responseType: 'text',
         transformResponse: [(d) => d], validateStatus: () => true, maxRedirects: 0,
       });
-    } catch (e) { break; }
-    if (!r) break;
-    absorb(r.headers);
-    const loc = r.headers && (r.headers.location || r.headers.Location);
-    if (loc && r.status >= 300 && r.status < 400) {
-      try { cur = new URL(loc, cur).toString(); } catch (e) { break; }
-      continue;
+    };
+    // 暖会话：先取首页收 CF cookie，再取详情（同 jar）
+    try { const w = await getOnce(host + '/'); if (w) absorb(w.headers); } catch (e) { /* 继续 */ }
+    let cur = host + path;
+    let lastDiag = 'EXC';
+    for (let hop = 0; hop < 5; hop++) {
+      let r = null;
+      try { r = await getOnce(cur); } catch (e) { lastDiag = 'EXC'; break; }
+      if (!r) { lastDiag = 'EXC'; break; }
+      absorb(r.headers);
+      const loc = r.headers && (r.headers.location || r.headers.Location);
+      if (loc && r.status >= 300 && r.status < 400) {
+        try { cur = new URL(loc, cur).toString(); } catch (e) { break; }
+        continue;
+      }
+      const len = typeof r.data === 'string' ? r.data.length : 0;
+      lastDiag = (r.status || 0) + ':' + len + (r.status === 200 && isBlockedPage(r.data) ? ':BLK' : '');
+      if (r.status === 200 && typeof r.data === 'string' && !isBlockedPage(r.data)) {
+        SX_DIR = host.replace('https://', '') + ':' + lastDiag;
+        return { html: r.data, cookie: jarStr(), origin: host };
+      }
+      break;
     }
-    if (r.status === 200 && typeof r.data === 'string' && !isBlockedPage(r.data)) {
-      return { html: r.data, cookie: jarStr() };
-    }
-    break;
+    diags.push(host.replace('https://', '') + ':' + lastDiag);
   }
-  return { html: '', cookie: jarStr() };
+  SX_DIR = diags.join(',');
+  return { html: '', cookie: '', origin: '' };
 }
 
 const B64TAB = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -548,7 +566,14 @@ async function postAjaxPlayer(origin, filmId, episode, pt, pk, cookie, durl) {
     'Origin': origin,
     'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
     'Accept': 'application/json, text/javascript, */*; q=0.01',
+    'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.7',
     'X-Requested-With': 'XMLHttpRequest',
+    'Sec-CH-UA': '"Google Chrome";v="128", "Chromium";v="128", "Not;A=Brand";v="24"',
+    'Sec-CH-UA-Mobile': '?0',
+    'Sec-CH-UA-Platform': '"Windows"',
+    'Sec-Fetch-Site': 'same-origin',
+    'Sec-Fetch-Mode': 'cors',
+    'Sec-Fetch-Dest': 'empty',
   };
   if (cookie) headers['Cookie'] = cookie;
   // 通道1: req.post（不抛状态码异常，原文判定）
@@ -570,8 +595,8 @@ async function postAjaxPlayer(origin, filmId, episode, pt, pk, cookie, durl) {
     const wr = await req.get(wu, { headers: { 'User-Agent': UA }, timeout: 12000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
     const wj = JSON.parse(typeof wr.data === 'string' ? wr.data : '{}');
     if (wj && wj.ok && wj.embed) { sxStage('EMBED_OK_W'); return wj.embed; }
-    sxStage('WAJAX:' + String((wj && wj.error) || ('HTTP_' + wr.status)).slice(0, 20));
-  } catch (e) { sxStage('WAJAX_EXC'); }
+    sxStage((SX_STAGE ? SX_STAGE + '|' : '') + 'WAJAX:' + String((wj && wj.error) || ('HTTP_' + wr.status)).slice(0, 20));
+  } catch (e) { sxStage((SX_STAGE ? SX_STAGE + '|' : '') + 'WAJAX_EXC'); }
   return '';
 }
 
@@ -610,8 +635,15 @@ async function ajaxEmbed(durl, epName) {
     let html = '';
     let cookie = '';
     const det = await fetchDetailDirect(durl);
-    if (det.html) { html = det.html; cookie = det.cookie; }
-    else html = await getHtml(durl);
+    if (det.html) { html = det.html; cookie = det.cookie; if (det.origin) origin = det.origin; }
+    else {
+      html = await getHtml(durl);
+      // jina 的 pt 配手机暖会话 cookie 再 POST（先取首页收 cookie）
+      try {
+        const w = await req.get(origin + '/', { headers: pageHeaders(origin + '/'), timeout: 10000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true, maxRedirects: 0 });
+        if (w) cookie = cookieOf(w.headers) || cookie;
+      } catch (e) { /* 无 cookie 也试 */ }
+    }
     if (!html) { sxStage('NO_HTML'); return ''; }
     const { pt, pk } = tokensOf(html);
     const { filmId, episodes } = extractPlayerInfo(html);
@@ -711,7 +743,7 @@ async function detail(reqIn) {
       try { ph = new URL(pem).hostname; } catch (e) { /* ignore */ }
       probeRemark = '诊断:EMBED_OK ' + ph + (isF4HostSafe(pem) ? ' F4' : '');
     } else {
-      probeRemark = '诊断:' + srcTag + ' ' + (SX_STAGE || 'FAIL');
+      probeRemark = '诊断:' + srcTag + ' DIR[' + SX_DIR + '] ' + (SX_STAGE || 'FAIL');
     }
   } catch (e) { probeRemark = '诊断:EXC'; }
   const vod = {
