@@ -755,7 +755,7 @@ async function detail(reqIn) {
   }
 
   const lines = extractLines(html);
-  const kindOrder = { t: 0, v: 1, w: 2, l: 3, a: 4 };
+  const kindOrder = { v: 0, t: 1, w: 2, l: 3, a: 4 }; // SV 第一、ST 第二（用户令 2026-12-03）
   lines.sort((a, b) => (kindOrder[a.kind] ?? 9) - (kindOrder[b.kind] ?? 9));
   const fromNames = [];
   const playEntries = [];
