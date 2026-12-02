@@ -538,6 +538,8 @@ function embedFromAjaxJson(j, pk) {
 }
 
 // 设备侧 POST /ajax/player（Worker v4Ajax 同款请求体与请求头）
+// 每条出口都设诊断阶段：HTTP 码 / CF 挑战页 / 非 JSON / 异常原文
+const SX_WORKER = 'https://sextb-hls.li768435813.workers.dev';
 async function postAjaxPlayer(origin, filmId, episode, pt, pk, cookie, durl) {
   const body = 'episode=' + encodeURIComponent(episode) + '&filmId=' + encodeURIComponent(filmId) + '&pt=' + encodeURIComponent(pt);
   const headers = {
@@ -549,29 +551,27 @@ async function postAjaxPlayer(origin, filmId, episode, pt, pk, cookie, durl) {
     'X-Requested-With': 'XMLHttpRequest',
   };
   if (cookie) headers['Cookie'] = cookie;
-  // 通道1: req.post（axios，可带 Cookie 头）
+  // 通道1: req.post（不抛状态码异常，原文判定）
   try {
-    const r = await req.post(origin + '/ajax/player', body, { headers, timeout: 12000 });
-    const j = (typeof r.data === 'string') ? JSON.parse(r.data) : r.data;
+    const r = await req.post(origin + '/ajax/player', body, { headers, timeout: 12000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+    const raw = typeof r.data === 'string' ? r.data : JSON.stringify(r.data || '');
+    let j = null;
+    try { j = raw ? JSON.parse(raw) : null; } catch (e) { j = null; }
     if (j && j.error) sxStage('AJAX_ERR:' + String(j.error).slice(0, 24));
     else if (r.status && r.status !== 200) sxStage('AJAX_HTTP:' + r.status);
+    else if (!j) sxStage(/just a moment|challenge-platform|cf_chl/i.test(raw) ? 'AJAX_CF' : 'AJAX_HTML:' + raw.length);
     const em = embedFromAjaxJson(j, pk);
     if (em) { sxStage('EMBED_OK'); return em; }
     if (j && !j.error) sxStage('NO_EMBED');
-  } catch (e) { /* 换 fetch 通道 */ }
-  // 通道2: 原生 fetch POST
+  } catch (e) { sxStage('AJAX_EXC:' + String((e && e.message) || e).slice(0, 24)); }
+  // 通道2: Worker /ajax 转发（机房出口多半被拦，作回落）
   try {
-    const ctl = new AbortController();
-    const to = setTimeout(() => ctl.abort(), 12000);
-    try {
-      const r = await fetch(origin + '/ajax/player', { method: 'POST', headers, body, signal: ctl.signal });
-      if (r.ok) {
-        const j = await r.json().catch(() => null);
-        const em = embedFromAjaxJson(j, pk);
-        if (em) return em;
-      }
-    } finally { clearTimeout(to); }
-  } catch (e) { /* 失败 */ }
+    const wu = SX_WORKER + '/ajax?o=' + encodeURIComponent(origin) + '&filmId=' + encodeURIComponent(filmId) + '&episode=' + encodeURIComponent(episode) + '&pt=' + encodeURIComponent(pt) + '&pk=' + encodeURIComponent(pk || '');
+    const wr = await req.get(wu, { headers: { 'User-Agent': UA }, timeout: 12000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+    const wj = JSON.parse(typeof wr.data === 'string' ? wr.data : '{}');
+    if (wj && wj.ok && wj.embed) { sxStage('EMBED_OK_W'); return wj.embed; }
+    sxStage('WAJAX:' + String((wj && wj.error) || ('HTTP_' + wr.status)).slice(0, 20));
+  } catch (e) { sxStage('WAJAX_EXC'); }
   return '';
 }
 
@@ -699,18 +699,19 @@ async function detail(reqIn) {
     if (ogm) pic = ogm[1];
   }
 
-  // 诊断探针（轻量版）：复用详情页 html+cookie 只发一次 ajax POST 拿嵌页并缓存，
-  // 不再重取详情页、不再探 XFS（详情打开瞬间请求太密会打挂用户 VPN）。
+  // 诊断探针：走 ajaxEmbed 同会话配对（串行取页+POST，最多两轮），嵌页缓存供 play 复用；
+  // 不探 XFS（详情瞬间请求太密会打挂用户 VPN）。备注带 html 来源与阶段。
   let probeRemark = '';
   try {
     const firstLine = (lineEpisodes(html, durl).split('#')[0] || '').split('$')[0] || '0';
-    const pem = await ajaxWithHtml(html, det0.cookie || '', durl, firstLine);
+    const pem = await ajaxEmbed(durl, firstLine);
+    const srcTag = det0 && det0.html ? 'DIR' : 'JINA';
     if (pem) {
       let ph = '';
       try { ph = new URL(pem).hostname; } catch (e) { /* ignore */ }
       probeRemark = '诊断:EMBED_OK ' + ph + (isF4HostSafe(pem) ? ' F4' : '');
     } else {
-      probeRemark = '诊断:' + (SX_STAGE || 'FAIL');
+      probeRemark = '诊断:' + srcTag + ' ' + (SX_STAGE || 'FAIL');
     }
   } catch (e) { probeRemark = '诊断:EXC'; }
   const vod = {
