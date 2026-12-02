@@ -97,11 +97,11 @@ async function getHtml(path) {
   return '';
 }
 
-async function getText(url) {
+async function getText(url, referer) {
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const r = await req.get(url, {
-        headers: { 'User-Agent': UA, 'Referer': HOST + '/' },
+        headers: { 'User-Agent': UA, 'Referer': referer || HOST + '/' },
         timeout: 15000,
       });
       if (r.status === 200 && typeof r.data === 'string' && r.data) return r.data;
@@ -784,13 +784,19 @@ async function detail(reqIn) {
     if (embed) playUrl = '正片$' + durl + '@@u18:' + embed;
   }
   if (mee) {
-    // 读 master 播单只为取档位名作标签；播放地址一律给 master 走本地代理（代理内再拆 variant + 音频轨，
-    // 1080p 音视频分离的片子才有声音；分片 PNG 头由代理剥掉，播放器才能建 VOD 时间轴、从头播、可拖动）。
-    const master = masterUrl(mee);
-    const variants = parseMasterVariants(await getText(master));
-    const label = variants.length ? variants[0].label : '正片';
-    const proxied = proxyUrl(reqIn, '/proxy/m3u8', master, durl);
-    playUrl = label + '$' + durl + '@@' + (proxied || master);
+    const meeStream = await resolveMeehee(mee.token, durl);
+    if (meeStream) {
+      const proxied2 = proxyUrl(reqIn, '/proxy/m3u8', meeStream, durl);
+      playUrl = '正片$' + durl + '@@' + (proxied2 || meeStream);
+    } else {
+      // 读 master 播单只为取档位名作标签；播放地址一律给 master 走本地代理（代理内再拆 variant + 音频轨，
+      // 1080p 音视频分离的片子才有声音；分片 PNG 头由代理剥掉，播放器才能建 VOD 时间轴、从头播、可拖动）。
+      const master = masterUrl(mee);
+      const variants = parseMasterVariants(await getText(master));
+      const label = variants.length ? variants[0].label : '正片';
+      const proxied = proxyUrl(reqIn, '/proxy/m3u8', master, durl);
+      playUrl = label + '$' + durl + '@@' + (proxied || master);
+    }
   }
   return {
     list: [{
@@ -803,6 +809,29 @@ async function detail(reqIn) {
       vod_play_url: playUrl,
     }],
   };
+}
+
+
+// mee 播放器已迁 player.meeheeplayer.com（Next.js）：手机侧带详情页 Referer
+// 取 embed 页，RSC 载荷含 videoUrl；再试 /api/video/<token>。
+async function resolveMeehee(token, durl) {
+  const embed = 'https://player.meeheeplayer.com/embed/' + token;
+  const candidates = [];
+  const collect = (text) => {
+    if (!text) return;
+    const un = String(text).replace(/\\\//g, '/').replace(/\\u0026/g, '&');
+    const re = /https?:\/\/[^\s"'<>\\]+\.m3u8[^\s"'<>\\]*/gi;
+    let m;
+    while ((m = re.exec(un)) !== null) candidates.push(m[0]);
+  };
+  try { collect(await getText(embed, durl)); } catch (e) {}
+  if (!candidates.length) {
+    try { collect(await getText('https://player.meeheeplayer.com/api/video/' + token, embed)); } catch (e) {}
+  }
+  for (const c of candidates) {
+    if (/mee18player\.com|meeheeplayer\.com/i.test(c)) return c;
+  }
+  return candidates[0] || '';
 }
 
 async function play(reqIn) {
