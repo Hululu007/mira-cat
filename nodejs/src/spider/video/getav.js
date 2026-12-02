@@ -154,11 +154,25 @@ async function home() {
 }
 
 async function apiJson(path) {
-  try {
-    const { data, status } = await req.get(HOST + path, { headers: { Accept: 'application/json', 'User-Agent': UA }, timeout: 20000 });
-    if (status !== 200) return null;
-    return typeof data === 'string' ? JSON.parse(data) : data;
-  } catch { return null; }
+  const urls = [HOST + path, 'https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(HOST + path)];
+  for (const u of urls) {
+    try {
+      const { data, status } = await req.get(u, { headers: { Accept: 'application/json', 'User-Agent': UA }, timeout: 20000 });
+      if (status !== 200) continue;
+      const j = typeof data === 'string' ? JSON.parse(data) : data;
+      if (j && (j.success !== undefined || j.data)) return j;
+    } catch { /* next leg */ }
+  }
+  return null;
+}
+
+function taxCover(x) {
+  const rm = (x && x.recentMovies) || [];
+  for (const m of rm) {
+    if (m && m.localImg) return 'https://static.worldstatic.com' + m.localImg;
+    if (m && m.posterUrl) return m.posterUrl;
+  }
+  return '';
 }
 
 function apiMoviesToList(movies) {
@@ -182,10 +196,10 @@ async function category(reqIn) {
       list = apiMoviesToList(d?.data?.movies);
     } else if (cat.api === 'seriesIndex') {
       const d = await apiJson(`/api/series?locale=zh&limit=100&page=${page}`);
-      list = (d?.data?.series || []).map((x) => ({ vod_id: 'series:' + x.id, vod_name: x.name, vod_pic: '', vod_remarks: (x.movieCount || '') + ' 部' }));
+      list = (d?.data?.series || []).map((x) => ({ vod_id: 'series:' + x.id, vod_name: x.name, vod_pic: taxCover(x), vod_remarks: (x.movieCount || '') + ' 部' }));
     } else if (cat.api === 'studioIndex') {
       const d = await apiJson(`/api/studios?locale=zh&limit=100&page=${page}`);
-      list = (d?.data?.studios || []).map((x) => ({ vod_id: 'studio:' + x.id, vod_name: x.name, vod_pic: '', vod_remarks: (x.movieCount || '') + ' 部' }));
+      list = (d?.data?.studios || []).map((x) => ({ vod_id: 'studio:' + x.id, vod_name: x.name, vod_pic: taxCover(x), vod_remarks: (x.movieCount || '') + ' 部' }));
     }
     return { page, pagecount: list.length >= 24 ? page + 1 : page, limit: 24, total: list.length, list };
   }
