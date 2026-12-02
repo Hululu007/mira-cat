@@ -52,7 +52,9 @@ async function reqGet(url, headers, timeoutMs) {
     const r = await req.get(url, { headers: headers || {}, timeout: timeoutMs || 15000, responseType: 'text', transformResponse: [(d) => d] });
     const text = typeof r.data === 'string' ? r.data : (r.data === null || r.data === undefined ? '' : JSON.stringify(r.data));
     const ok = r.status >= 200 && r.status < 300;
-    return { status: r.status || 0, body: ok ? text : '' };
+    let finalUrl = url;
+    try { finalUrl = (r.request && r.request.res && r.request.res.responseUrl) || url; } catch (e) {}
+    return { status: r.status || 0, body: ok ? text : '', finalUrl };
   } catch (e) {
     return { status: 0, body: '' };
   }
@@ -616,7 +618,8 @@ async function play(reqIn) {
     if (token) {
       let playUrl = EMBED + '/v/' + token;
       try {
-        const mr = await reqGet(playUrl, { 'User-Agent': MOBILE_UA, Referer: embedUrl });
+        const mr = await reqGet(playUrl, { 'User-Agent': MOBILE_UA, Referer: embedUrl, Origin: EMBED });
+        if (mr && mr.finalUrl) playUrl = mr.finalUrl;
         if (mr && mr.body && mr.body.indexOf('#EXT-X-STREAM-INF') >= 0) {
           const vars = [];
           const lines = String(mr.body).split('\n');
