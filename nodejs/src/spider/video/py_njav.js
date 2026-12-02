@@ -157,7 +157,7 @@ function parseCards(html) {
 }
 
 // 变体解析：NAME="1080p" 优先，缺失时按 RESOLUTION 就近映射标准档；高到低排序、按档去重。
-function parseMaster(text) {
+function parseMaster(text, baseUrl) {
   const out = [];
   const seen = new Set();
   const STD = [240, 360, 480, 720, 1080, 1440, 2160];
@@ -172,6 +172,12 @@ function parseMaster(text) {
       j++;
     }
     if (!uri) continue;
+    if (!/^https?:\/\//i.test(uri)) {
+      const bp = String(baseUrl || '').split('?')[0];
+      if (uri.indexOf('//') === 0) uri = 'https:' + uri;
+      else if (uri.charAt(0) === '/') uri = bp.replace(/^(https?:\/\/[^/]+).*/, '$1') + uri;
+      else uri = bp.slice(0, bp.lastIndexOf('/') + 1) + uri;
+    }
     let label = '';
     const nm = /NAME="([^"]+)"/.exec(inf[1]);
     if (nm && /^\d+p$/i.test(nm[1])) label = nm[1].toLowerCase();
@@ -222,7 +228,7 @@ async function resolveTiers(slug) {
   const minted = await mint(slug);
   if (!minted) return { tiers: [], alt: '' };
   const masterText = await getMaster(minted.u);
-  const tiers = parseMaster(masterText);
+  const tiers = parseMaster(masterText, minted.u);
   return { tiers, alt: minted.alt || '' };
 }
 
