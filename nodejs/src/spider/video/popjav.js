@@ -36,6 +36,11 @@ const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/6
 // 顶级分类：四个主分区 + VR + 人气/趋势 + 制作商 + 标签
 // （制作商、标签走筛选卡片，不平铺；vr/popularity/trend 均实测为视频列表页）
 const CLASSES = [
+  { type_id: 'tags/%e7%84%a1%e4%bf%ae%e6%ad%a3%e6%b5%81%e5%87%ba', type_name: '无码流出' },
+  { type_id: 'tags/%e3%83%a2%e3%82%b6%e3%82%a4%e3%82%af%e9%99%a4%e5%8e%bb', type_name: '减码' },
+  { type_id: 'tags/javplayer-%e3%83%a2%e3%82%b6%e3%82%a4%e3%82%af%e7%a0%b4%e5%a3%8a', type_name: 'LTX' },
+  { type_id: 'tags/%e5%b7%a8%e5%b0%bb', type_name: '大屁股' },
+  { type_id: 'tags/%e5%b7%a8%e4%b9%b3', type_name: '巨乳' },
   { type_id: 'censored', type_name: '有碼' },
   { type_id: 'uncensored', type_name: '無碼' },
   { type_id: 'amature', type_name: '素人' },
@@ -43,8 +48,10 @@ const CLASSES = [
   { type_id: 'vr', type_name: 'VR' },
   { type_id: 'popularity', type_name: '人气' },
   { type_id: 'trend', type_name: '趋势' },
-  { type_id: 'studios', type_name: '制作商' },
   { type_id: 'tags', type_name: '标签' },
+  { type_id: 'studios', type_name: '制作商' },
+  { type_id: 'models', type_name: '演员' },
+  { type_id: 'series', type_name: '系列' },
 ];
 
 // 标签筛选卡片（/tags/ 页按热度排序取前 30 + LTX 标签；v 为相对路径）
@@ -399,12 +406,59 @@ async function init() {
   return {};
 }
 
+// 四维索引现取（/tags/ /studios/ /models/ /series/ 单页全量、按热度排序），缓存 30 分钟
+let pjTaxCache = { ts: 0, tags: null, studios: null, models: null, series: null };
+const MODEL_FALLBACK = [
+  { n: '波多野結衣', v: 'models/%e6%b3%a2%e5%a4%9a%e9%87%8e%e7%b5%90%e8%a1%a3' },
+  { n: '大槻ひびき', v: 'models/%e5%a4%a7%e6%a7%bb%e3%81%b2%e3%81%b3%e3%81%8d' },
+  { n: '篠田ゆう', v: 'models/%e7%af%a0%e7%94%b0%e3%82%86%e3%81%86' },
+  { n: 'AIKA', v: 'models/aika' },
+  { n: '尾崎えりか', v: 'models/%e5%b0%be%e5%b4%8e%e3%81%88%e3%82%8a%e3%81%8b' },
+];
+const SERIES_FALLBACK = [
+  { n: 'ラグジュTV', v: 'series/%e3%83%a9%e3%82%b0%e3%82%b8%e3%83%a5tv' },
+  { n: 'マジックミラー号', v: 'series/%e3%83%9e%e3%82%b8%e3%83%83%e3%82%af%e3%83%9f%e3%83%a9%e3%83%bc%e5%8f%b7' },
+  { n: 'シロウトTV', v: 'series/%e3%82%b7%e3%83%ad%e3%82%a6%e3%83%88tv' },
+  { n: '素人ホイホイ', v: 'series/%e7%b4%a0%e4%ba%ba%e3%83%9b%e3%82%a4%e3%83%9b%e3%82%a4' },
+  { n: '嫁ちゃん。', v: 'series/%e5%ab%81%e3%81%a1%e3%82%83%e3%82%93%e3%80%82' },
+];
+function pjTaxPairs(html, dim) {
+  const out = [];
+  const seen = new Set();
+  const re = new RegExp('href="[^"]*/' + dim + '/([^"/]+)/"[^>]*>([^<]{1,60})<', 'gi');
+  let m;
+  while ((m = re.exec(html || '')) !== null) {
+    const enc = m[1].toLowerCase();
+    const name = cleanText(m[2]);
+    if (!enc || !name || seen.has(enc)) continue;
+    seen.add(enc);
+    out.push({ n: name, v: dim + '/' + enc });
+    if (out.length >= 500) break;
+  }
+  return out;
+}
+async function pjLoadTaxonomy() {
+  if (pjTaxCache.tags && Date.now() - pjTaxCache.ts < 30 * 60 * 1000) return pjTaxCache;
+  const dims = ['tags', 'studios', 'models', 'series'];
+  const pages = await Promise.all(dims.map(async (d) => {
+    try { return await fetchHtml(HOST + '/' + d + '/', 15000); } catch (e) { return ''; }
+  }));
+  dims.forEach((d, i) => {
+    const pairs = pjTaxPairs(pages[i], d);
+    if (pairs.length) pjTaxCache[d] = pairs;
+  });
+  pjTaxCache.ts = Date.now();
+  return pjTaxCache;
+}
 async function home() {
+  const tax = await pjLoadTaxonomy();
   return {
     class: CLASSES,
     filters: {
-      studios: [{ key: 'studio', name: '制作商', value: STUDIO_FILTER }],
-      tags: [{ key: 'tag', name: '标签', value: TAG_FILTER }],
+      tags: [{ key: 'tag', name: '标签', value: tax.tags || TAG_FILTER }],
+      studios: [{ key: 'studio', name: '制作商', value: tax.studios || STUDIO_FILTER }],
+      models: [{ key: 'model', name: '演员', value: tax.models || MODEL_FALLBACK }],
+      series: [{ key: 'series', name: '系列', value: tax.series || SERIES_FALLBACK }],
     },
   };
 }
@@ -423,6 +477,14 @@ async function category(reqIn) {
   if (tid === 'studios') {
     const st = String(extend.studio || '');
     tid = (st && st.startsWith('studios/')) ? st : STUDIO_DEFAULT;
+  }
+  if (tid === 'models') {
+    const md = String(extend.model || '');
+    tid = (md && md.startsWith('models/')) ? md : MODEL_FALLBACK[0].v;
+  }
+  if (tid === 'series') {
+    const sr = String(extend.series || '');
+    tid = (sr && sr.startsWith('series/')) ? sr : SERIES_FALLBACK[0].v;
   }
   const path = '/' + tid.replace(/^\/+/, '').replace(/\/+$/, '');
   const url = page > 1 ? HOST + path + '/page/' + page + '/' : HOST + path + '/';
