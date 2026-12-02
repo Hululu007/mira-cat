@@ -432,13 +432,15 @@ function luluWorkerUrl(master) {
 //     七页实测均为 102），无链接则报 page。
 const PAGE_SIZE = 20;  // 分类/标签：widget posts_per_page=20（实测）
 function localPagecount(id, page, html, list) {
-  if (id === 'home' || id === '') {
-    let max = page;
-    const re = /href="[^"]*\/page\/(\d+)\/?[^"]*"/g;
-    let m;
-    while ((m = re.exec(html))) { const n = parseInt(m[1], 10); if (n > max) max = n; }
-    return max;
-  }
+  // WP 分页链接含末页号（分类/标签页同样有，2026-12-03 实测 highlighted p1 链接最大 2、
+  // p2 最大 3）：优先取链接最大值；无链接才用短页规则。旧规则在短页误判末页时
+  // App 不再请求下一页（Highlighted 加载不出更多内容即此因）。
+  let max = page;
+  const re = /href="[^"]*\/page\/(\d+)\/?[^"]*"/g;
+  let m;
+  while ((m = re.exec(html))) { const n = parseInt(m[1], 10); if (n > max) max = n; }
+  if (max > page) return max;
+  if (id === 'home' || id === '') return max;
   return list.length < PAGE_SIZE ? page : page + 1;
 }
 
@@ -454,8 +456,13 @@ async function category(reqIn) {
   const body = reqIn?.body || {};
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   const id = String(body.id || 'home');
-  const html = await getHtml(listUrl(id, page));
-  const list = parseList(html);
+  let html = await getHtml(listUrl(id, page));
+  let list = parseList(html);
+  if (!list.length) {
+    // 空页重试一次：单次取页失败会让 App 以为没有更多内容而停滑
+    html = await getHtml(listUrl(id, page));
+    list = parseList(html);
+  }
   return { page, pagecount: localPagecount(id, page, html, list), list };
 }
 
