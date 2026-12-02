@@ -237,11 +237,37 @@ async function detail(reqIn) {
       // 验活并行、10 秒上限，清单须以 #EXTM3U 开头才算活。
       const live = await Promise.all(masters.map((master, k) =>
         master
-          ? getText(master, embeds[k].embed, 10000).then((txt) => (txt && txt.indexOf('#EXTM3U') === 0 ? k : -1)).catch(() => -1)
-          : Promise.resolve(-1)));
-      live.forEach((k) => {
-        if (k < 0) return;
+          ? getText(master, embeds[k].embed, 10000).then((txt) => (txt && txt.indexOf('#EXTM3U') === 0 ? { k, txt } : null)).catch(() => null)
+          : Promise.resolve(null)));
+      live.forEach((lv) => {
+        if (!lv) return;
+        const k = lv.k;
         const master = masters[k];
+        // master 有多档时按 ≥720p 出清晰度线（本地代理改写分片后缀）
+        const vs = [];
+        const mlines = String(lv.txt).split(/\r?\n/);
+        for (let i = 0; i < mlines.length; i++) {
+          const rm = mlines[i].match(/RESOLUTION=\d+x(\d+)/);
+          if (mlines[i].startsWith('#EXT-X-STREAM-INF') && rm) {
+            const uri = (mlines[i + 1] || '').trim();
+            if (uri && !uri.startsWith('#')) {
+              let abs;
+              try { abs = new URL(uri, master).toString(); } catch (e) { abs = ''; }
+              if (abs) vs.push({ h: parseInt(rm[1], 10) || 0, url: abs });
+            }
+          }
+        }
+        vs.sort((a, b) => b.h - a.h);
+        const hi = vs.filter((v) => v.h >= 720);
+        if (hi.length > 1) {
+          for (const v of hi) {
+            const pu = proxyUrl(reqIn, '/proxy/m3u8', v.url, embeds[k].embed) || v.url;
+            lines.push('服务器' + embeds[k].idx + '·' + v.h + 'p$' + pu);
+            subAlias.set(pu, durl);
+          }
+          if (subAlias.size > 200) subAlias.delete(subAlias.keys().next().value);
+          return;
+        }
         // 播放地址改走本地 /proxy/m3u8（改写分片后缀，见文件尾代理段注释）；
         // 代理地址构造失败时降级回原始直链（旧行为）
         const playUrl = proxyUrl(reqIn, '/proxy/m3u8', master, embeds[k].embed) || master;
