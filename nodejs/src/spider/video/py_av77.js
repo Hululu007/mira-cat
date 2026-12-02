@@ -171,6 +171,9 @@ async function getHtml(url, extraHeaders, timeoutMs) {
   }
 }
 
+function vercelWrap(u) {
+  return 'https://missav-cover-vercel-acme-a76e1.vercel.app/api/m3u8?u=' + encodeURIComponent(Buffer.from(u, 'utf8').toString('base64')) + '&r=' + encodeURIComponent('https://missav.ws/');
+}
 function pl3wrap(u) {
   return PL3 + u;
 }
@@ -298,11 +301,12 @@ function parseMaster(text, base) {
 async function fetchMasterVariants(master, durl) {
   // 直连腿：手机直取 surrit 主播单（pl3 域名被 surrit CF 拦，2026-12-02 实测）
   try {
-    const dtxt = await getHtml(master, { Referer: 'https://missav.ws/' }, 20000);
+    const dmaster = String(master || '').replace(/https?:\/\/(?:www\.)?surrit\.com/i, 'https://c-surrit.mrstcdn.store');
+    const dtxt = await getHtml(dmaster, { Referer: 'https://missav.ws/' }, 20000);
     if (dtxt && dtxt.indexOf('#EXTM3U') >= 0) {
-      const dv = parseMaster(dtxt, master);
+      const dv = parseMaster(dtxt, dmaster);
       if (dv.length) return dv;
-      if (dtxt.indexOf('#EXTINF') >= 0) return [{ label: '原画', url: master }];
+      if (dtxt.indexOf('#EXTINF') >= 0) return [{ label: '原画', url: dmaster }];
     }
   } catch (e) {}
   const wurl = hlsWrap(pl3wrap(master));
@@ -504,8 +508,9 @@ async function detail(reqIn) {
         for (const v of variants) {
           // surrit 变体直连出线（missav.ws Referer 在 play 里带）；Worker(pl3) 作回落线
           if (/surrit\.com|mrstcdn\.store/i.test(v.url)) {
-            lines.push(v.label + '$' + v.url + '@' + durl);
-            lines.push(v.label + '代理$' + hlsWrap(pl3wrap(v.url)) + '@' + durl);
+            const direct = v.url.replace(/https?:\/\/(?:www\.)?surrit\.com/i, 'https://c-surrit.mrstcdn.store');
+            lines.push(v.label + '$' + direct + '@' + durl);
+            lines.push(v.label + '代理$' + vercelWrap(direct) + '@' + durl);
           } else {
             lines.push(v.label + '$' + hlsWrap(v.url) + '@' + durl);
           }
