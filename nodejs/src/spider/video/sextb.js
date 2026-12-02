@@ -743,7 +743,7 @@ async function detail(reqIn) {
       try { ph = new URL(pem).hostname; } catch (e) { /* ignore */ }
       probeRemark = '诊断:EMBED_OK ' + ph + (isF4HostSafe(pem) ? ' F4' : '');
     } else {
-      probeRemark = '诊断:' + srcTag + ' DIR[' + SX_DIR + '] ' + (SX_STAGE || 'FAIL');
+      probeRemark = '诊断:' + (SX_STAGE || 'FAIL') + ' ' + srcTag + ' DIR[' + SX_DIR + ']';
     }
   } catch (e) { probeRemark = '诊断:EXC'; }
   const vod = {
@@ -1173,6 +1173,21 @@ async function play(reqIn) {
     out = await tryResolve('0');
     if (out) return out;
   }
+  // CF JS 验证墙兜底：App WebView 嗅探详情页（真浏览器过验证，页内 ajax 同会话取流）
+  try {
+    const sniffer = await reqIn.server.messageToDart({
+      action: 'sniff',
+      opt: { url: durl, timeout: 25000, rule: 'http((?!http).){12,}?\\.(m3u8|mp4)' },
+    });
+    if (sniffer && sniffer.url) {
+      const sref = (sniffer.headers && (sniffer.headers['referer'] || sniffer.headers['Referer'])) || durl;
+      if (/\.m3u8/i.test(sniffer.url)) {
+        const pu = proxyPlayUrl(reqIn, sniffer.url, sref);
+        if (pu) return subAttach({ parse: 0, url: pu, header: uaHead }, subsP);
+      }
+      return subAttach({ parse: 0, url: sniffer.url, header: { 'User-Agent': UA, 'Referer': sref } }, subsP);
+    }
+  } catch (e) { /* 嗅探失败回空 */ }
   return { parse: 0, url: '' };
 }
 
