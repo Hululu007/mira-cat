@@ -647,6 +647,51 @@ async function freshDetail(durl, episode) {
 }
 
 
+
+function isDoodHost(host) {
+  return /playmogo\.com|doodstream|dood\.|d000d|doodapi/i.test(host || '');
+}
+// DoodStream 系：嵌页 -> /pass_md5/<id>/<token> -> 直链 mp4（手动跟跳 + cookie jar）
+async function doodGet(url, referer, cookie) {
+  const headers = { 'User-Agent': UA, 'Referer': referer || '', 'Accept': '*/*' };
+  if (cookie) headers['Cookie'] = cookie;
+  const r = await req.get(url, { headers, timeout: 20000, responseType: 'text', transformResponse: [(d) => d], maxRedirects: 0, validateStatus: () => true });
+  const sc = r.headers && (r.headers['set-cookie'] || []);
+  const ck = (Array.isArray(sc) ? sc : [sc]).map((x) => String(x).split(';')[0]).filter(Boolean).join('; ');
+  return { status: r.status, body: typeof r.data === 'string' ? r.data : '', location: (r.headers && r.headers.location) || '', cookie: ck || cookie || '' };
+}
+async function resolveDood(embed, durl) {
+  try {
+    let url = embed;
+    let cookie = '';
+    let html = '';
+    let finalUrl = embed;
+    for (let hop = 0; hop < 5; hop++) {
+      const r = await doodGet(url, durl || HOST + '/', cookie);
+      cookie = r.cookie;
+      finalUrl = url;
+      if (r.status >= 300 && r.status < 400 && r.location) { url = new URL(r.location, url).href; continue; }
+      html = r.body;
+      break;
+    }
+    if (!html) return '';
+    const m = html.match(/\/pass_md5\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+)/);
+    if (!m) return '';
+    const origin = new URL(finalUrl).origin;
+    const pm = await doodGet(origin + '/pass_md5/' + m[1] + '/' + m[2], finalUrl, cookie);
+    const base = String(pm.body || '').trim();
+    if (!/^https?:\/\//i.test(base)) return '';
+    let rnd = '';
+    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+    for (let i = 0; i < 10; i++) rnd += chars.charAt(Math.floor(Math.random() * chars.length));
+    const mp4 = base + rnd + '?token=' + m[2] + '&expiry=' + Date.now();
+    try {
+      const pr = await req.get(mp4, { headers: { 'User-Agent': UA, 'Referer': origin + '/', 'Range': 'bytes=0-1023' }, timeout: 12000, responseType: 'arraybuffer', validateStatus: () => true });
+      if (pr.status === 403 || pr.status === 404) return '';
+    } catch (e) { /* 探活异常不否决 */ }
+    return mp4;
+  } catch (e) { return ''; }
+}
 async function play(reqIn) {
   let id = String(reqIn?.body?.id || '').trim();
   if (id.indexOf('$') >= 0) id = id.split('$').pop().trim();
@@ -702,7 +747,16 @@ async function play(reqIn) {
       if (subs && subs.length) result.subs = subs;
       return result;
     }
-    // 其他宿主（DD/US 等 XFS 系）：先蜘蛛侧直解（手机出口取嵌页解包，
+    // Dood 系（DD 的 playmogo 等）：pass_md5 直链 mp4（手机出口现解现播）
+    if (isDoodHost(hostOf(embed))) {
+      const du = await resolveDood(embed, durl);
+      if (du) {
+        const result = { parse: 0, url: du, header: { 'User-Agent': UA, 'Referer': new URL(embed).origin + '/', 'Origin': new URL(embed).origin } };
+        if (subs && subs.length) result.subs = subs;
+        return result;
+      }
+    }
+    // 其他宿主（US 等 XFS 系）：先蜘蛛侧直解（手机出口取嵌页解包，
     // hls3 > hls2 验播单；验不过回直链原地址），无链可解才回 Worker /v
     // （CF 出口常 502，见 2026-11-21 实测）
     const direct = await resolveXfsDirect(embed, durl);
