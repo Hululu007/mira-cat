@@ -33,13 +33,29 @@ function absUrl(u) {
   return HOST + (u.startsWith('/') ? u : '/' + u);
 }
 
-async function getHtml(url) {
+const REFERER = HOST + '/';
+async function timedFetchText(url, headers, timeoutMs) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs || 15000);
   try {
-    const { data } = await req.get(url, { headers: headers(), timeout: 15000 });
-    return String(data || '');
-  } catch (e) {
-    return '';
-  }
+    const r = await fetch(url, { headers, signal: ctrl.signal, redirect: 'follow' });
+    return await r.text();
+  } finally { clearTimeout(timer); }
+}
+const SITE_FETCH_K = 'https://site-fetch.li768435813.workers.dev';
+function looksRealK(s) {
+  return !!s && s.length > 300 && !/Your request was blocked|Just a moment|Checking your browser|Attention Required|cf-challenge/i.test(s);
+}
+async function getHtml(url, timeoutMs) {
+  const headers = { 'User-Agent': UA, 'Referer': REFERER, 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' };
+  const legs = [
+    (async () => { try { const { data } = await req.get(url, { headers, timeout: timeoutMs || 15000 }); return (typeof data === 'string' && data) ? data : ''; } catch (e) { return ''; } })(),
+    (async () => { try { return await timedFetchText(SITE_FETCH_K + '/?u=' + encodeURIComponent(url), headers, 20000); } catch (e) { return ''; } })(),
+    (async () => { try { return await timedFetchText('https://r.jina.ai/' + url, { ...headers, 'x-respond-with': 'html' }, 20000); } catch (e) { return ''; } })(),
+  ];
+  const settled = await Promise.all(legs.map(p => Promise.resolve(p).then(v => v).catch(() => '')));
+  for (const v of settled) { if (looksRealK(v)) return v; }
+  return settled[0] || '';
 }
 
 // XPTV getCards / search 共用的列表解析逻辑
@@ -67,13 +83,29 @@ function parseCards(html) {
 }
 
 // XPTV getTracks 的解密逻辑: player_aaaa -> URL转义的base64 -> decodeURIComponent
+function extractPlayerAaaa(html) {
+  const src = String(html || '');
+  const i = src.indexOf('player_aaaa');
+  if (i < 0) return null;
+  const j = src.indexOf('{', i);
+  if (j < 0) return null;
+  let depth = 0, inStr = false, esc = false;
+  for (let k = j; k < src.length; k++) {
+    const c = src[k];
+    if (esc) { esc = false; continue; }
+    if (c === '\\') { esc = true; continue; }
+    if (c === '"') { inStr = !inStr; continue; }
+    if (inStr) continue;
+    if (c === '{') depth++;
+    else if (c === '}') { depth--; if (depth === 0) { try { return JSON.parse(src.slice(j, k + 1)); } catch (e) { return null; } } }
+  }
+  return null;
+}
 function decryptPlayUrl(html) {
-  const $ = cheerio.load(html);
-  let player = $('script:contains(player_aaaa)').text().replace('var player_aaaa=', '').trim();
-  player = player.replace(/;\s*$/, '');
-  const obj = JSON.parse(player);
+  const obj = extractPlayerAaaa(html);
+  if (!obj) return '';
   const encodedUrl = obj.url || '';
-  return decodeURIComponent(CryptoJS.enc.Base64.parse(encodedUrl).toString(CryptoJS.enc.Utf8));
+  try { return decodeURIComponent(CryptoJS.enc.Base64.parse(encodedUrl).toString(CryptoJS.enc.Utf8)); } catch (e) { return ''; }
 }
 
 async function init() {
