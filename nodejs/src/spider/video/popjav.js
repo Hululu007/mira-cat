@@ -113,6 +113,21 @@ function absUrl(u, base) {
   return b + (u.startsWith('/') ? u : '/' + u);
 }
 
+
+// 并发限流：嵌页全并行会瞬间开出大量连接，手机 VPN 易被打爆掉线；限 3 路。
+async function poolMap(items, limit, fn) {
+  const out = new Array(items.length);
+  let i = 0;
+  async function worker() {
+    while (i < items.length) {
+      const k = i++;
+      try { out[k] = await fn(items[k]); } catch (e) { out[k] = []; }
+    }
+  }
+  const n = Math.max(1, Math.min(limit, items.length));
+  await Promise.all(Array.from({ length: n }, worker));
+  return out;
+}
 async function fetchHtml(url, timeoutMs) {
   try {
     const r = await req.get(url, {
@@ -318,18 +333,17 @@ async function resolveVsembed(embedUrl) {
     const code = m[1];
     let tiers = ['1080p', '720p'];
     try {
-      const tj = await fetchHtml('https://vsembed.com/api/download/tiers?s=' + code, 10000);
+      const tj = await fetchText('https://vsembed.com/api/download/tiers?s=' + code, 10000);
       const j = JSON.parse(tj);
       const arr = (j && j.data && j.data.tiers) || [];
       if (arr.length) tiers = arr.map((x) => String(x.file)).filter(Boolean);
     } catch (e) { /* default tiers */ }
-    const out = [];
-    for (const t of tiers) {
-      const body = await fetchHtml('https://vsembed.com/api/download/get?s=' + code + '&t=' + encodeURIComponent(t), 10000);
+    const got = await poolMap(tiers, 2, async (t) => {
+      const body = await fetchText('https://vsembed.com/api/download/get?s=' + code + '&t=' + encodeURIComponent(t), 10000);
       const hm = body && body.match(/href="([^"]+)"/);
-      if (hm) out.push({ label: 'VS ' + t.replace('p', 'P'), url: hm[1].replace(/&amp;/g, '&'), embed: embedUrl });
-    }
-    return out;
+      return hm ? { label: 'VS ' + t.replace('p', 'P'), url: hm[1].replace(/&amp;/g, '&'), embed: embedUrl } : null;
+    });
+    return got.filter(Boolean);
   } catch (e) { return []; }
 }
 
@@ -408,13 +422,11 @@ async function detail(reqIn) {
   // 播放：解出嵌页，逐个解析成真地址；解析失败的线路直接省略。
   const embeds = extractEmbeds(html);
   const eps = [];
-  for (const em of embeds) {
-    try {
-      const resolved = await resolveEmbed(em);
-      for (const r of resolved) {
-        if (r.url) eps.push(r.label + '$' + detailUrl + '@@' + encodeURIComponent(r.embed || '') + '@@' + r.url);
-      }
-    } catch (e) { /* 该线路跳过 */ }
+  const allResolved = await poolMap(embeds.slice(0, 8), 3, (em) => resolveEmbed(em));
+  for (const resolved of allResolved) {
+    for (const r of resolved) {
+      if (r.url) eps.push(r.label + '$' + detailUrl + '@@' + encodeURIComponent(r.embed || '') + '@@' + r.url);
+    }
   }
   const vod = {
     vod_id: detailUrl,
