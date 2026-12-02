@@ -1108,20 +1108,20 @@ async function mintBunny(bareUrl) {
     const signed = j && j.success && j.data && j.data.signedUrl;
     return signed ? String(signed) : '';
   };
-  // ① Worker 先行（v2 已部署；未部署时回 400，继续直连）。
+  // ① 直连先行：token 绑铸造出口 IP，本地代理从手机出口取分片，只有手机直连铸的 token 能播。
   try {
     const r = await withTimeout(req({
-      method: 'POST', url: RELAY + '/api/bunnytoken/generate',
+      method: 'POST', url: HOST + '/api/bunnytoken/generate',
       data: body, headers: hdrs,
       timeout: 8000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true, maxRedirects: 5,
     }), 8000, null);
     const signed = parseSigned(r);
     if (signed) return signed;
   } catch (e) { /* 回落直连 */ }
-  // ② 直连回落（1 次，8 秒）。
+  // ② Worker 回落（token 绑 CF 出口，本地代理取分片大概率 403，仅作最后手段）。
   try {
     const r = await withTimeout(req({
-      method: 'POST', url: HOST + '/api/bunnytoken/generate',
+      method: 'POST', url: RELAY + '/api/bunnytoken/generate',
       data: body, headers: hdrs,
       timeout: 8000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true, maxRedirects: 5,
     }), 8000, null);
@@ -1327,6 +1327,39 @@ async function jrProxy(request, reply) {
   }
 }
 
+
+// 播放页取数：直连腿依次先行（fetch 原生栈 → req 直连），中转腿垫底。
+// token 绑铸造出口 IP：竞速让中转腿抢赢会铸出手机播不了的死 token（2026-12-03 实证）。
+async function getPlayerPage(payload) {
+  const url = HOST + '/player/v2?payload=' + encodeURIComponent(payload);
+  const headers = { 'User-Agent': UA, 'Referer': HOST + '/', 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8' };
+  const legs = [];
+  if (typeof fetch === 'function') legs.push({ u: url, transport: 'fetch', h: headers });
+  legs.push({ u: url, transport: 'req', h: headers });
+  legs.push({ u: viaWorker(url), transport: 'req', h: headers });
+  if (typeof fetch === 'function') {
+    legs.push({ u: JINA + url, transport: 'fetch', h: { 'User-Agent': UA, 'x-respond-with': 'html' } });
+    legs.push({ u: 'https://f4-sess-acme-a76e1.vercel.app/api/jfetch?u=' + encodeURIComponent(url), transport: 'fetch', h: headers });
+    legs.push({ u: 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=' + encodeURIComponent(url), transport: 'fetch', h: headers });
+  }
+  for (const leg of legs) {
+    try {
+      let body = '';
+      if (leg.transport === 'fetch') {
+        const r = await withTimeout(fetch(leg.u, { headers: leg.h }), 15000, null);
+        if (!r || r.status !== 200) continue;
+        body = await withTimeout(r.text(), 15000, '');
+      } else {
+        const r = await withTimeout(req.get(leg.u, { headers: leg.h, timeout: 15000 }), 15000, null);
+        if (!r || (r.status && r.status !== 200)) continue;
+        body = (r.data != null) ? String(r.data) : '';
+      }
+      if (body && body.length > 500 && !isChallengeHtml(body) && /avking\.xyz/.test(body)) return body;
+    } catch (e) { /* 下一条腿 */ }
+  }
+  return '';
+}
+
 async function resolveSignedMaster(durl, payload) {
   // 现取 player v2（Referer 必须为详情页），抽签名 master；master 内含 720p/1080p 两档（首个样本实测）。
   // v3：只走 HTML 腿（getHtmlOnly）——11-08 实测 jina 的 player 页 Markdown 仅 858B 外壳，
@@ -1335,7 +1368,7 @@ async function resolveSignedMaster(durl, payload) {
   // /player/v2 在 v1 里就是 GET，不走 POST（POST 透传 11-08 实测：
   // Worker /f POST 同样 403 验证页、直连 POST 20s 超时，两腿在到达站方前就死，无法验证）。
   // v6：腿超时放宽到 15s（与 getPage 腿一致）；外层 mintMaster 另有 10s 硬上限兜底。
-  const playerHtml = await getHtmlOnly('/player/v2?payload=' + encodeURIComponent(payload), 15000);
+  const playerHtml = await getPlayerPage(payload);
   if (!playerHtml) return '';
   const found = [];
   const re = /https:\/\/cloud-[a-z0-9-]+\.avking\.xyz[^"'\s<>]+?playlist\.m3u8[^"'\s<>]*/g;
