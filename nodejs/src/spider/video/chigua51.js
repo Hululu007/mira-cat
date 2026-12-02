@@ -23,6 +23,7 @@
 // 2026-10-28 三轮：真机列表标题日期正常、仅封面空白，且抓取到的列表页无任何图片标记；
 // 封面再加 data-cover 类属性与块内首个图片地址通用兜底。
 import req from '../../util/req.js';
+import crypto from 'crypto';
 
 const KEY = 'py_51chigua';
 const NAME = '51吃瓜';
@@ -77,17 +78,53 @@ const IMG_PROXY = 'https://51chigua.li768435813.workers.dev/img?url=';
 const RELAY = 'https://51cgzz.li768435813.workers.dev/?u=';
 
 /** 所有站点 CDN 图片（pic.*.cn）走 Worker 解密代理 */
+// 2026-12-03 封面改蜘蛛本地代理：Worker/weserv 两跳在真机均加载不出（URL 与字节
+// 在 VM 侧验过无误，属真机取图通道问题）。改由蜘蛛本地取加密图、AES 解密后直出，
+// App 只连本地地址，不再依赖任何外部图片主机。
+let LAST_REQ = null;
+function b64url51(s) {
+  return Buffer.from(String(s || ''), 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
 function proxyImgUrl(imgUrl) {
   if (!imgUrl) return '';
   if (/workers\.dev/i.test(imgUrl)) return imgUrl;
-  // 站点图片 CDN 域名会轮换（pic.ndhixj.cn / pic.gyezbp.cn 等），统一走 Worker
   if (/pic\.[a-z0-9]+\.cn/i.test(imgUrl)) {
-    // 解密后多为 GIF 动图，真机图片加载器渲染失败（2026-12-03 用户截图全坏）；
-    // 经 weserv 转静态 JPEG 再出图（Worker 仍是解密源，weserv 只做格式转换）。
-    const dec = IMG_PROXY + encodeURIComponent(imgUrl);
-    return 'https://images.weserv.nl/?url=' + encodeURIComponent(dec.replace(/^https?:\/\//, '')) + '&output=jpg&w=400';
+    try {
+      const server = LAST_REQ?.server;
+      const dynamic = server?.address?.()?.dynamic || 'js2p://_WEB_';
+      const prefix = server?.prefix || ('/spider/' + KEY + '/3');
+      return `${dynamic}${prefix}/img?u=${b64url51(imgUrl)}`;
+    } catch (e) {
+      return IMG_PROXY + encodeURIComponent(imgUrl);
+    }
   }
   return imgUrl;
+}
+async function imgProxy(request, reply) {
+  const q = request?.query || {};
+  let target = '';
+  try { target = Buffer.from(String(q.u || '').replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'); } catch (e) { /* bad */ }
+  if (!/^https?:\/\//.test(target)) { reply.code(400).send('bad u'); return; }
+  let buf = null;
+  try {
+    const r = await req.get(target, {
+      headers: { 'User-Agent': UA, 'Referer': ACTIVE_HOST + '/', 'Accept': 'image/*,*/*;q=0.8' },
+      timeout: 15000, responseType: 'arraybuffer', maxRedirects: 5, validateStatus: () => true,
+    });
+    if (r.status >= 200 && r.status < 300 && r.data) buf = Buffer.from(r.data);
+  } catch (e) { /* fallthrough */ }
+  if (!buf) { reply.code(502).send('upstream error'); return; }
+  let out = buf;
+  try {
+    const decipher = crypto.createDecipheriv('aes-128-cbc', Buffer.from('f5d965df75336270', 'utf8'), Buffer.from('97b60394abc2fbe1', 'utf8'));
+    const dec = Buffer.concat([decipher.update(buf), decipher.final()]);
+    if (dec.length > 4) out = dec;
+  } catch (e) { /* 非加密图直出 */ }
+  let ct = 'image/jpeg';
+  if (out[0] === 0x89 && out[1] === 0x50) ct = 'image/png';
+  else if (out[0] === 0x47 && out[1] === 0x49) ct = 'image/gif';
+  else if (out[0] === 0x52 && out[1] === 0x49) ct = 'image/webp';
+  reply.header('Content-Type', ct).code(200).send(out);
 }
 
 function headers() {
@@ -314,6 +351,7 @@ async function homeVod() {
 }
 
 async function category(reqIn) {
+  LAST_REQ = reqIn;
   const body = reqIn?.body || {};
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   const id = String(body.id || 'wpcz').replace(/^\/category\//, '').replace(/\/$/, '');
@@ -329,6 +367,7 @@ async function category(reqIn) {
 }
 
 async function detail(reqIn) {
+  LAST_REQ = reqIn;
   const body = reqIn?.body || {};
   const raw = Array.isArray(body.id) ? body.id[0] : body.id;
   const m = String(raw || '').match(/(\d+)/);
@@ -415,6 +454,7 @@ async function play(reqIn) {
 }
 
 async function search(reqIn) {
+  LAST_REQ = reqIn;
   const body = reqIn?.body || {};
   const wd = String(body.wd || '').trim();
   const page = Math.max(1, parseInt(body.page, 10) || 1);
@@ -442,6 +482,7 @@ export default function spider() {
       fastify.post('/detail', detail);
       fastify.post('/play', play);
       fastify.post('/search', search);
+      fastify.get('/img', imgProxy);
     },
   };
 }
