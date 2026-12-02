@@ -142,11 +142,8 @@ async function resolveEmbedRelay(embedUrl) {
   const host = (() => { try { return new URL(embedUrl).hostname; } catch (e) { return ''; } })();
   try {
     if (/vsembed\.com/i.test(host)) {
-      const m = String(embedUrl).match(/vsembed\.com\/([A-Za-z0-9]+)/i);
-      if (!m) return null;
-      const j = await relayJson(POPJAV_RELAY + '?mode=vslist&code=' + m[1], 8000);
-      if (!j || !j.ok || !j.tiers || !j.tiers.length) return null;
-      return j.tiers.map((tier) => ({ label: 'VS ' + String(tier).replace('p', 'P'), url: POPJAV_RELAY + '?mode=vs&code=' + m[1] + '&t=' + encodeURIComponent(tier), embed: embedUrl }));
+      // vsembed 下载接口拦机房出口：VS 腿留手机侧串行铸造
+      return null;
     }
     if (/minochinos\.com/i.test(host)) {
       const m2 = String(embedUrl).match(/\/v\/([A-Za-z0-9]+)/);
@@ -373,7 +370,7 @@ async function resolveVsembed(embedUrl) {
       const arr = (j && j.data && j.data.tiers) || [];
       if (arr.length) tiers = arr.map((x) => String(x.file)).filter(Boolean);
     } catch (e) { /* default tiers */ }
-    const got = await poolMap(tiers, 2, async (t) => {
+    const got = await poolMap(tiers, 1, async (t) => {
       const body = await fetchText('https://vsembed.com/api/download/get?s=' + code + '&t=' + encodeURIComponent(t), 5000);
       const hm = body && body.match(/href="([^"]+)"/);
       return hm ? { label: 'VS ' + t.replace('p', 'P'), url: hm[1].replace(/&amp;/g, '&'), embed: embedUrl } : null;
