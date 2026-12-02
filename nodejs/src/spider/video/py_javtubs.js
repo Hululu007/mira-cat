@@ -137,6 +137,19 @@ function filtersFor() {
   return { genre: [{ key: 'genre', name: '类型', value: GENRE_FILTER }] };
 }
 
+async function getHtmlFinal(url, referer) {
+  try {
+    const r = await req.get(url, { headers: headers(referer), timeout: 15000, validateStatus: () => true });
+    if (r && r.status === 200 && r.data) {
+      let finalUrl = url;
+      try { finalUrl = (r.request && r.request.res && r.request.res.responseUrl) || url; } catch (e) {}
+      return { body: String(r.data), finalUrl };
+    }
+  } catch (e) {}
+  const body = await getHtml(url, referer);
+  return { body, finalUrl: url };
+}
+
 async function getHtml(url, referer) {
   const opts = { headers: headers(referer), timeout: 15000, validateStatus: () => true };
   for (let i = 0; i < 3; i++) {
@@ -357,6 +370,10 @@ function masterFromEmbedHtml(html, embed) {
   let m = up.match(/"hls3"\s*:\s*"([^"]+)"/);
   let u = m ? m[1] : '';
   if (!u) {
+    m = up.match(/"hls4"\s*:\s*"([^"]+)"/);
+    u = m ? m[1] : '';
+  }
+  if (!u) {
     m = up.match(/"hls2"\s*:\s*"([^"]+)"/);
     u = m ? m[1] : '';
   }
@@ -523,11 +540,12 @@ async function resolveFresh(durl) {
     if (embeds.length) out.embed = embeds[0];
     const resJobs = embeds.map(async (embed) => {
       let ehtml = '';
-      try { ehtml = await getHtml(embed, durl); } catch (e) {}
+      let fembed = embed;
+      try { const fr = await getHtmlFinal(embed, durl); ehtml = fr.body; fembed = fr.finalUrl || embed; } catch (e) {}
       if (!ehtml) return null;
-      const master = masterFromEmbedHtml(ehtml, embed);
+      const master = masterFromEmbedHtml(ehtml, fembed);
       if (!master) return null;
-      return { embed, master, tiers: labelsFromEmbedHtml(ehtml) };
+      return { embed: fembed, master, tiers: labelsFromEmbedHtml(ehtml) };
     });
     for (const r of await Promise.all(resJobs)) {
       if (r && r.master) { out.master = r.master; out.embed = r.embed; if (r.tiers.length) out.tiers = r.tiers; break; }
