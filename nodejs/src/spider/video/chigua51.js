@@ -82,7 +82,10 @@ function proxyImgUrl(imgUrl) {
   if (/workers\.dev/i.test(imgUrl)) return imgUrl;
   // 站点图片 CDN 域名会轮换（pic.ndhixj.cn / pic.gyezbp.cn 等），统一走 Worker
   if (/pic\.[a-z0-9]+\.cn/i.test(imgUrl)) {
-    return IMG_PROXY + encodeURIComponent(imgUrl);
+    // 解密后多为 GIF 动图，真机图片加载器渲染失败（2026-12-03 用户截图全坏）；
+    // 经 weserv 转静态 JPEG 再出图（Worker 仍是解密源，weserv 只做格式转换）。
+    const dec = IMG_PROXY + encodeURIComponent(imgUrl);
+    return 'https://images.weserv.nl/?url=' + encodeURIComponent(dec.replace(/^https?:\/\//, '')) + '&output=jpg&w=400';
   }
   return imgUrl;
 }
