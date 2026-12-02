@@ -755,6 +755,8 @@ async function detail(reqIn) {
   }
 
   const lines = extractLines(html);
+  const kindOrder = { t: 0, v: 1, w: 2, l: 3, a: 4 };
+  lines.sort((a, b) => (kindOrder[a.kind] ?? 9) - (kindOrder[b.kind] ?? 9));
   const fromNames = [];
   const playEntries = [];
   for (const ln of lines) {
@@ -793,6 +795,29 @@ async function getEmbed(epi, durl) {
 }
 
 // S-VIP 自营链: embed uuid → 签名 token → /v/{t} 302 → 最终签名列表
+const VS_RELAY_JV = 'https://vidsnap-v-acme-a76e1.vercel.app/api/vs';
+async function resolveSvipRelay(embedUrl) {
+  try {
+    const txt = await getText(VS_RELAY_JV + '?u=' + encodeURIComponent(embedUrl), { 'User-Agent': UA }, 10, 20000);
+    if (!txt) return null;
+    const j = JSON.parse(txt);
+    if (!j || !j.ok || !j.master) return null;
+    const vars = [];
+    const lines = String(j.master).split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      const ln = lines[i].trim();
+      if (ln.startsWith('#EXT-X-STREAM-INF')) {
+        const rm = ln.match(/RESOLUTION=(\d+)x(\d+)/);
+        const u = (lines[i + 1] || '').trim();
+        if (u && !u.startsWith('#')) vars.push({ h: rm ? parseInt(rm[2], 10) : 0, url: /^https?:\/\//i.test(u) ? u : (u.startsWith('/') ? new URL(j.masterUrl).origin + u : String(j.masterUrl).replace(/[^/]*$/, '') + u) });
+      }
+    }
+    vars.sort((a, b) => b.h - a.h);
+    const top = vars.find(v => v.h >= 720) || vars[0];
+    return top ? { url: top.url, referer: embedUrl } : null;
+  } catch (e) { return null; }
+}
+
 async function resolveSvip(embedUrl) {
   let origin = '', uuid = '';
   try {
@@ -968,8 +993,8 @@ async function play(reqIn) {
     const embed = await getEmbed(epi, durl);
     if (!embed) return { parse: 0, url: '' };
     if (kind === 'v') {
-      const r = await resolveSvip(embed);
-      if (r) return subAttach({ parse: 0, url: r.url, header: { 'User-Agent': UA, 'Referer': r.referer } }, subsP);
+      const r = (await resolveSvipRelay(embed)) || (await resolveSvip(embed));
+      if (r) return subAttach({ parse: 0, url: r.url, header: { 'User-Agent': UA, 'Referer': r.referer, 'Origin': (String(r.referer).match(/^(https?:\/\/[^/]+)/) || [])[1] || '' } }, subsP);
       return { parse: 0, url: '' };
     }
     if (kind === 'w' || kind === 'l' || kind === 'a') {
