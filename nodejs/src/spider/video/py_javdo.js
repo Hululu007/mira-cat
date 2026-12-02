@@ -451,6 +451,64 @@ async function detail(reqIn) {
   return { list };
 }
 
+function unpackDoo(html) {
+  const m = String(html || '').match(/eval\(function\(p,a,c,k,e,[dr]\)[\s\S]*?\}\('([\s\S]*?)',\s*(\d+),\s*(\d+),\s*'([^']*)'\.split\('\|'\)/);
+  if (!m) return '';
+  let p = m[1]; const a = parseInt(m[2], 10); let c = parseInt(m[3], 10); const k = m[4].split('|');
+  const e = (n) => (n < a ? '' : e(Math.floor(n / a))) + ((n = n % a) > 35 ? String.fromCharCode(n + 29) : n.toString(36));
+  while (c--) { if (k[c]) p = p.replace(new RegExp('\\b' + e(c) + '\\b', 'g'), k[c]); }
+  return p;
+}
+async function resolveDooplayer(embedUrl, durl) {
+  if (!embedUrl) return '';
+  let html = '';
+  for (const u of [embedUrl, 'https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(embedUrl)]) {
+    try {
+      const r = await req.get(u, { headers: { 'User-Agent': UA, Referer: durl || HOST + '/' }, timeout: 12000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+      const b = r && r.data != null ? String(r.data) : '';
+      if (b && b.length > 500) { html = b; break; }
+    } catch (e) {}
+  }
+  if (!html) return '';
+  const up = unpackDoo(html) || html;
+  const cands = [];
+  for (const key of ['hls3', 'hls4', 'hls2', 'hls1']) {
+    const mm = up.match(new RegExp('"' + key + '"\\s*:\\s*"([^"]+)"'));
+    if (mm && mm[1]) {
+      let u = mm[1].replace(/\\\//g, '/').replace(/\\u0026/g, '&');
+      if (!/^https?:\/\//i.test(u)) { const om = String(embedUrl).match(/^(https?:\/\/[^\/]+)/); u = om ? om[1] + (u.charAt(0) === '/' ? u : '/' + u) : u; }
+      if (!cands.includes(u)) cands.push(u);
+    }
+  }
+  const fm = up.match(/file\s*:\s*"([^"]+\.m3u8[^"]*)"/);
+  if (fm) { const fu = fm[1].replace(/\\\//g, '/'); if (!cands.includes(fu)) cands.push(fu); }
+  const hdrs = { 'User-Agent': UA, Referer: embedUrl, Origin: (String(embedUrl).match(/^(https?:\/\/[^\/]+)/) || [])[1] || '' };
+  for (const cu of cands) {
+    try {
+      const r = await req.get(cu, { headers: hdrs, timeout: 10000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+      const b = r && r.data != null ? String(r.data) : '';
+      if (!b.includes('#EXTM3U')) continue;
+      const vars = [];
+      const lines = b.split('\n');
+      for (let i = 0; i < lines.length; i++) {
+        const ln = lines[i].trim();
+        if (ln.startsWith('#EXT-X-STREAM-INF')) {
+          const rm = ln.match(/RESOLUTION=(\d+)x(\d+)/);
+          let vu = (lines[i + 1] || '').trim();
+          if (vu && !vu.startsWith('#')) {
+            if (!/^https?:\/\//i.test(vu)) { const om = String(cu).match(/^(https?:\/\/[^\/]+)/); vu = vu.startsWith('/') ? (om ? om[1] + vu : vu) : String(cu).replace(/[^\/]*$/, '') + vu; }
+            vars.push({ h: rm ? parseInt(rm[2], 10) : 0, url: vu });
+          }
+        }
+      }
+      vars.sort((x, y) => y.h - x.h);
+      const top = vars.find(v => v.h >= 720) || vars[0];
+      return top ? top.url : cu;
+    } catch (e) {}
+  }
+  return '';
+}
+
 async function play(reqIn) {
   let id = String((reqIn && reqIn.body && reqIn.body.id) || '').trim();
   id = subNormKey(id);
@@ -492,6 +550,13 @@ async function play(reqIn) {
         url: res.url,
         header: { 'User-Agent': UA, 'Referer': durl },
       };
+      if (subs && subs.length) result.subs = subs;
+      return result;
+    }
+    const dooUrl = await resolveDooplayer(res.embedUrl, durl);
+    if (dooUrl) {
+      const subs = await subSearchAll(durl).catch(() => []);
+      const result = { parse: 0, url: dooUrl, header: { 'User-Agent': UA, Referer: res.embedUrl } };
       if (subs && subs.length) result.subs = subs;
       return result;
     }
