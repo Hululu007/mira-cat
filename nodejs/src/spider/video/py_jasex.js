@@ -586,7 +586,7 @@ async function resolveEmbed(embed, durl, serverName) {
         return { url: base.trim() + rnd + '?token=' + pm[2] + '&expiry=' + Date.now(), embed, label: (serverName || 'DST') + '·MP4' };
       }
     }
-    return { url: embed, embed, label: (serverName || 'DST') + '·站内播放', sniff: true };
+    return null; // DST 站内播放行已删（用户令 2026-12-03：播不了）
   }
   if (!embed.includes('luluvid.xyz') && !embed.includes('javv.xyz')) return null;
   const page = await getHtml(embed, durl);
