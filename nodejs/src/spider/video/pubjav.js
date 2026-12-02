@@ -385,14 +385,100 @@ function workerLineUrl(line, embed, durl) {
 // -> Worker /f4 或 /v 取 master -> 变体。返回 { line, variants, embed, durl }；失败 null。
 // preloaded：detail() 已取过的 { body, cookie }，复用它（F4 用详情页当次 pt；
 // SW 另取新页——__pt 疑似一次性，两线不用同一 pt）。
+const SESS_URL = 'https://f4-sess-acme-a76e1.vercel.app/api/sess';
+// f4-sess 会话配对：详情+ajax 在同一出口完成，绕开 pt/会话跨出口失效
+async function sessEmbedEp(durl, episode) {
+  try {
+    const r = await req.get(SESS_URL + '?u=' + encodeURIComponent(durl) + '&episode=' + encodeURIComponent(episode), {
+      headers: { 'User-Agent': UA, 'Accept': 'application/json' }, timeout: 30000,
+    });
+    const j = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
+    if (j && j.ok && j.embed) return j.embed;
+  } catch (e) { /* 落到旧腿 */ }
+  return '';
+}
+async function sessEmbedLine(durl, line) {
+  try {
+    const r = await req.get(SESS_URL + '?u=' + encodeURIComponent(durl) + '&line=' + encodeURIComponent(line), {
+      headers: { 'User-Agent': UA, 'Accept': 'application/json' }, timeout: 30000,
+    });
+    const j = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
+    if (j && j.ok && j.embed) return j.embed;
+  } catch (e) { /* 落到旧腿 */ }
+  return '';
+}
+
+function jsUnescapeSingleP(s) {
+  return String(s || '').replace(/\\(.)/g, (mm, c) => (c === 'n' ? '\n' : c === 'r' ? '\r' : c === 't' ? '\t' : c));
+}
+function unpackDeanEdwardsP(html) {
+  const m = String(html || '').match(/eval\(function\(p,a,c,k,e,d\)[\s\S]*?\}\s*\(\s*'((?:[^'\\]|\\.)*)'\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*'((?:[^'\\]|\\.)*)'\.split\('\|'\)/);
+  if (!m) return '';
+  let p = jsUnescapeSingleP(m[1]);
+  const a = parseInt(m[2], 10);
+  const c = parseInt(m[3], 10);
+  const k = jsUnescapeSingleP(m[4]).split('|');
+  const enc = (n) => (n < a ? '' : enc(Math.floor(n / a))) + ((n % a) > 35 ? String.fromCharCode((n % a) + 29) : (n % a).toString(36));
+  let i = c;
+  while (i--) {
+    if (k[i]) {
+      const word = k[i];
+      const token = enc(i);
+      p = p.replace(new RegExp('\\b' + token + '\\b', 'g'), () => word);
+    }
+  }
+  return p;
+}
+// SW 设备直解：hglink.to -> trailerhg.xyz，解包 hls3/hls2，master 带 Referer+Origin
+async function swDirectVariants(embed, durl) {
+  try {
+    let eu = embed;
+    try {
+      const uu = new URL(eu);
+      if (/(^|\.)hglink\.to$/i.test(uu.hostname)) { uu.hostname = 'trailerhg.xyz'; eu = uu.href; }
+    } catch (e) { /* ignore */ }
+    const html = await getHtml(eu, { 'Referer': durl }, 15000);
+    if (!html) return null;
+    const up = unpackDeanEdwardsP(html) || html;
+    const links = {};
+    const re = /"hls(\d+)"\s*:\s*"([^"]+)"/g;
+    let m;
+    while ((m = re.exec(up)) !== null) links['hls' + m[1]] = m[2];
+    const origin = (() => { try { return new URL(eu).origin; } catch (e) { return ''; } })();
+    for (const key of ['hls3', 'hls2', 'hls4']) {
+      const raw = links[key];
+      if (!raw) continue;
+      let mu = '';
+      try { mu = new URL(raw.replace(/\\\//g, '/'), eu).href; } catch (e) { continue; }
+      const mt = await getHtml(mu, { 'Referer': eu, 'Origin': origin }, 10000);
+      if (mt && mt.includes('#EXTM3U')) {
+        const vars = parseVariants(mt).map((v) => {
+          let abs = v.url;
+          try { abs = new URL(v.url, mu).href; } catch (e) { /* keep */ }
+          return { label: v.label, height: v.height, url: abs };
+        });
+        if (vars.length) return vars;
+        return [{ label: '原画', height: 0, url: mu }];
+      }
+    }
+  } catch (e) { /* fallthrough */ }
+  return null;
+}
 async function resolveLine(slug, line, preloaded) {
   const durl = HOST + '/play/' + slug;
-  const page = preloaded || (await fetchPage(durl));
-  if (!page.body) return null;
-  const info = extractPlayerInfo(page.body);
-  const episodeId = line === 'SW' ? info.swep : info.f4ep;
-  const embed = await resolveEmbed(durl, info, episodeId, page.cookie);
-  if (!embed) return null;
+  let embed = await sessEmbedLine(durl, line);
+  if (!embed) {
+    const page = preloaded || (await fetchPage(durl));
+    if (!page.body) return null;
+    const info = extractPlayerInfo(page.body);
+    const episodeId = line === 'SW' ? info.swep : info.f4ep;
+    embed = await resolveEmbed(durl, info, episodeId, page.cookie);
+    if (!embed) return null;
+  }
+  if (line === 'SW') {
+    const dv = await swDirectVariants(embed, durl);
+    if (dv && dv.length) return { line, variants: dv, embed, durl, direct: true };
+  }
   const master = await workerMaster(embed, durl, line);
   if (!master) return null;
   return { line, variants: parseVariants(master), embed, durl };
@@ -509,7 +595,7 @@ async function play(reqIn) {
   const rs = await resolveLine(slug, line);
   if (!rs) return { parse: 0, url: '' };
 
-  let url = workerLineUrl(line, rs.embed, rs.durl);
+  let url = rs.direct && rs.variants.length ? rs.variants[0].url : workerLineUrl(line, rs.embed, rs.durl);
   if (want && want !== 'auto') {
     const hit = rs.variants.filter((v) => v.label === want)[0]
       || rs.variants.filter((v) => String(v.height) === want.replace(/p$/i, ''))[0];
@@ -520,7 +606,9 @@ async function play(reqIn) {
   const result = {
     parse: 0,
     url,
-    header: { 'User-Agent': UA, 'Referer': HOST + '/' },
+    header: rs.direct
+      ? { 'User-Agent': UA, 'Referer': rs.embed, 'Origin': (() => { try { return new URL(rs.embed).origin; } catch (e) { return HOST; } })() }
+      : { 'User-Agent': UA, 'Referer': HOST + '/' },
   };
   if (subs && subs.length) result.subs = subs;
   return result;
