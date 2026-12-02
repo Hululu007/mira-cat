@@ -1139,7 +1139,9 @@ async function mintBunny(bareUrl) {
 // 直连铸（req 走手机出口），中转铸的 token 分片必 403。直连被墙时回落 jpost 中转。
 function extractPlayerCfg(html) {
   const get = (k) => {
-    const m = html.match(new RegExp(k + ":\\s*'([^']+)'")) || html.match(new RegExp(k + ':\\s*(\\d+)'));
+    // sessionId 是 var 赋值式（var sessionId = '...'），其余是对象冒号式：两种都认。
+    // 旧版只认冒号式，sessionId 恒空 -> cfg 为 null -> 现铸从未跑过（2026-12-03 实证）。
+    const m = html.match(new RegExp(k + "\\s*[:=]\\s*'([^']+)'")) || html.match(new RegExp(k + '\\s*[:=]\\s*(\\d+)'));
     return m ? m[1] : '';
   };
   const cfg = {
@@ -1447,7 +1449,11 @@ async function resolveSignedMaster(durl, payload) {
       const base = (cfg.initialSignedUrl && cfg.initialSignedUrl.indexOf('playlist.m3u8') >= 0)
         ? unescapeHtml(cfg.initialSignedUrl) : found[0];
       const noq = base.split('?')[0];
-      return noq + '?token=' + encodeURIComponent(tok.token) + '&expires=' + tok.expires;
+      // 播单查询串带 token_path（路径作用域）：重建时必须带上（取初始 URL 的原样编码值，
+      // 无则用铸造回包的 tokenPath），漏掉变体/分片会 403（2026-12-03 实证）。
+      const tpM = base.match(/[?&]token_path=([^&]+)/);
+      const tp = tpM ? tpM[1] : (tok.tokenPath || '');
+      return noq + '?token=' + encodeURIComponent(tok.token) + '&expires=' + tok.expires + (tp ? '&token_path=' + tp : '');
     }
   }
   return found[0];
@@ -1561,6 +1567,9 @@ async function playInner(reqIn) {
     }
   }
   if (!payload && !bare) return playFail(durl, PLAY_DIAG_NO_PAYLOAD);
+  const relayUrl = payload
+    ? 'https://f4-sess-acme-a76e1.vercel.app/api/jrrelay?payload=' + encodeURIComponent(payload) + '&h=' + (wantAdaptive ? '1080' : String(wantHeight || 1080))
+    : '';
   // 字幕按条目接：仅当标题含番号才搜，否则不带 subs 键（与模板同一口径）
   const title = subNameCache.get(durl) || '';
   const code = subExtractCode(title) || subExtractCode(durl);
@@ -1628,7 +1637,13 @@ async function playInner(reqIn) {
     }
   } catch (e) { target = ''; }
   // v6：铸不出 master 即快败回诊断（parse:1 + 详情页），不再等字幕 race。
-  if (!target) return playFail(durl, PLAY_DIAG_NO_MASTER);
+  if (!target) if (relayUrl) {
+        const subsR = await subsP;
+        const rr = { parse: 0, url: relayUrl, header: { 'User-Agent': UA } };
+        if (subsR && subsR.length) rr.subs = subsR;
+        return rr;
+      }
+      return playFail(durl, PLAY_DIAG_NO_MASTER);
   const result = { parse: 0, url: target, header: { 'User-Agent': UA, 'Referer': HOST + '/' } };
   if (variants.length) result.variants = variants;
   // v5：字幕不再 await——1.5 秒 race，超时即不要字幕、先回地址（字幕是加分项，播放地址是主线；
