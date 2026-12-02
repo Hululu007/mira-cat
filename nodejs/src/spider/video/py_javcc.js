@@ -384,7 +384,7 @@ function decryptVideplayDp(pox, dp) {
 }
 // ---------- /videplay 模板 B ----------
 
-async function resolveLines(embedUrl, durl) {
+async function resolveLines(embedUrl, durl, reqIn) {
   const embedHtml = await getText(embedUrl, durl);
   if (!embedHtml) return [{ name: '正片', url: embedUrl }];
   const unpacked = unpackDeanEdwards(embedHtml);
@@ -407,10 +407,12 @@ async function resolveLines(embedUrl, durl) {
     // 直连原变体清单会拿到 .image 伪装分片、播不了）。
     const lines = [];
     for (const v of variants) {
+      const pu = proxyUrl(reqIn, '/proxy/m3u8', v.url, embedUrl);
       const wu = workerPUrl(v.url, embedUrl);
       embedCache.set(wu, embedUrl);
       if (embedCache.size > 200) embedCache.delete(embedCache.keys().next().value);
-      lines.push({ name: v.name, url: wu });
+      lines.push({ name: v.name, url: pu || wu });
+      lines.push({ name: v.name + '代理', url: wu });
     }
     return lines;
   }
@@ -419,6 +421,161 @@ async function resolveLines(embedUrl, durl) {
   // 文本快败，不再把 502 的 master 地址交给播放器转圈。
   return [{ name: '正片', url: workerVUrl(embedUrl, durl) }];
 }
+
+// 本地代理（同 py_24jav 先例）：videplay token 绑手机 IP，Worker 跨 IP 取变体 404；
+// 改走手机本地代理改写清单+剥 PNG 头，分片由手机同 IP 直取。
+function b64url(s) {
+  try {
+    return Buffer.from(String(s), 'utf8').toString('base64')
+      .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+  } catch (e) { return ''; }
+}
+
+function unb64url(s) {
+  return Buffer.from(String(s).replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
+}
+
+// 构造本地代理地址（js2p://_WEB_ 为 App 动态地址 scheme，同 Ero/JavFeed 先例：查询串形式 /proxy/m3u8?u=&r=）
+function proxyUrl(reqIn, path, targetUrl, referer) {
+  try {
+    const server = reqIn?.server;
+    const dynamic = server?.address?.()?.dynamic || 'js2p://_WEB_';
+    const prefix = server?.prefix || ('/spider/' + KEY + '/3');
+    return `${dynamic}${prefix}${path}?u=${b64url(targetUrl)}&r=${b64url(referer || '')}`;
+  } catch (e) { return ''; }
+}
+
+async function fetchBytes(url, referer) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const r = await req.get(url, {
+        headers: { 'User-Agent': UA, 'Referer': referer || HOST + '/' },
+        timeout: 30000,
+        responseType: 'arraybuffer',
+        validateStatus: () => true,
+      });
+      if (r.status >= 200 && r.status < 300 && r.data) return Buffer.from(r.data);
+    } catch (e) { /* 重试，落空走 302 降级 */ }
+  }
+  return null;
+}
+
+// 剥掉分片开头的 PNG 占位头：找首个 188 对齐的 TS 同步点（0x47 连续三次隔 188 出现），
+// 其前全部字节丢弃；已是纯 TS（首字节 0x47）或找不到同步点时原样返回，不比旧行为更差。
+function stripPngPrefix(buf) {
+  if (!buf || !buf.length) return buf;
+  if (buf[0] === 0x47) return buf;
+  for (let off = 0; off + 376 < buf.length; off++) {
+    if (buf[off] === 0x47 && buf[off + 188] === 0x47 && buf[off + 376] === 0x47) {
+      return buf.subarray(off);
+    }
+  }
+  return buf;
+}
+
+// 改写清单正文：# 行的 URI="..."（音频轨）与非 # 行（variant/分片）一律改指回本地代理。
+// selfBase 是完整 http:// 绝对基址（同 Ero/JavFeed：取请求 Host 拼 http://<host>/spider/py_24jav/3），
+// 改写后的行不再是裸 /spider/... 路径，播放器无需以 js2p:// 为基址解析。
+// 注意：ffmpeg 系严格内核按分片 URL 的后缀白名单（allowed_segment_extensions）放行分片，
+// 代理地址本身无后缀会被拒（实测 "is not in allowed_segment_extensions"），故媒体清单的分片行
+// 走路径段形式并在末尾加 .ts 后缀（b64url 字母表无 '.'，后缀无歧义；代理入口先剥后缀再解码）；
+// master 的 variant 行与音频 URI 行是子播单、不进分片白名单检查，走查询串形式 /proxy/m3u8?u=&r=（同 Ero 先例）。
+function rewriteJavccM3u8(raw, playlistUrl, selfBase, referer) {
+  const isMaster = String(raw).includes('#EXT-X-STREAM-INF');
+  const lines = String(raw).split(/\r?\n/);
+  const out = lines.map((line) => {
+    const s = line.trim();
+    if (!s) return line;
+    if (s.startsWith('#')) {
+      if (s.includes('URI="')) {
+        return line.replace(/URI="([^"]+)"/g, (all, uri) => {
+          try {
+            const abs = new URL(uri, playlistUrl).toString();
+            return `URI="${selfBase}/proxy/m3u8?u=${b64url(abs)}&r=${b64url(referer || '')}"`;
+          } catch (e) { return all; }
+        });
+      }
+      return line;
+    }
+    try {
+      const abs = new URL(s, playlistUrl).toString();
+      if (isMaster) return `${selfBase}/proxy/m3u8?u=${b64url(abs)}&r=${b64url(referer || '')}`;
+      return `${selfBase}/proxy/${b64url(abs)}/${b64url(referer || '-')}.ts`;
+    } catch (e) { return line; }
+  });
+  return out.join('\n');
+}
+
+// 代理入口（两种地址格式都接受）：
+// 主格式（本版 detail/play 发出）：/proxy/m3u8?u={b64url}&r={b64url}，同 Ero/JavFeed 先例；
+// 兼容格式（上一版已发出的播放地址）：/proxy/{b64url 目标}/{b64url referer}，无查询串，分片行另带 .ts 后缀。
+// 取回的文本是 #EXTM3U 即按清单改写；否则按分片字节透传并剥 PNG 头（支持 Range，便于拖动）。
+async function m3u8Proxy(request, reply) {
+  const q = request?.query || {};
+  let uEnc = q.u || '';
+  let rEnc = q.r || '';
+  if (!uEnc) {
+    const wild = request?.params && request.params['*'];
+    let segs = [];
+    if (wild) segs = String(wild).split('/').filter(Boolean);
+    else {
+      const rawPath = String((request?.raw && request.raw.url) || request?.url || '').split('?')[0];
+      const pi = rawPath.indexOf('/proxy/');
+      if (pi >= 0) segs = rawPath.slice(pi + 7).split('/').filter(Boolean);
+    }
+    // 分片行带 .ts 后缀（过 ffmpeg 分片后缀白名单）；b64url 无 '.'，剥后缀无歧义。
+    if (segs.length && segs[segs.length - 1].endsWith('.ts')) {
+      segs[segs.length - 1] = segs[segs.length - 1].slice(0, -3);
+    }
+    if (segs.length) { uEnc = segs[0]; rEnc = segs[1] || ''; }
+  }
+  if (!uEnc) { reply.code(400).send('missing u'); return; }
+  let target = '';
+  let referer = HOST + '/';
+  try {
+    target = unb64url(uEnc);
+    if (rEnc && rEnc !== '-') referer = unb64url(rEnc) || referer;
+  } catch (e) { reply.code(400).send('bad u'); return; }
+  if (!/^https?:\/\//.test(target)) { reply.code(400).send('bad u'); return; }
+  // 改写基址：同 Ero/JavFeed，用请求 Host 拼完整 http:// 绝对地址；上一版用裸 /spider/... 路径是
+  // 2026-11-07 19:45 真机“解析不出地址”的病根（播放器须以 js2p:// 为基址解析裸路径）。
+  // 无 Host 时退回 proxyUrl 拼出的 js2p:// 形式（与上一版行为一致，不比旧行为更差）。
+  const host = request.headers && request.headers.host;
+  const selfBase = host
+    ? `http://${host}/spider/${KEY}/3`
+    : (proxyUrl(request, '', '', '').replace(/\?.*$/, '') || `/spider/${KEY}/3`);
+  try {
+    const buf = await fetchBytes(target, referer);
+    if (!buf || !buf.length) { reply.redirect(target); return; }
+    const head = buf.subarray(0, Math.min(buf.length, 16)).toString('utf8');
+    if (head.trimStart().startsWith('#EXTM3U')) {
+      reply.header('Content-Type', 'application/vnd.apple.mpegurl');
+      reply.header('Cache-Control', 'no-cache');
+      reply.send(rewriteJavccM3u8(buf.toString('utf8'), target, selfBase, referer));
+      return;
+    }
+    const ts = stripPngPrefix(buf);
+    const range = request?.headers && request.headers.range;
+    const m = range ? String(range).match(/bytes=(\d+)-(\d*)/) : null;
+    reply.header('Content-Type', 'video/mp2t');
+    reply.header('Cache-Control', 'no-cache');
+    reply.header('Accept-Ranges', 'bytes');
+    if (m) {
+      const start = Math.min(parseInt(m[1], 10) || 0, ts.length);
+      const end = m[2] ? Math.min(parseInt(m[2], 10), ts.length - 1) : ts.length - 1;
+      if (start <= end) {
+        reply.code(206);
+        reply.header('Content-Range', 'bytes ' + start + '-' + end + '/' + ts.length);
+        reply.send(ts.subarray(start, end + 1));
+        return;
+      }
+    }
+    reply.send(ts);
+  } catch (e) {
+    try { reply.redirect(target); } catch (e2) { /* 已发送则忽略 */ }
+  }
+}
+
 
 // 自家 javcc-hls Worker（2026-11-07 首版）：/p 改写变体清单、/v 全链现解。
 function workerPUrl(variantUrl, embedUrl) {
@@ -453,7 +610,7 @@ async function detail(reqIn) {
   const embedUrl = extractEmbedUrl(html);
   let lines = [];
   if (embedUrl) {
-    try { lines = await resolveLines(embedUrl, durl); } catch (e) { lines = []; }
+    try { lines = await resolveLines(embedUrl, durl, reqIn); } catch (e) { lines = []; }
     if (!lines.length) lines = [{ name: '正片', url: embedUrl }];
   }
   if (lines.length) {
@@ -810,6 +967,8 @@ export default function createSpider() {
       fastify.post('/detail', detail);
       fastify.post('/play', play);
       fastify.post('/search', search);
+      fastify.get('/proxy/*', m3u8Proxy);
+      fastify.get('/proxy/m3u8', m3u8Proxy);
     },
   };
 }
