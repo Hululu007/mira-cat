@@ -9,7 +9,8 @@ import req from '../../util/req.js';
 
 const KEY = 'py_avporn';
 const NAME = 'AVPorn';
-const HOST = 'https://11.bkskfhqdfas.icu';
+const HOST = 'https://avporn.co';
+const HOST_MIRROR = 'https://11.bkskfhqdfas.icu';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
 // 分类: 首页最新 + 热门 + 日本AV(14子) + 国产精选(16子) + AV解说 + 短剧 + 70标签
@@ -195,6 +196,16 @@ function parseIsoDur(s) {
 }
 
 async function getHtml(url) {
+  const t = await getHtmlOnce(url);
+  if (t && t.length > 500) return t;
+  if (url.indexOf(HOST) === 0) {
+    const t2 = await getHtmlOnce(HOST_MIRROR + url.slice(HOST.length));
+    if (t2 && t2.length > 500) return t2;
+  }
+  return t;
+}
+
+async function getHtmlOnce(url) {
   try {
     const { data } = await req.get(url, { headers: headers(), timeout: 20000 });
     return String(data || '');
@@ -212,6 +223,16 @@ async function getHtml(url) {
 }
 
 async function getJson(url) {
+  const j = await getJsonOnce(url);
+  if (j && j.success) return j;
+  if (url.indexOf(HOST) === 0) {
+    const j2 = await getJsonOnce(HOST_MIRROR + url.slice(HOST.length));
+    if (j2 && j2.success) return j2;
+  }
+  return j;
+}
+
+async function getJsonOnce(url) {
   try {
     const { data } = await req.get(url, { headers: headers(), timeout: 20000 });
     if (data && typeof data === 'object') return data;
