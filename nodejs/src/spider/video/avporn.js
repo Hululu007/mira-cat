@@ -151,15 +151,27 @@ function absUrl(u) {
   return HOST + '/' + u;
 }
 
-/** 封面必须走站方 /_img?u= 图片代理 (封面 AES 加密存储, 直链返回 application/octet-stream) */
+/** 封面为 AES-128-CBC 加密存储 (media.xnmedias.com), 站方 /_img 代理已失效,
+ *  改走自有解密代理 avporn-img (现取站方 key/iv 解密)。非加密封面直连。 */
+const IMG_PROXY = 'https://avporn-img.li768435813.workers.dev/?u=';
 function proxyCover(url) {
   url = t(url);
   if (!url) return '';
-  if (url.indexOf('/_img?u=') >= 0) {
-    // 已是代理地址: 主域 avporn.co 统一换成当前镜像域 (镜像域代理实测同样 200)
-    return url.replace(/^https?:\/\/avporn\.co\//i, HOST + '/');
+  let cur = absUrl(url);
+  let guard = 0;
+  while (guard < 3) {
+    const pos = cur.indexOf('/_img?u=');
+    if (pos < 0) break;
+    let inner = cur.slice(pos + 8);
+    const amp = inner.indexOf('&');
+    if (amp >= 0) inner = inner.slice(0, amp);
+    try { inner = decodeURIComponent(inner); } catch (e) { break; }
+    if (inner === cur) break;
+    cur = inner;
+    guard++;
   }
-  return HOST + '/_img?u=' + encodeURIComponent(absUrl(url));
+  if (/xnmedias\.com/i.test(cur)) return IMG_PROXY + encodeURIComponent(cur);
+  return cur;
 }
 
 function fmtDur(sec) {
