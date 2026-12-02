@@ -223,6 +223,7 @@ async function getPage(path, opts) {
     // v11：jina html 模式回完整渲染 HTML（含 script payload），可作 html 腿（REX 端已实证详情+播放通）
     legs.push({ via: 'jina-html', ms: 25000, kind: 'html', u: JINA + url, transport: 'fetch', jinaHtml: true });
     legs.push({ via: 'jfetch', ms: 25000, kind: 'html', u: 'https://f4-sess-acme-a76e1.vercel.app/api/jfetch?u=' + encodeURIComponent(url), transport: 'fetch' });
+    legs.push({ via: 'dfetch', ms: 20000, kind: 'html', u: 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=' + encodeURIComponent(url), transport: 'fetch' });
     if (opts && opts.htmlOnly) {
       legs.push({ via: 'direct-fetch', ms: 15000, kind: 'html', u: url, transport: 'fetch' });
       legs.push({ via: 'worker-fetch', ms: 15000, kind: 'html', u: viaWorker(url), transport: 'fetch' });
