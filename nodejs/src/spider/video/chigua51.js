@@ -248,14 +248,21 @@ function parseList(html) {
     let pic = '';
     const pm = b.match(/loadBannerDirect\('([^']+)'/);
     if (pm) pic = pm[1];
-    // 新版封面：z-image-loader-url 属性（2026-10-28 起 loadBannerDirect 已废弃）
+    // 封面属性三式并存（2026-12-03 实测首页/分类页）：背景式 z-bg-loader-url /
+    // x-bg-loader-url 与 img 式 z-image-loader-url，不同卡片只带其一。
+    // xptv 版只认 bg 两式且真机全正常——bg 优先，其次 z-image。
+    if (!pic) {
+      const bgm = b.match(/z-bg-loader-url=["']([^"']+)["']/) || b.match(/x-bg-loader-url=["']([^"']+)["']/);
+      if (bgm) pic = absUrl(bgm[1]);
+    }
     if (!pic) {
       const zm = b.match(/z-image-loader-url=["']([^"']+)["']/);
       if (zm) pic = absUrl(zm[1]);
     }
     if (!pic) {
       const im = b.match(/<img[^>]+src="([^"]+)"/);
-      if (im) pic = absUrl(im[1]);
+      // 跳过站内占位/图标图（zw.png、post-card-comment 等主题资源不是封面）
+      if (im && !/\/usr\/themes\/|zw\.png|post-card-comment|close\.png/i.test(im[1])) pic = absUrl(im[1]);
     }
     if (!pic) {
       // 懒加载 srcset 首个地址
@@ -394,10 +401,14 @@ async function detail(reqIn) {
     const bm = html.match(/loadBannerDirect\('([^']+)'/);
     if (bm) pic = bm[1];
   }
-  // 新版封面：z-image-loader-url 属性
+  // 封面属性三式：bg 两式优先，其次 z-image（同列表）
+  if (!pic) {
+    const bgm = html.match(/z-bg-loader-url=["']([^"']+)["']/) || html.match(/x-bg-loader-url=["']([^"']+)["']/);
+    if (bgm) pic = bgm[1];
+  }
   if (!pic) {
     const zm = html.match(/z-image-loader-url=["']([^"']+)["']/);
-    if (zm) pic = zm[1];
+    if (zm) pic = absUrl(zm[1]);
   }
   if (!pic) {
     const ss = html.match(/(?:data-srcset|srcset)\s*=\s*"([^"]+)"/);
