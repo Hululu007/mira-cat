@@ -608,6 +608,30 @@ async function play(reqIn) {
       return res;
     }
     embedUrl = EMBED + '/embed/' + m[1];
+    const subsR = await subsP;
+    try {
+      const rr = await reqGet('https://vidsnap-v-acme-a76e1.vercel.app/api/vs?u=' + encodeURIComponent(embedUrl), { 'User-Agent': MOBILE_UA });
+      if (rr.status === 200 && rr.body) {
+        const j = JSON.parse(rr.body);
+        if (j && j.ok && j.master) {
+          const vars = [];
+          const lines = String(j.master).split('\n');
+          for (let i = 0; i < lines.length; i++) {
+            if (lines[i].indexOf('#EXT-X-STREAM-INF') !== 0) continue;
+            const rm2 = lines[i].match(/RESOLUTION=(\d+)x(\d+)/);
+            const u2 = (lines[i + 1] || '').trim();
+            if (u2 && !u2.startsWith('#')) vars.push({ h: rm2 ? parseInt(rm2[2], 10) : 0, url: /^https?:\/\//i.test(u2) ? u2 : (u2.charAt(0) === '/' ? new URL(j.masterUrl).origin + u2 : String(j.masterUrl).replace(/[^/]*$/, '') + u2) });
+          }
+          vars.sort((a, b) => b.h - a.h);
+          const top = vars.find(v => v.h >= 720) || vars[0];
+          if (top) {
+            const res = { parse: 0, url: top.url, header: { Referer: embedUrl, 'User-Agent': MOBILE_UA, Origin: EMBED } };
+            if (subsR && subsR.length) res.subs = subsR;
+            return res;
+          }
+        }
+      }
+    } catch (e) {}
     const tr = await reqGet(EMBED + '/api/playlist-token/' + m[1],
       { Accept: 'application/json', 'User-Agent': MOBILE_UA, Referer: embedUrl });
     let token = '';
@@ -642,7 +666,7 @@ async function play(reqIn) {
           if (vars.length) playUrl = (hi.length ? hi[0] : vars[0]).url;
         }
       } catch (e) {}
-      const res = { parse: 0, url: playUrl, header: { Referer: embedUrl, 'User-Agent': MOBILE_UA } };
+      const res = { parse: 0, url: playUrl, header: { Referer: embedUrl, 'User-Agent': MOBILE_UA, Origin: EMBED } };
       if (subs && subs.length) res.subs = subs;
       return res;
     }
