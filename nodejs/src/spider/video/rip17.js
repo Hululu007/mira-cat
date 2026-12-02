@@ -111,9 +111,19 @@ async function getHtml(url, timeoutMs) {
     (async () => { try { return await timedFetchText(SITE_FETCH + '/?u=' + encodeURIComponent(url), headers, 20000); } catch (e) { return ''; } })(),
     (async () => { try { return await timedFetchText('https://r.jina.ai/' + url, { ...headers, 'x-respond-with': 'html' }, 20000); } catch (e) { return ''; } })(),
   ];
-  const settled = await Promise.all(legs.map(p => Promise.resolve(p).then(v => v).catch(() => '')));
-  for (const v of settled) { if (looksReal(v)) return v; }
-  return settled[0] || '';
+  return await new Promise((resolve) => {
+    let done = false, left = legs.length, best = '';
+    const finish = (v) => { if (!done) { done = true; resolve(v); } };
+    legs.forEach((p) => {
+      Promise.resolve(p).then((v) => {
+        v = v || '';
+        if (v.length > best.length) best = v;
+        if (looksReal(v)) { finish(v); return; }
+        if (--left <= 0) finish(best);
+      }).catch(() => { if (--left <= 0) finish(best); });
+    });
+    setTimeout(() => finish(best), 12000);
+  });
 }
 function extractPlayerAaaa(html) {
   const src = String(html || '');
