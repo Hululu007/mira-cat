@@ -810,9 +810,24 @@ async function resolveSvip(embedUrl) {
   if (!fin) return null;
   if (fin.isV) return { url: fin.url, referer: embedUrl };
   // 校验最终地址确为播放列表 (含 #EXTM3U); 校验请求本身失败时信任 302 结果
-  const pl = await getText(fin.url, {}, 5, 12000);
+  const pl = await getText(fin.url, { Referer: embedUrl }, 5, 12000);
   if (pl && !pl.includes('#EXTM3U')) return null;
-  return { url: fin.url, referer: REFERER };
+  if (pl) {
+    const vars = [];
+    const lines = pl.split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      const ln = lines[i].trim();
+      if (ln.startsWith('#EXT-X-STREAM-INF')) {
+        const rm = ln.match(/RESOLUTION=(\d+)x(\d+)/);
+        const u = (lines[i + 1] || '').trim();
+        if (u && !u.startsWith('#')) vars.push({ h: rm ? parseInt(rm[2], 10) : 0, url: /^https?:\/\//i.test(u) ? u : (u.startsWith('/') ? new URL(fin.url).origin + u : fin.url.replace(/[^/]*$/, '') + u) });
+      }
+    }
+    vars.sort((a, b) => b.h - a.h);
+    const top = vars.find(v => v.h >= 720) || vars[0];
+    if (top) return { url: top.url, referer: embedUrl };
+  }
+  return { url: fin.url, referer: embedUrl };
 }
 
 // vidhide 系 packer 纯字符串解包 (与 Worker 同算法)
