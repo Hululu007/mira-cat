@@ -77,6 +77,10 @@ async function getHtml(url, referer, ua) {
       if (txt.length > 1000) return txt;
     }
   } catch (e) { /* ignore */ }
+  try {
+    const sf = await fetch('https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(url), { headers });
+    if (sf && sf.ok) { const t = await sf.text(); if (t && t.length > 200) return t; }
+  } catch (e) {}
   return '';
 }
 
