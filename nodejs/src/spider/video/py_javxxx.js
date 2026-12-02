@@ -106,7 +106,17 @@ async function getText(url, referer) {
     const t = typeof r.data === 'string' ? r.data : '';
     if (isRealHtml(t)) return t;
   } catch (e) { /* 落到 jina */ }
-  // ② jina 兜底
+  // ② jina HTML 模式：回渲染后完整 HTML（含 data-ts-live / data-wpsrc 真封面），
+  // Markdown 会丢播放属性、封面常变 blob:（前几页封面不出、详情不出线即此因）
+  try {
+    const r = await req.get(JINA + url, {
+      headers: { 'User-Agent': UA, 'x-respond-with': 'html' },
+      timeout: 30000,
+    });
+    const t = typeof r.data === 'string' ? r.data : '';
+    if (t && t.length > 1000 && !isCfBlock(t) && /thumb-block|player-wrapper|video-img/.test(t)) return t;
+  } catch (e) { /* 落到 jina Markdown */ }
+  // ③ jina Markdown 兜底
   try {
     const r = await req.get(JINA + url, {
       headers: { 'User-Agent': UA, Accept: 'text/plain' },
@@ -252,8 +262,8 @@ function parseCardsMd(text, host) {
     seen.add(href);
     cards.push({ vod_id: absUrl(href, host), vod_name: title, vod_pic: absUrl(cover, host), vod_remarks: '' });
   }
-  // ② ### 标题链（图片链没出卡时补）
-  if (!cards.length) {
+  // ② ### 标题链（补图片链漏掉的卡，封面留空但可点播）
+  if (true) {
     const re2 = /### \[([^\]]+)\]\((https?:\/\/[^)\s]+\/video\/[^)\s]+)/g;
     while ((m = re2.exec(text)) !== null) {
       const title = cleanText(m[1]);
@@ -288,6 +298,19 @@ function parseCards(html, host) {
     const img = el.find('img').first();
     let cover = img.attr('data-wpsrc') || img.attr('data-lazy-src') || img.attr('data-src') || img.attr('src') || '';
     if (cover && cover.startsWith('data:')) cover = img.attr('data-wpsrc') || img.attr('data-lazy-src') || img.attr('data-src') || '';
+    if (!cover) {
+      const ss = img.attr('srcset') || img.attr('data-srcset') || '';
+      if (ss) cover = ss.split(',')[0].trim().split(/\s+/)[0] || '';
+    }
+    if (!cover) {
+      const ns = el.find('noscript img').first();
+      cover = ns.attr('src') || ns.attr('data-src') || '';
+    }
+    if (!cover) {
+      const bgEl = el.find('[style*="background"]').first();
+      const bgm = String(bgEl.attr('style') || '').match(/url\(['"]?([^'")]+)['"]?\)/i);
+      if (bgm) cover = bgm[1];
+    }
     const dur = cleanText(el.find('.video-duration').text()) || cleanText(el.find('.video-foot').text());
     cards.push({
       vod_id: absUrl(href, host),
@@ -386,7 +409,18 @@ async function resolvePlay(detailUrl, detailHtml) {
     respText = typeof r.data === 'string' ? r.data : JSON.stringify(r.data || '');
   } catch (e) { return null; }
   let resp = null;
-  try { resp = JSON.parse(respText); } catch (e) { return null; }
+  try { resp = JSON.parse(respText); } catch (e) { resp = null; }
+  if (!resp || resp.status !== true || !resp.data) {
+    // 直连 POST 被拦时走中转 POST（token 与出口无关，中转可铸）
+    try {
+      const r2 = await req.post('https://f4-sess-acme-a76e1.vercel.app/api/jpost?u=' + encodeURIComponent(apiUrl), body, {
+        headers: { 'User-Agent': UA, 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'x-ref': detailUrl },
+        timeout: 20000,
+      });
+      const t2 = typeof r2.data === 'string' ? r2.data : JSON.stringify(r2.data || '');
+      try { resp = JSON.parse(t2); } catch (e) { resp = null; }
+    } catch (e) { resp = null; }
+  }
   if (!resp || resp.status !== true || !resp.data) return null;
   const iframeUrl = fme(tsId, String(resp.data), false);
   if (!iframeUrl) return null;
