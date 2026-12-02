@@ -309,6 +309,30 @@ async function fetchMasterText(url, embedUrl) {
     return '';
   }
 }
+
+// vsembed 嵌页 -> 直链 mp4：tiers 列档位，download/get?t={tier} 回签名 mp4（IP 绑定，蜘蛛侧现铸）。
+async function resolveVsembed(embedUrl) {
+  try {
+    const m = String(embedUrl).match(/vsembed\.com\/([A-Za-z0-9]+)/i);
+    if (!m) return [];
+    const code = m[1];
+    let tiers = ['1080p', '720p'];
+    try {
+      const tj = await fetchHtml('https://vsembed.com/api/download/tiers?s=' + code, 10000);
+      const j = JSON.parse(tj);
+      const arr = (j && j.data && j.data.tiers) || [];
+      if (arr.length) tiers = arr.map((x) => String(x.file)).filter(Boolean);
+    } catch (e) { /* default tiers */ }
+    const out = [];
+    for (const t of tiers) {
+      const body = await fetchHtml('https://vsembed.com/api/download/get?s=' + code + '&t=' + encodeURIComponent(t), 10000);
+      const hm = body && body.match(/href="([^"]+)"/);
+      if (hm) out.push({ label: 'VS ' + t.replace('p', 'P'), url: hm[1].replace(/&amp;/g, '&'), embed: embedUrl });
+    }
+    return out;
+  } catch (e) { return []; }
+}
+
 async function resolveEmbed(embedUrl) {
   const host = hostOf(embedUrl);
   // streamtape 线（用户令回到修前，加回来）。
@@ -327,7 +351,9 @@ async function resolveEmbed(embedUrl) {
     }
     return [{ label: 'Minochinos', url: u, embed: embedUrl }];
   }
-  // vsembed 是 SPA，静态解析不到真地址，跳过。
+  if (/vsembed\.com/i.test(host)) {
+    return await resolveVsembed(embedUrl);
+  }
   return [];
 }
 
