@@ -107,7 +107,7 @@ function looksReal(s) {
 async function getHtml(url, timeoutMs) {
   const headers = { 'User-Agent': UA, 'Referer': REFERER, 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' };
   const legs = [
-    (async () => { try { const { data, status } = await req.get(url, { headers, timeout: timeoutMs || 15000 }); return (typeof data === 'string' && data) ? data : ''; } catch (e) { return ''; } })(),
+    (async () => { try { const { data, status } = await req.get(url, { headers, timeout: timeoutMs || 15000 }); return (typeof data === 'string' && data) ? data : (data && typeof data === 'object' ? JSON.stringify(data) : ''); } catch (e) { return ''; } })(),
     (async () => { try { return await timedFetchText(SITE_FETCH + '/?u=' + encodeURIComponent(url), headers, 20000); } catch (e) { return ''; } })(),
     (async () => { try { return await timedFetchText('https://r.jina.ai/' + url, { ...headers, 'x-respond-with': 'html' }, 20000); } catch (e) { return ''; } })(),
   ];
@@ -382,7 +382,7 @@ async function subHttp(url, headers, timeoutMs) {
       validateStatus: () => true,
       maxRedirects: 5,
     });
-    const text = typeof r.data === 'string' ? r.data : (r.data == null ? '' : String(r.data));
+    const text = typeof r.data === 'string' ? r.data : (r.data == null ? '' : JSON.stringify(r.data));
     const ok = r.status >= 200 && r.status < 300;
     return { status: r.status || 0, body: ok ? text : '' };
   } catch (e) {
