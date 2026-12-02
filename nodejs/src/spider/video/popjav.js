@@ -25,6 +25,7 @@
 // 有几档出几档，解析失败的线路直接省略、不留空集。
 // 字幕：片名含番号（cawb075/adn808 等）才接字幕芯，无番号不接。
 import req from '../../util/req.js';
+import https from 'node:https';
 import * as cheerio from 'cheerio';
 
 const KEY = 'py_popjav';
@@ -152,11 +153,7 @@ async function resolveEmbedRelay(embedUrl) {
       if (!j2 || !j2.ok || !j2.lines || !j2.lines.length) return null;
       return j2.lines.map((ln) => ({ label: ln.label, url: ln.url, embed: embedUrl }));
     }
-    if (/streamtape\.com/i.test(host)) {
-      const m3 = String(embedUrl).match(/\/e\/([A-Za-z0-9]+)/);
-      if (!m3) return null;
-      return [{ label: 'Streamtape', url: POPJAV_RELAY + '?mode=st&v=' + m3[1], embed: embedUrl }];
-    }
+    if (/streamtape\.com/i.test(host)) return [];
   } catch (e) { return null; }
   return null;
 }
@@ -370,22 +367,17 @@ async function resolveVsembed(embedUrl) {
       const arr = (j && j.data && j.data.tiers) || [];
       if (arr.length) tiers = arr.map((x) => String(x.file)).filter(Boolean);
     } catch (e) { /* default tiers */ }
-    const got = await poolMap(tiers, 1, async (t) => {
-      const body = await fetchText('https://vsembed.com/api/download/get?s=' + code + '&t=' + encodeURIComponent(t), 5000);
-      const hm = body && body.match(/href="([^"]+)"/);
-      return hm ? { label: 'VS ' + t.replace('p', 'P'), url: hm[1].replace(/&amp;/g, '&'), embed: embedUrl } : null;
-    });
-    return got.filter(Boolean);
+    // 只留 1080/720（用户令删 540）；集 id 用 vs token，play 时现铸现解走本地代理
+    const keep = tiers.filter((t) => t === '1080p' || t === '720p');
+    const use = keep.length ? keep : tiers.slice(0, 2);
+    return use.map((t) => ({ label: 'VS ' + t.replace('p', 'P'), url: 'vs:' + code + '@' + t, embed: embedUrl }));
   } catch (e) { return []; }
 }
 
 async function resolveEmbed(embedUrl) {
   const host = hostOf(embedUrl);
-  // streamtape 线（用户令回到修前，加回来）。
-  if (/streamtape\.com/i.test(host)) {
-    const u = await resolveStreamtape(embedUrl);
-    return u ? [{ label: 'Streamtape', url: u, embed: embedUrl }] : [];
-  }
+  // Streamtape 线已按用户令删除（2026-12-03），不再解析。
+  if (/streamtape\.com/i.test(host)) return [];
   if (/minochinos\.com/i.test(host)) {
     const u = await resolveMinochinos(embedUrl);
     if (!u) return [];
@@ -486,10 +478,88 @@ async function detail(reqIn) {
   return { list: [vod] };
 }
 
+
+// VS 现铸：get 签名地址 -> 手动跟跳到最终 CDN 地址（带 cookie）；最终地址走本地代理取流
+const vsAgent = new https.Agent({ rejectUnauthorized: false });
+async function vsGet(url, referer, cookie, range) {
+  const headers = { 'User-Agent': UA, 'Referer': referer || 'https://vsembed.com/', 'Accept': '*/*' };
+  if (cookie) headers['Cookie'] = cookie;
+  if (range) headers['Range'] = range;
+  const r = await req.get(url, { headers, timeout: 20000, responseType: 'arraybuffer', maxRedirects: 0, validateStatus: () => true, httpsAgent: vsAgent });
+  const sc = r.headers && (r.headers['set-cookie'] || []);
+  const ck = (Array.isArray(sc) ? sc : [sc]).map((x) => String(x).split(';')[0]).filter(Boolean).join('; ');
+  return { status: r.status, buf: r.data ? Buffer.from(r.data) : Buffer.alloc(0), location: (r.headers && r.headers.location) || '', cookie: ck || cookie || '', headers: r.headers || {} };
+}
+async function vsMintFinal(code, tier) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const g = await vsGet('https://vsembed.com/api/download/get?s=' + code + '&t=' + encodeURIComponent(tier), 'https://vsembed.com/', '', '');
+      const body = g.buf.toString('utf8');
+      const hm = body && body.match(/href="([^"]+)"/);
+      if (!hm) continue;
+      let url = hm[1].replace(/&amp;/g, '&');
+      let cookie = g.cookie;
+      for (let hop = 0; hop < 5; hop++) {
+        const r = await vsGet(url, 'https://vsembed.com/', cookie, 'bytes=0-1023');
+        cookie = r.cookie;
+        if (r.status >= 300 && r.status < 400 && r.location) { url = new URL(r.location, url).href; continue; }
+        if ((r.status === 200 || r.status === 206) && r.buf.length > 100) return url;
+        break;
+      }
+    } catch (e) { /* 重铸一轮 */ }
+  }
+  return '';
+}
+function vsB64url(s) { return Buffer.from(String(s || ''), 'utf8').toString('base64url'); }
+function vsUnb64url(s) { return Buffer.from(String(s || ''), 'base64url').toString('utf8'); }
+function vsProxyUrl(reqIn, targetUrl) {
+  try {
+    const server = reqIn?.server;
+    const dynamic = server?.address?.()?.dynamic || 'js2p://_WEB_';
+    const prefix = server?.prefix || ('/spider/' + KEY + '/3');
+    return dynamic + prefix + '/proxy/mp4?u=' + vsB64url(targetUrl);
+  } catch (e) { return ''; }
+}
+async function vsProxy(request, reply) {
+  const q = request?.query || {};
+  let target = '';
+  try { target = vsUnb64url(q.u || ''); } catch (e) { reply.code(400).send('bad u'); return; }
+  if (!/^https?:\/\//.test(target)) { reply.code(400).send('bad u'); return; }
+  try {
+    const range = request?.headers && request.headers.range;
+    let url = target;
+    let cookie = '';
+    for (let hop = 0; hop < 5; hop++) {
+      const r = await vsGet(url, 'https://vsembed.com/', cookie, range || '');
+      cookie = r.cookie;
+      if (r.status >= 300 && r.status < 400 && r.location) { url = new URL(r.location, url).href; continue; }
+      if (!r.buf.length) { reply.redirect(target); return; }
+      reply.header('Content-Type', 'video/mp4');
+      reply.header('Accept-Ranges', 'bytes');
+      const cr = r.headers['content-range'] || r.headers['Content-Range'];
+      const cl = r.headers['content-length'] || r.headers['Content-Length'];
+      if (r.status === 206 && cr) { reply.code(206); reply.header('Content-Range', cr); }
+      else if (cl) reply.header('Content-Length', cl);
+      reply.send(r.buf);
+      return;
+    }
+    reply.redirect(target);
+  } catch (e) { try { reply.redirect(target); } catch (e2) { /* 已发送则忽略 */ } }
+}
 async function play(reqIn) {
   const body = reqIn?.body || {};
   let id = String(Array.isArray(body.id) ? body.id[0] : body.id || '').trim();
   if (id.includes('$')) id = id.split('$').pop();
+  const vsTok = id.match(/vs:([A-Za-z0-9]+)@(\d+p)/) || String(body.id || '').match(/vs:([A-Za-z0-9]+)@(\d+p)/);
+  if (vsTok) {
+    const mp4 = await vsMintFinal(vsTok[1], vsTok[2]);
+    if (mp4) {
+      const pu = vsProxyUrl(reqIn, mp4);
+      if (pu) return { parse: 0, url: pu, header: { 'User-Agent': UA } };
+      return { parse: 0, url: mp4, header: { 'User-Agent': UA, 'Referer': 'https://vsembed.com/', 'Origin': 'https://vsembed.com' } };
+    }
+    return { parse: 0, url: '' };
+  }
   if (!id) return { parse: 0, url: '' };
   let durl = '';
   let url = id;
@@ -1009,6 +1079,7 @@ export default function spider() {
       fastify.post('/detail', detail);
       fastify.post('/play', play);
       fastify.post('/search', search);
+      fastify.get('/proxy/mp4', vsProxy);
     },
   };
 }
