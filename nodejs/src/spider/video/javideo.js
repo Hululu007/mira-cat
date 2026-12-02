@@ -687,19 +687,20 @@ function extractLines(html) {
   for (const m of region.matchAll(/<button data-id="(\d+)"[^>]*>([^<]+)<\/button>/g)) {
     const label = clean(m[2]).toUpperCase();
     let kind = '';
-    if (label.startsWith('S-VIP')) kind = 'v';
+    if (label.startsWith('S-VIP') || label.startsWith('SV')) kind = 'v';
     else if (label.startsWith('SW')) kind = 'w';
     else if (label.startsWith('LLS')) kind = 'l';
-    else if (label.startsWith('STAPE')) kind = 't';
+    else if (label.startsWith('STAPE') || label.startsWith('ST')) kind = 't';
+    else if (label.startsWith('AT')) kind = 'a';
     else continue; // DSTR 及未知线路跳过
     if (!found.some(f => f.kind === kind)) found.push({ kind, epi: m[1] });
   }
-  const order = { v: 0, w: 1, l: 2, t: 3 };
+  const order = { v: 0, w: 1, l: 2, a: 3, t: 4 };
   found.sort((a, b) => order[a.kind] - order[b.kind]);
   return found;
 }
 
-const LINE_NAMES = { v: 'S-VIP', w: 'SW', l: 'LLS', t: 'STAPE' };
+const LINE_NAMES = { v: 'SV', w: 'SW', l: 'LLS', t: 'ST', a: 'AT' };
 
 async function detail(reqIn) {
   const body = reqIn?.body || {};
@@ -862,25 +863,44 @@ function extractStreamCandidates(html, embedUrl) {
 
 // SW/LLS: Worker 全链优先 (蜘蛛侧校验 /v 确为列表才用), 未部署/不通
 // 时回退蜘蛛内解包直解 (候选逐个校验, 全灭则交第一个候选裸返)
-async function resolveVidhideLike(embedUrl, durl) {
-  if (JAVIDEO_WORKER) {
-    const wurl = JAVIDEO_WORKER + '/v?u=' + encodeURIComponent(embedUrl) + '&r=' + encodeURIComponent(durl || REFERER);
-    const txt = await getText(wurl, {}, 20, 25000);
-    if (txt && txt.includes('#EXTM3U')) {
-      return { parse: 0, url: wurl, header: { 'User-Agent': UA, 'Referer': REFERER } };
-    }
+function topVariantOf(pl, masterUrl) {
+  const lines = String(pl || '').split('\n');
+  let best = '', bestH = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/#EXT-X-STREAM-INF:.*RESOLUTION=\d+x(\d+)/);
+    if (!m) continue;
+    const uri = (lines[i + 1] || '').trim();
+    if (!uri) continue;
+    const h = parseInt(m[1], 10) || 0;
+    let abs = uri;
+    try { abs = new URL(uri, masterUrl).href; } catch (e) { /* keep */ }
+    if (h > bestH) { bestH = h; best = abs; }
   }
-  const html = await getText(embedUrl, { 'Referer': durl || REFERER }, 1000, 12000);
+  return best;
+}
+// 设备直解优先（javideo-vidhide Worker 全链对现行 CDN 已失效，只作中转兜底）
+async function resolveVidhideLike(embedUrl, durl) {
+  const origin = (() => { try { return new URL(embedUrl).origin; } catch (e) { return ''; } })();
+  const hdrs = { 'User-Agent': UA, 'Referer': embedUrl, 'Origin': origin };
+  const html = await getText(embedUrl, { 'Referer': durl || REFERER }, 1000, 15000);
   if (html) {
     const cands = extractStreamCandidates(html, embedUrl);
     for (const c of cands) {
-      const pl = await getText(c, { 'Referer': embedUrl }, 5, 10000);
+      const pl = await getText(c, { 'Referer': embedUrl, 'Origin': origin }, 5, 10000);
       if (pl && pl.includes('#EXTM3U')) {
-        return { parse: 0, url: c, header: { 'User-Agent': UA, 'Referer': embedUrl } };
+        const top = topVariantOf(pl, c);
+        return { parse: 0, url: top || c, header: hdrs };
       }
     }
     if (cands.length) {
-      return { parse: 0, url: cands[0], header: { 'User-Agent': UA, 'Referer': embedUrl } };
+      return { parse: 0, url: cands[0], header: hdrs };
+    }
+  }
+  if (JAVIDEO_WORKER) {
+    const wurl = JAVIDEO_WORKER + '/v?u=' + encodeURIComponent(embedUrl) + '&r=' + encodeURIComponent(durl || REFERER);
+    const txt = await getText(wurl, {}, 20, 15000);
+    if (txt && txt.includes('#EXTM3U')) {
+      return { parse: 0, url: wurl, header: { 'User-Agent': UA, 'Referer': REFERER } };
     }
   }
   return { parse: 1, jx: 0, url: embedUrl, header: { 'User-Agent': UA, 'Referer': durl || REFERER } };
@@ -929,7 +949,7 @@ async function play(reqIn) {
   if (!epi || epi === '0') return { parse: 0, url: '' };
   const subsP = subSearchAll(subNormKey(id)).catch(() => []);
 
-  if (kind === 'v' || kind === 'w' || kind === 'l' || kind === 't') {
+  if (kind === 'v' || kind === 'w' || kind === 'l' || kind === 't' || kind === 'a') {
     const embed = await getEmbed(epi, durl);
     if (!embed) return { parse: 0, url: '' };
     if (kind === 'v') {
@@ -937,7 +957,10 @@ async function play(reqIn) {
       if (r) return subAttach({ parse: 0, url: r.url, header: { 'User-Agent': UA, 'Referer': r.referer } }, subsP);
       return { parse: 0, url: '' };
     }
-    if (kind === 'w' || kind === 'l') return subAttach(await resolveVidhideLike(embed, durl), subsP);
+    if (kind === 'w' || kind === 'l' || kind === 'a') {
+      if (/streamtape\.com/i.test(embed)) return subAttach(await resolveStape(embed, durl), subsP);
+      return subAttach(await resolveVidhideLike(embed, durl), subsP);
+    }
     return subAttach(await resolveStape(embed, durl), subsP);
   }
   return { parse: 0, url: '' };
