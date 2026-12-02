@@ -502,6 +502,40 @@ async function search(reqIn) {
     return { page: 1, pagecount: 1, list: [] };
   }
 }
+
+async function resolveMissavQuals(slug) {
+  try {
+    const code = String(slug || '').toLowerCase();
+    if (!/^[a-z0-9]+-[0-9]+[a-z]*$/.test(code)) return [];
+    const fr = await reqGet('https://missav.fans/cn/' + code, { 'User-Agent': UA, Referer: 'https://missav.fans/' });
+    if (fr.status !== 200 || !fr.body) return [];
+    const um = fr.body.match(/c-surrit\.mrstcdn\.store\\?\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i)
+      || fr.body.match(/surrit\.mrstcdn\.store\\?\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
+    if (!um) return [];
+    const master = 'https://c-surrit.mrstcdn.store/' + um[1] + '/playlist.m3u8';
+    const proxied = 'https://missav-cover-vercel-acme-a76e1.vercel.app/api/m3u8?u=' + Buffer.from(master, 'utf8').toString('base64') + '&r=' + encodeURIComponent('https://missav.ws/');
+    const mr2 = await reqGet(proxied, { 'User-Agent': UA, Referer: 'https://missav.ws/' });
+    if (mr2.status !== 200 || !mr2.body || !mr2.body.includes('#EXTM3U')) return [];
+    const out = [];
+    const lines2 = String(mr2.body).split(/\r?\n/);
+    for (let i = 0; i < lines2.length; i++) {
+      const s2 = lines2[i].trim();
+      const res = s2.match(/RESOLUTION=\d+x(\d+)/);
+      if (s2.startsWith('#EXT-X-STREAM-INF') && res) {
+        const uri = (lines2[i + 1] || '').trim();
+        if (uri && !uri.startsWith('#')) {
+          let abs;
+          try { abs = new URL(uri, proxied).toString(); } catch (e) { abs = ''; }
+          if (abs) out.push({ h: parseInt(res[1], 10), url: abs });
+        }
+      }
+    }
+    out.sort((a, b) => b.h - a.h);
+    const hi = out.filter((q) => q.h >= 720);
+    return hi.length ? hi : out.slice(0, 1);
+  } catch (e) { return []; }
+}
+
 async function detail(reqIn) {
   const body = reqIn?.body || {};
   let slug = String(Array.isArray(body.id) ? body.id[0] : body.id || '');
@@ -539,6 +573,12 @@ async function detail(reqIn) {
       const proxy = proxyUrl(reqIn, '/proxy/m3u8', q.url, durl);
       lines.push({ name: q.h + 'p', url: proxy || q.url });
     }
+  }
+  if (!lines.length) {
+    // 站方自有 playlist 已 404（2026-12-02 实测全站）：同番号走 MissAV fans
+    // 取 surrit uuid，经 MissAV Vercel 代理出 ≥720p 档位（真机已证链路）。
+    const mq = await resolveMissavQuals(slug);
+    for (const q of mq) lines.push({ name: q.h + 'p', url: q.url });
   }
   if (!lines.length) {
     // 主清单取不到时退回自适应线（仍走代理，主清单 variant 行由代理改写）
