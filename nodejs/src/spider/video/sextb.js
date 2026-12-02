@@ -588,7 +588,7 @@ async function ajaxEmbed(durl, epName) {
 // 集 id 形如 F4$<durl>@F4，play 剥离 @ 后缀作优先线路提示。
 function lineEpisodes(html, durl) {
   const { episodes } = extractPlayerInfo(html);
-  const ORDER = { SW: 0, FL: 1, DD: 2, ST: 3, PP: 4, US: 5, PM: 6, F4: 7 };
+  const ORDER = { SW: 0, F4: 1, FL: 2, DD: 3, ST: 4, PP: 5, US: 6, PM: 7 };
   const seen = new Set();
   const names = [];
   for (const ep of episodes) {
@@ -609,7 +609,10 @@ async function detail(reqIn) {
   if (!id) return { list: [] };
   const durl = /^https?:\/\//.test(id) ? id : fixUrl(id);
 
-  const html = await getHtml(durl);
+  let html = '';
+  const det0 = await fetchDetailDirect(durl);
+  if (det0.html) html = det0.html;
+  else html = await getHtml(durl);
   if (!html) return { list: [] };
 
   // 标题
@@ -791,7 +794,11 @@ async function play(reqIn) {
     }
     const direct = await resolveXfsDirect(embed, durl);
     if (direct) {
-      return subAttach({ parse: 0, url: direct, header: { 'User-Agent': UA, 'Referer': embed } }, subsP);
+      let eorg = '';
+      try { eorg = new URL(embed).origin; } catch (e) { /* ignore */ }
+      const hd = { 'User-Agent': UA, 'Referer': embed };
+      if (eorg) hd['Origin'] = eorg;
+      return subAttach({ parse: 0, url: direct, header: hd }, subsP);
     }
     return subAttach({ parse: 1, jx: 0, url: embed, header: { 'User-Agent': UA, 'Referer': durl } }, subsP);
   }
