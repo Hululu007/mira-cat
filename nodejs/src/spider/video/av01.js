@@ -455,9 +455,22 @@ async function detail(reqIn) {
   };
 }
 
+// 触发变体播单生成并确认完整 VOD（有 ENDLIST）：生成未完成时播放器会当直播，
+// 表现为不从头播、不能快进。取一次播单，无 ENDLIST 等 1.5 秒再取一次。
+async function primeVariant(vurl) {
+  try {
+    const r1 = await reqRaw(vurl, { 'User-Agent': UA, 'Referer': HOST + '/cn' }, 15000);
+    if (r1.body && r1.body.includes('#EXTM3U') && !r1.body.includes('#EXT-X-ENDLIST')) {
+      await new Promise((r) => setTimeout(r, 1500));
+      await reqRaw(vurl, { 'User-Agent': UA, 'Referer': HOST + '/cn' }, 15000);
+    }
+  } catch (e) { /* 触发失败不阻断播放 */ }
+}
+
 async function play(reqIn) {
   const body = reqIn?.body || {};
   const url = String(body.id || '');
+  if (/\.m3u8(\?|#|$)/i.test(url)) await primeVariant(url);
   // 字幕：detail 预热过则命中缓存/在途；无命中不带 subs 键
   // 只有登记片名含可抽番号才查字幕（见 detail 处注释：播放地址的 av01.media
   // 域名会被 core 的 URL 兜底抽成 "AV01" 假番号，误挂无关字幕）
