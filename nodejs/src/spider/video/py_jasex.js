@@ -530,7 +530,24 @@ async function resolveEmbed(embed, durl, serverName) {
   if (embed.includes('vid-snap-player.com/embed/')) {
     const uuid = embed.split('/').filter(Boolean).pop().split('?')[0];
     if (!uuid) return null;
-    const tj = await (async () => { try { const r = await req.get(VIDSNAP + '/api/playlist-token/' + encodeURIComponent(uuid), { headers: { 'User-Agent': MOBILE_UA, Referer: embed, Accept: 'application/json' }, timeout: 15000, validateStatus: () => true }); const t = r && r.data != null ? String(r.data) : ''; return t ? JSON.parse(t) : null; } catch (e) { return null; } })();
+    try {
+      const rr = await req.get('https://vidsnap-v-acme-a76e1.vercel.app/api/vs?u=' + encodeURIComponent(embed), { headers: { 'User-Agent': MOBILE_UA }, timeout: 20000, validateStatus: () => true });
+      const rj = rr && rr.data ? (typeof rr.data === 'string' ? JSON.parse(rr.data) : rr.data) : null;
+      if (rj && rj.ok && rj.master) {
+        const vars = [];
+        const mlines = String(rj.master).split('\n');
+        for (let i2 = 0; i2 < mlines.length; i2++) {
+          if (mlines[i2].indexOf('#EXT-X-STREAM-INF') !== 0) continue;
+          const rm2 = mlines[i2].match(/RESOLUTION=(\d+)x(\d+)/);
+          const u2 = (mlines[i2 + 1] || '').trim();
+          if (u2 && !u2.startsWith('#')) vars.push({ h: rm2 ? parseInt(rm2[2], 10) : 0, url: /^https?:\/\//i.test(u2) ? u2 : (u2.charAt(0) === '/' ? new URL(rj.masterUrl).origin + u2 : String(rj.masterUrl).replace(/[^/]*$/, '') + u2) });
+        }
+        vars.sort((a, b) => b.h - a.h);
+        const top = vars.find(v => v.h >= 720) || vars[0];
+        if (top) return { url: top.url, embed, label: (serverName || 'VIP') + '·' + (top.h ? top.h + 'p' : '1080p') };
+      }
+    } catch (e) {}
+    const tj = await (async () => { try { const r = await req.get(VIDSNAP + '/api/playlist-token/' + encodeURIComponent(uuid), { headers: { 'User-Agent': MOBILE_UA, Referer: embed, Accept: 'application/json' }, timeout: 15000, validateStatus: () => true }); const t = r && r.data != null ? (typeof r.data === 'string' ? r.data : JSON.stringify(r.data)) : ''; return t ? JSON.parse(t) : null; } catch (e) { return null; } })();
     const token = tj && tj.t ? String(tj.t) : '';
     if (token) return { url: VIDSNAP + '/v/' + token, embed, label: (serverName || 'VIP') + '·1080p' };
     return null;
@@ -538,9 +555,22 @@ async function resolveEmbed(embed, durl, serverName) {
   if (embed.includes('streamtape.com')) {
     const spage = await getHtml(embed, durl);
     if (!spage) return null;
-    const sm = spage.match(/\/streamtape\.com\/(get_video\?id=[^"&]+(?:&(?:amp;)?[^"&]+)*)/) || spage.match(/(get_video\?id=[A-Za-z0-9]+&expires=\d+&ip=[^&"]+&token=[^"&]+)/);
-    if (!sm) return null;
-    return { url: 'https://streamtape.com/' + sm[1].replace(/&amp;/g, '&'), embed, label: (serverName || 'STP') + '·MP4' };
+    let surl = '';
+    for (const el of ['robotlink', 'botlink', 'ideoolink']) {
+      const rm = spage.match(new RegExp("getElementById\\('" + el + "'\\)\\.innerHTML\\s*=\\s*'([^']*)'\\s*(?:\\+\\s*\\(\\s*'([^']*)'\\s*\\)\\s*((?:\\.substring\\(\\d+\\))*))?"));
+      if (!rm) continue;
+      let out = rm[1];
+      if (rm[2]) { let d = rm[2]; const sre = /\.substring\((\d+)\)/g; let smm; while ((smm = sre.exec(rm[3] || '')) !== null) d = d.substring(parseInt(smm[1], 10)); out += d; }
+      out = out.replace(/^\/\//, 'https://').replace(/^\//, 'https:/');
+      if (/get_video\?/.test(out)) { surl = out; break; }
+    }
+    if (!surl) {
+      const sm = spage.match(/\/streamtape\.com\/(get_video\?id=[^"&]+(?:&(?:amp;)?[^"&]+)*)/);
+      if (!sm) return null;
+      surl = 'https://streamtape.com/' + sm[1].replace(/&amp;/g, '&');
+    }
+
+    return { url: surl, embed, label: (serverName || 'STP') + '·MP4' };
   }
   if (embed.includes('playmogo.com') || embed.includes('dood')) {
     // DoodStream: pass_md5 现解 MP4 直链；解不出回站内播放嗅探行（parse:1 网页播放）
@@ -771,7 +801,8 @@ async function play(reqIn) {
   // URLs are bound to that request's header fingerprint (verified live: same token
   // returns 200 with the exact embed-request headers, 403 with other combos).
   // VIP tolerates the same set (302 to its signed playlist), so one uniform header.
-  const result = { parse: 0, url, header: { 'User-Agent': UA, 'Referer': (fresh && fresh.embed) || storedEmbed || VIDSNAP + '/', 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'en-US,en;q=0.9' } };
+  const refEmbed = (fresh && fresh.embed) || storedEmbed || VIDSNAP + '/';
+  const result = { parse: 0, url, header: { 'User-Agent': UA, 'Referer': refEmbed, 'Origin': embedOrigin(refEmbed), 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'en-US,en;q=0.9' } };
   const subs = await subsP;
   if (subs && subs.length) result.subs = subs;
   return result;
