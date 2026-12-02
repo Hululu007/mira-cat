@@ -786,7 +786,7 @@ async function detail(reqIn) {
 // ---------- 播放 ----------
 // 集数id → embed 地址 (站方官方接口, 与网页按钮点击同一调用)
 async function getEmbed(epi, durl) {
-  const j = await postJson(SITE + '/api/movie/getPlayer', { id: String(epi) }, { 'Referer': durl || REFERER });
+  const j = await postJson(SITE + '/api/movie/getPlayer', { id: String(epi) }, { 'Referer': durl || REFERER, 'X-Requested-With': 'XMLHttpRequest', 'Origin': SITE });
   if (!j) return '';
   const u = t(j.data).replace(/\\\//g, '/');
   return /^https?:\/\//.test(u) ? u : '';
