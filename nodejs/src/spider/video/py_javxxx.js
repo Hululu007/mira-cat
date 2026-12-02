@@ -526,12 +526,13 @@ async function resolvePlay(detailUrl, detailHtml) {
     for (const { sc, lines } of results) {
       if (!lines.length) continue;
       const base = sc.name || ('场景' + sc.ep);
-      lines.forEach((ln, i) => eps.push({ name: lines.length > 1 ? base + '·' + ln.name : base, url: ln.url }));
+      lines.forEach((ln, i) => eps.push({ name: lines.length > 1 ? base + '·' + ln.name : base, url: ln.url, ep: sc.ep, idx: i }));
     }
     if (eps.length) return { lines: eps, referer: detailUrl };
   }
   const lines = await resolveEp(detailUrl, tsId, token, 1);
   if (!lines.length) return null;
+  lines.forEach((ln, i) => { ln.ep = 1; ln.idx = i; });
   return { lines, referer: detailUrl };
 }
 
@@ -587,7 +588,13 @@ async function detail(reqIn) {
   const eps = [];
   const resolved = await resolvePlay(detailUrl, html);
   if (resolved && resolved.lines) {
-    for (const ln of resolved.lines) eps.push(ln.name + '$' + ln.url);
+    // 集 id 用 jx token：播放时在手机出口现铸现解（站方令牌全链绑出口 IP，
+    // 详情时铸的直链到播放时常已失效/绑错出口，直出必加载失败）。
+    const slugM = detailUrl.match(/\/video\/([a-z0-9-]+)/i);
+    const slug = slugM ? slugM[1] : '';
+    for (const ln of resolved.lines) {
+      eps.push(ln.name + '$' + (slug ? ('jx:' + slug + '@@' + (ln.ep || 1) + '@@' + (ln.idx || 0)) : ln.url));
+    }
   }
   const vod = {
     vod_id: detailUrl,
@@ -610,24 +617,205 @@ async function detail(reqIn) {
   return { list: [vod] };
 }
 
+// ---- 本地代理（24jav 先例式）----
+// 站方令牌全链绑铸造出口 IP：播放时手机侧现铸 + 本地代理同出口取流，
+// 播放器只连本地地址。本地验不过（直连被墙等）时回落 Vercel 中转（单次调用内铸造+取流）。
+function jxB64url(s2) {
+  return Buffer.from(String(s2 || ''), 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function jxUnb64url(s2) {
+  return Buffer.from(String(s2 || '').replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
+}
+function jxProxyUrl(reqIn, kind, targetUrl, referer) {
+  try {
+    const server = reqIn?.server;
+    const dynamic = server?.address?.()?.dynamic || 'js2p://_WEB_';
+    const prefix = server?.prefix || ('/spider/' + KEY + '/3');
+    return `${dynamic}${prefix}/proxy/${kind}?u=${jxB64url(targetUrl)}&r=${jxB64url(referer || '')}`;
+  } catch (e) { return ''; }
+}
+async function jxFetchBytes(url, referer, range) {
+  let rorg = '';
+  try { rorg = new URL(referer).origin; } catch (e) { /* ignore */ }
+  const hd = { 'User-Agent': UA, 'Referer': referer || '', 'Accept': '*/*' };
+  if (rorg) hd['Origin'] = rorg;
+  if (range) hd['Range'] = range;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const r = await req.get(url, { headers: hd, timeout: 30000, responseType: 'arraybuffer', maxRedirects: 5, validateStatus: () => true });
+      if (r.status >= 200 && r.status < 300 && r.data) {
+        return { buf: Buffer.from(r.data), status: r.status, headers: r.headers || {}, finalUrl: (r.request && r.request.res && r.request.res.responseUrl) || url };
+      }
+    } catch (e) { /* 重试 */ }
+  }
+  return null;
+}
+function jxStripPngPrefix(buf) {
+  if (!buf || !buf.length) return buf;
+  if (buf[0] === 0x47) return buf;
+  for (let off = 0; off + 376 < buf.length; off++) {
+    if (buf[off] === 0x47 && buf[off + 188] === 0x47 && buf[off + 376] === 0x47) return buf.subarray(off);
+  }
+  return buf;
+}
+function jxRewriteM3u8(raw, playlistUrl, selfBase, referer) {
+  const isMaster = String(raw).includes('#EXT-X-STREAM-INF');
+  const lines = String(raw).split(/\r?\n/);
+  const out = lines.map((line) => {
+    const s2 = line.trim();
+    if (!s2) return line;
+    if (s2.startsWith('#')) {
+      if (s2.includes('URI="')) {
+        return line.replace(/URI="([^"]+)"/g, (m, uri) => {
+          try {
+            const abs = new URL(uri, playlistUrl).toString();
+            return `URI="${selfBase}/proxy/m3u8?u=${jxB64url(abs)}&r=${jxB64url(referer || '')}"`;
+          } catch (e) { return m; }
+        });
+      }
+      return line;
+    }
+    try {
+      const abs = new URL(s2, playlistUrl).toString();
+      if (isMaster) return `${selfBase}/proxy/m3u8?u=${jxB64url(abs)}&r=${jxB64url(referer || '')}`;
+      return `${selfBase}/proxy/${jxB64url(abs)}/${jxB64url(referer || '-')}.ts`;
+    } catch (e) { return line; }
+  });
+  return out.join('\n');
+}
+async function jxProxy(request, reply) {
+  const q = request?.query || {};
+  let uEnc = q.u || '';
+  let rEnc = q.r || '';
+  const isMp4 = String(request?.url || '').includes('/proxy/mp4');
+  if (!uEnc) {
+    const wild = request?.params && request.params['*'];
+    let segs = [];
+    if (wild) segs = String(wild).split('/').filter(Boolean);
+    else {
+      const rawPath = String((request?.raw && request.raw.url) || request?.url || '').split('?')[0];
+      const pi = rawPath.indexOf('/proxy/');
+      if (pi >= 0) segs = rawPath.slice(pi + 7).split('/').filter(Boolean);
+    }
+    if (segs.length && segs[segs.length - 1].endsWith('.ts')) segs[segs.length - 1] = segs[segs.length - 1].slice(0, -3);
+    if (segs.length) { uEnc = segs[0]; rEnc = segs[1] || ''; }
+  }
+  if (!uEnc) { reply.code(400).send('missing u'); return; }
+  let target = '';
+  let referer = '';
+  try {
+    target = jxUnb64url(uEnc);
+    referer = rEnc && rEnc !== '-' ? jxUnb64url(rEnc) : '';
+  } catch (e) { reply.code(400).send('bad u'); return; }
+  if (!/^https?:\/\//.test(target)) { reply.code(400).send('bad u'); return; }
+  const host = request.headers && request.headers.host;
+  const selfBase = host ? `http://${host}/spider/${KEY}/3` : '';
+  try {
+    if (isMp4) {
+      const range = request?.headers && request.headers.range;
+      const got = await jxFetchBytes(target, referer, range || '');
+      if (!got || !got.buf.length) { reply.redirect(target); return; }
+      reply.header('Content-Type', 'video/mp4');
+      reply.header('Accept-Ranges', 'bytes');
+      const cr = got.headers['content-range'] || got.headers['Content-Range'];
+      if (got.status === 206 && cr) {
+        reply.code(206);
+        reply.header('Content-Range', cr);
+      }
+      reply.send(got.buf);
+      return;
+    }
+    const got = await jxFetchBytes(target, referer, '');
+    if (!got || !got.buf.length) { reply.redirect(target); return; }
+    const head = got.buf.subarray(0, Math.min(got.buf.length, 16)).toString('utf8');
+    if (head.trimStart().startsWith('#EXTM3U')) {
+      reply.header('Content-Type', 'application/vnd.apple.mpegurl');
+      reply.header('Cache-Control', 'no-cache');
+      reply.send(jxRewriteM3u8(got.buf.toString('utf8'), got.finalUrl, selfBase, referer));
+      return;
+    }
+    const ts = jxStripPngPrefix(got.buf);
+    const range = request?.headers && request.headers.range;
+    const m = range ? String(range).match(/bytes=(\d+)-(\d*)/) : null;
+    reply.header('Content-Type', 'video/mp2t');
+    reply.header('Cache-Control', 'no-cache');
+    reply.header('Accept-Ranges', 'bytes');
+    if (m) {
+      const start = Math.min(parseInt(m[1], 10) || 0, ts.length);
+      const end = m[2] ? Math.min(parseInt(m[2], 10), ts.length - 1) : ts.length - 1;
+      if (start <= end) {
+        reply.code(206);
+        reply.header('Content-Range', 'bytes ' + start + '-' + end + '/' + ts.length);
+        reply.send(ts.subarray(start, end + 1));
+        return;
+      }
+    }
+    reply.send(ts);
+  } catch (e) {
+    try { reply.redirect(target); } catch (e2) { /* 已发送则忽略 */ }
+  }
+}
+
+const JX_RELAY = 'https://f4-sess-acme-a76e1.vercel.app/api/jxrelay';
 async function play(reqIn) {
   const body = reqIn?.body || {};
   let id = String(Array.isArray(body.id) ? body.id[0] : body.id || '').trim();
   if (id.includes('$')) id = id.split('$').pop();
   if (!id) return { parse: 0, url: '' };
-  const url = id;
-  const subs = subExtractCode(subNameCache.get(url) || '') ? await subSearchAll(url).catch(() => []) : [];
-  const result = {
-    parse: 0,
-    url,
-    header: {
-      'User-Agent': UA,
-      'Referer': HOST + '/',
-      'Origin': HOST,
-    },
+  const jm = id.match(/^jx:([a-z0-9-]+)@@(\d+)@@(\d+)$/i);
+  if (!jm) {
+    // 旧集 id（直链）：照样走本地代理取流
+    if (/^https?:\/\//.test(id)) {
+      const isM3u8 = /\.m3u8(\?|$)/i.test(id);
+      const pu = jxProxyUrl(reqIn, isM3u8 ? 'm3u8' : 'mp4', id, 'https://video.javxxx.me/');
+      if (pu) return { parse: 0, url: pu, header: { 'User-Agent': UA } };
+    }
+    return { parse: 0, url: '' };
+  }
+  const slug = jm[1];
+  const wantEp = parseInt(jm[2], 10) || 1;
+  const wantIdx = parseInt(jm[3], 10) || 0;
+  const detailUrl = HOST + '/video/' + slug + '/';
+  const subsP = (async () => {
+    try { return subExtractCode(slug.toUpperCase()) ? await subSearchAll('jx:' + slug) : []; } catch (e) { return []; }
+  })();
+  const attach = async (result) => {
+    const subs = await subsP;
+    if (subs && subs.length) result.subs = subs;
+    return result;
   };
-  if (subs && subs.length) result.subs = subs;
-  return result;
+  // 手机侧现铸现解
+  let line = null;
+  try {
+    const html = await getText(detailUrl, HOST + '/');
+    const resolved = html ? await resolvePlay(detailUrl, html) : null;
+    if (resolved && resolved.lines && resolved.lines.length) {
+      line = resolved.lines.find((l) => (l.ep || 1) === wantEp && (l.idx || 0) === wantIdx)
+        || resolved.lines[wantIdx] || resolved.lines[0];
+    }
+  } catch (e) { line = null; }
+  if (line && line.url) {
+    const isM3u8 = /\.m3u8(\?|$)/i.test(line.url);
+    const referer = /tapecontent\.net|streamtape\.com/i.test(line.url)
+      ? 'https://streamtape.com/' : 'https://video.javxxx.me/';
+    // 本地验活：同出口取首字节，通了才给本地代理（不通改中转）
+    const probe = await jxFetchBytes(line.url, referer, isM3u8 ? '' : 'bytes=0-1023');
+    let ok = false;
+    if (probe && probe.buf.length) {
+      if (isM3u8) ok = probe.buf.toString('utf8').includes('#EXTM3U');
+      else ok = probe.buf.length > 100 && !probe.buf.toString('utf8', 0, 20).includes('unauthorized');
+    }
+    if (ok) {
+      const pu = jxProxyUrl(reqIn, isM3u8 ? 'm3u8' : 'mp4', line.url, referer);
+      if (pu) return attach({ parse: 0, url: pu, header: { 'User-Agent': UA } });
+    }
+  }
+  // 中转兜底：Vercel 单次调用内铸造+取流
+  return attach({
+    parse: 0,
+    url: JX_RELAY + '?slug=' + encodeURIComponent(slug) + '&ep=' + wantEp + '&idx=' + wantIdx,
+    header: { 'User-Agent': UA },
+  });
 }
 
 async function search(reqIn) {
@@ -977,6 +1165,9 @@ export default function spider() {
       fastify.post('/category', category);
       fastify.post('/detail', detail);
       fastify.post('/play', play);
+      fastify.get('/proxy/*', jxProxy);
+      fastify.get('/proxy/m3u8', jxProxy);
+      fastify.get('/proxy/mp4', jxProxy);
       fastify.post('/search', search);
     },
   };
