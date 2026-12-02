@@ -452,10 +452,19 @@ async function detail(reqIn) {
     if (!rows || !rows.length) rows = await resolveEmbed(em).catch(() => []);
     allResolved.push(rows || []);
   }
-  for (const resolved of allResolved) {
-    for (const r of resolved) {
-      if (r.url) eps.push(r.label + '$' + detailUrl + '@@' + encodeURIComponent(r.embed || '') + '@@' + r.url);
-    }
+  const flat = [];
+  for (const resolved of allResolved) for (const r of resolved) if (r.url) flat.push(r);
+  const lineRank = (r) => {
+    const lb = String(r.label || '');
+    const resM = lb.match(/(\d{3,4})P/i);
+    const res = resM ? parseInt(resM[1], 10) : 0;
+    if (/minochinos/i.test(lb)) return 0 - res / 10000;
+    if (/^VS/i.test(lb)) return 10 - res / 10000;
+    return 20 - res / 10000;
+  };
+  flat.sort((a, b) => lineRank(a) - lineRank(b));
+  for (const r of flat) {
+    eps.push(r.label + '$' + detailUrl + '@@' + encodeURIComponent(r.embed || '') + '@@' + r.url);
   }
   const vod = {
     vod_id: detailUrl,
@@ -490,22 +499,48 @@ async function vsGet(url, referer, cookie, range) {
   const ck = (Array.isArray(sc) ? sc : [sc]).map((x) => String(x).split(';')[0]).filter(Boolean).join('; ');
   return { status: r.status, buf: r.data ? Buffer.from(r.data) : Buffer.alloc(0), location: (r.headers && r.headers.location) || '', cookie: ck || cookie || '', headers: r.headers || {} };
 }
+function vsIsMp4(buf, headers) {
+  if (!buf || buf.length < 12) return false;
+  if (buf.toString('latin1', 4, 8) === 'ftyp') return true;
+  const ct = String((headers && (headers['content-type'] || headers['Content-Type'])) || '');
+  if (/video\//i.test(ct) && buf[0] !== 0x3c) return true;
+  return false;
+}
+async function vsFollowMp4(url, cookie, referer) {
+  let cur = url;
+  let ck = cookie || '';
+  for (let hop = 0; hop < 6; hop++) {
+    const r = await vsGet(cur, referer, ck, 'bytes=0-1023');
+    ck = r.cookie;
+    if (r.status >= 300 && r.status < 400 && r.location) { cur = new URL(r.location, cur).href; continue; }
+    if ((r.status === 200 || r.status === 206) && vsIsMp4(r.buf, r.headers)) return cur;
+    // 中间页（HTML）：从页面里找真媒体链再跟一层
+    const txt = r.buf.toString('utf8');
+    if (txt && txt[0] === '<') {
+      const cand = txt.match(/(?:href|src)="([^"]+(?:\.mp4[^"]*|\/download\/[^"]*|token=[^"]*))"/i) ||
+        txt.match(/content="0;url=([^"]+)"/i);
+      if (cand) { cur = new URL(cand[1].replace(/&amp;/g, '&'), cur).href; continue; }
+    }
+    return '';
+  }
+  return '';
+}
 async function vsMintFinal(code, tier) {
+  const embed = 'https://vsembed.com/' + code;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const g = await vsGet('https://vsembed.com/api/download/get?s=' + code + '&t=' + encodeURIComponent(tier), 'https://vsembed.com/', '', '');
+      // 暖会话：嵌页 + stream 接口收 cookie（get 可能查会话）
+      let cookie = '';
+      try { const w1 = await vsGet(embed, 'https://popjav.in/', '', ''); cookie = w1.cookie; } catch (e) { /* 继续 */ }
+      try { const w2 = await vsGet('https://vsembed.com/api/stream?s=' + code + '&ld=1', embed, cookie, ''); cookie = w2.cookie; } catch (e) { /* 继续 */ }
+      const g = await vsGet('https://vsembed.com/api/download/get?s=' + code + '&t=' + encodeURIComponent(tier), embed, cookie, '');
+      cookie = g.cookie;
       const body = g.buf.toString('utf8');
       const hm = body && body.match(/href="([^"]+)"/);
       if (!hm) continue;
-      let url = hm[1].replace(/&amp;/g, '&');
-      let cookie = g.cookie;
-      for (let hop = 0; hop < 5; hop++) {
-        const r = await vsGet(url, 'https://vsembed.com/', cookie, 'bytes=0-1023');
-        cookie = r.cookie;
-        if (r.status >= 300 && r.status < 400 && r.location) { url = new URL(r.location, url).href; continue; }
-        if ((r.status === 200 || r.status === 206) && r.buf.length > 100) return url;
-        break;
-      }
+      const url = hm[1].replace(/&amp;/g, '&');
+      const fin = await vsFollowMp4(url, cookie, embed);
+      if (fin) return fin;
     } catch (e) { /* 重铸一轮 */ }
   }
   return '';
