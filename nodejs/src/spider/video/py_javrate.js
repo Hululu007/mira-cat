@@ -1607,15 +1607,9 @@ async function playInner(reqIn) {
         // parseMasterVariants 解析相对 URI 时会丢查询串（RFC 3986）：变体地址若无 token，补上 master 的查询串。
         if (signedVariant.indexOf('?') < 0 && rec.q) signedVariant += '?' + rec.q;
       }
-      // 直出签名变体（token 由手机出口铸造、播放同 IP）；先验播单，验不过再回落本地代理。
-      try {
-        const vr = await reqRaw(signedVariant, { 'User-Agent': UA, 'Referer': HOST + '/' }, 8000);
-        if (vr.status === 200 && vr.body && vr.body.indexOf('#EXTM3U') >= 0) target = signedVariant;
-      } catch (e) { /* 回落代理 */ }
-      if (!target) {
-        const proxied = proxyUrl(reqIn, '/proxy/m3u8', signedVariant, durl || (HOST + '/'), payload, bare);
-        if (proxied) target = proxied;
-      }
+      // 变体里的分片行是裸地址（无 token），直出必 403——一律走本地代理逐请求贴 token。
+      const proxied = proxyUrl(reqIn, '/proxy/m3u8', signedVariant, durl || (HOST + '/'), payload, bare);
+      if (proxied) target = proxied;
       // v4 修 variants：v3 返回的是 parseMasterVariants 解析出的无 token 裸 CDN 地址
       // （相对 URI 丢查询串、又没补 rec.q），直接取双双 403，且是全仓唯一把 variants
       // 放进 play() 返回的源。改成每档走蜘蛛本地代理地址（与主 url 同款、带 payload），
