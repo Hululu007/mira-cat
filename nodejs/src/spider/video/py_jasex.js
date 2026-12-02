@@ -542,7 +542,22 @@ async function resolveEmbed(embed, durl, serverName) {
     if (!sm) return null;
     return { url: 'https://streamtape.com/' + sm[1].replace(/&amp;/g, '&'), embed, label: (serverName || 'STP') + '·MP4' };
   }
-  if (embed.includes('playmogo.com') || embed.includes('dood')) return null; // captcha wall
+  if (embed.includes('playmogo.com') || embed.includes('dood')) {
+    // DoodStream: pass_md5 现解 MP4 直链；解不出回站内播放嗅探行（parse:1 网页播放）
+    const dpage = await getHtml(embed, durl);
+    const pm = dpage && dpage.match(/\/pass_md5\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+)/);
+    if (pm) {
+      const origin = embedOrigin(embed);
+      const base = await getHtml(origin + '/pass_md5/' + pm[1] + '/' + pm[2], embed);
+      if (base && /^https?:\/\//.test(base.trim())) {
+        let rnd = '';
+        const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+        for (let i = 0; i < 10; i++) rnd += chars.charAt(Math.floor(Math.random() * chars.length));
+        return { url: base.trim() + rnd + '?token=' + pm[2] + '&expiry=' + Date.now(), embed, label: (serverName || 'DST') + '·MP4' };
+      }
+    }
+    return { url: embed, embed, label: (serverName || 'DST') + '·站内播放', sniff: true };
+  }
   if (!embed.includes('luluvid.xyz') && !embed.includes('javv.xyz')) return null;
   const page = await getHtml(embed, durl);
   if (!page) return null;
@@ -584,7 +599,7 @@ async function resolveOneServer(sv, durl) {
   if (!embed) return null;
   const res = await resolveEmbed(embed, durl, sv.name);
   if (!res) return null;
-  return { url: res.url, embed: res.embed, label: res.label, server: sv.server, episode: sv.episode };
+  return { url: res.url, embed: res.embed, label: res.label, server: sv.server, episode: sv.episode, sniff: !!res.sniff };
 }
 
 async function resolveFromServers(servers, durl) {
@@ -747,6 +762,7 @@ async function play(reqIn) {
   }
   const url = fresh ? fresh.url : target;
   if (!url) return { parse: 0, url: '' };
+  if (fresh && fresh.sniff) return { parse: 1, url: fresh.embed || url };
   // 字幕按条目接：仅当标题或地址含番号才搜，否则不带 subs 键
   const title = subNameCache.get(durl) || '';
   const code = subExtractCode(title) || subExtractCode(durl);
