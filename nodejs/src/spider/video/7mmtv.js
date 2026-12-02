@@ -726,7 +726,7 @@ async function probeEmbedViable(embed, referer) {
     const html = await fetchText(embed, referer, 12000);
     if (html) {
       const links = extractEmbedLinks(unpackPacker(html) || html);
-      viable = !!links.hls4;
+      viable = Object.keys(links).length ? !!(links.hls4 || links.hls3 || links.hls2 || links.hls1) : true;
       tierCache.set(embed, viable);
       if (tierCache.size > 300) tierCache.clear();
     }
@@ -1012,8 +1012,40 @@ async function play(reqIn) {
     return subAttach({ parse: 0, url: wurl, header: { 'User-Agent': UA, 'Referer': from } }, subsP);
   }
   if (embed) {
-    // DO (DoodStream Turnstile 门禁) / SP (站方 play.php): 无可验证的
-    // 直取链, 交 WebView 嗅探作最后兜底
+    // SP: play.php 内含直链 m3u8（带 size 档位），现取现解
+    if (/play\.php/.test(embed)) {
+      try {
+        const spHtml = await fetchText(embed, from, 15000);
+        const srcs = [];
+        const sre = /\{\s*src:\s*'([^']+\.m3u8[^']*)'[^}]*?size:\s*(\d+)/g;
+        let sm2;
+        while ((sm2 = sre.exec(spHtml || ''))) srcs.push({ url: sm2[1].replace(/\\\//g, '/'), h: parseInt(sm2[2], 10) });
+        if (srcs.length) {
+          srcs.sort((a, b) => b.h - a.h);
+          const hi = srcs.filter(x => x.h >= 720);
+          const pick = (hi.length ? hi : srcs)[0];
+          return subAttach({ parse: 0, url: pick.url, header: { 'User-Agent': UA, 'Referer': embed } }, subsP);
+        }
+      } catch (e) { /* 落回嗅探 */ }
+    }
+    // DO: DoodStream pass_md5 现解
+    if (/dood|playmogo|d000d|d0000/i.test(embed)) {
+      try {
+        const eh = await fetchText(embed, from, 15000);
+        const pm = String(eh || '').match(/\/pass_md5\/([^\s"'\\]+)/);
+        if (pm) {
+          const origin = embed.replace(/^(https?:\/\/[^/]+).*/, '$1');
+          const base = await fetchText(origin + '/pass_md5/' + pm[1], embed, 15000);
+          if (base && /^https?:\/\//.test(base.trim())) {
+            const tokPart = pm[1].split('/').pop();
+            const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+            let rnd = '';
+            for (let ri = 0; ri < 10; ri++) rnd += chars.charAt(Math.floor(Math.random() * chars.length));
+            return subAttach({ parse: 0, url: base.trim() + rnd + '?token=' + tokPart + '&expiry=' + Date.now(), header: { 'User-Agent': UA, 'Referer': embed } }, subsP);
+          }
+        }
+      } catch (e) { /* 落回嗅探 */ }
+    }
     return subAttach({ parse: 1, jx: 0, url: embed, header: { 'User-Agent': UA, 'Referer': from } }, subsP);
   }
   return subAttach({ parse: 1, jx: 0, url: from, header: { 'User-Agent': UA, 'Referer': REFERER } }, subsP);
