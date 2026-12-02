@@ -580,6 +580,27 @@ let SX_STAGE = '';
 const SX_EMBED_CACHE = new Map();
 function sxStage(x) { SX_STAGE = x; }
 
+// 用已有详情页 html+cookie 发一次 ajax（探针与 ajaxEmbed 共用，省一次取页）
+async function ajaxWithHtml(html, cookie, durl, epName) {
+  let origin = '';
+  try { origin = new URL(durl).origin; } catch (e) { return ''; }
+  if (!html) { sxStage('NO_HTML'); return ''; }
+  const { pt, pk } = tokensOf(html);
+  const { filmId, episodes } = extractPlayerInfo(html);
+  if (!pt) { sxStage('NO_PT'); return ''; }
+  if (!filmId) { sxStage('NO_FILM'); return ''; }
+  if (!episodes.length) { sxStage('NO_EP'); return ''; }
+  let ep = null;
+  if (epName && epName !== '0') {
+    ep = episodes.find((x) => t(x.name).toUpperCase() === String(epName).toUpperCase()) || null;
+  }
+  if (!ep) ep = episodes[0];
+  if (!ep) return '';
+  const em = await postAjaxPlayer(origin, filmId, ep.episode, pt, pk, cookie, durl);
+  if (em) { SX_EMBED_CACHE.set(durl + '@' + ep.name, { embed: em, ts: Date.now() }); return em; }
+  return '';
+}
+
 // v12（2026-11-23）：设备侧 ajax 为主（见上注）；Worker /ajax 仅作回落。
 async function ajaxEmbed(durl, epName) {
   let origin = '';
@@ -678,20 +699,16 @@ async function detail(reqIn) {
     if (ogm) pic = ogm[1];
   }
 
-  // 诊断探针：详情打开时先跑一次 ajax 拿嵌页并缓存（play 直接复用），阶段写 remarks
+  // 诊断探针（轻量版）：复用详情页 html+cookie 只发一次 ajax POST 拿嵌页并缓存，
+  // 不再重取详情页、不再探 XFS（详情打开瞬间请求太密会打挂用户 VPN）。
   let probeRemark = '';
   try {
     const firstLine = (lineEpisodes(html, durl).split('#')[0] || '').split('$')[0] || '0';
-    const pem = await ajaxEmbed(durl, firstLine);
+    const pem = await ajaxWithHtml(html, det0.cookie || '', durl, firstLine);
     if (pem) {
       let ph = '';
       try { ph = new URL(pem).hostname; } catch (e) { /* ignore */ }
-      probeRemark = '诊断:EMBED_OK ' + ph;
-      if (isF4HostSafe(pem)) probeRemark += ' F4';
-      else {
-        const xd = await resolveXfsDirect(pem, durl);
-        probeRemark += xd ? ' XFS_OK' : ' XFS_FAIL';
-      }
+      probeRemark = '诊断:EMBED_OK ' + ph + (isF4HostSafe(pem) ? ' F4' : '');
     } else {
       probeRemark = '诊断:' + (SX_STAGE || 'FAIL');
     }
