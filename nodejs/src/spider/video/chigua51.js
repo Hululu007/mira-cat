@@ -88,15 +88,10 @@ function b64url51(s) {
 function proxyImgUrl(imgUrl) {
   if (!imgUrl) return '';
   if (/workers\.dev/i.test(imgUrl)) return imgUrl;
+  // 2026-12-03：本地 js2p 图片代理在真机图片加载器里取不到图（全白），
+  // REX 直连 Worker /img 已真机证实正常——猫源改同款直连 Worker 解密代理。
   if (/pic\.[a-z0-9]+\.cn/i.test(imgUrl)) {
-    try {
-      const server = LAST_REQ?.server;
-      const dynamic = server?.address?.()?.dynamic || 'js2p://_WEB_';
-      const prefix = server?.prefix || ('/spider/' + KEY + '/3');
-      return `${dynamic}${prefix}/img?u=${b64url51(imgUrl)}`;
-    } catch (e) {
-      return IMG_PROXY + encodeURIComponent(imgUrl);
-    }
+    return IMG_PROXY + encodeURIComponent(imgUrl);
   }
   return imgUrl;
 }
