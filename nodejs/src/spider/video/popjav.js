@@ -318,17 +318,18 @@ async function resolveVsembed(embedUrl) {
     const code = m[1];
     let tiers = ['1080p', '720p'];
     try {
-      const tj = await fetchText('https://vsembed.com/api/download/tiers?s=' + code, 10000);
+      const tj = await fetchHtml('https://vsembed.com/api/download/tiers?s=' + code, 10000);
       const j = JSON.parse(tj);
       const arr = (j && j.data && j.data.tiers) || [];
       if (arr.length) tiers = arr.map((x) => String(x.file)).filter(Boolean);
     } catch (e) { /* default tiers */ }
-    const got = await Promise.all(tiers.map(async (t) => {
-      const body = await fetchText('https://vsembed.com/api/download/get?s=' + code + '&t=' + encodeURIComponent(t), 10000);
+    const out = [];
+    for (const t of tiers) {
+      const body = await fetchHtml('https://vsembed.com/api/download/get?s=' + code + '&t=' + encodeURIComponent(t), 10000);
       const hm = body && body.match(/href="([^"]+)"/);
-      return hm ? { label: 'VS ' + t.replace('p', 'P'), url: hm[1].replace(/&amp;/g, '&'), embed: embedUrl } : null;
-    }));
-    return got.filter(Boolean);
+      if (hm) out.push({ label: 'VS ' + t.replace('p', 'P'), url: hm[1].replace(/&amp;/g, '&'), embed: embedUrl });
+    }
+    return out;
   } catch (e) { return []; }
 }
 
@@ -407,11 +408,13 @@ async function detail(reqIn) {
   // 播放：解出嵌页，逐个解析成真地址；解析失败的线路直接省略。
   const embeds = extractEmbeds(html);
   const eps = [];
-  const allResolved = await Promise.all(embeds.map((em) => resolveEmbed(em).catch(() => [])));
-  for (const resolved of allResolved) {
-    for (const r of resolved) {
-      if (r.url) eps.push(r.label + '$' + detailUrl + '@@' + encodeURIComponent(r.embed || '') + '@@' + r.url);
-    }
+  for (const em of embeds) {
+    try {
+      const resolved = await resolveEmbed(em);
+      for (const r of resolved) {
+        if (r.url) eps.push(r.label + '$' + detailUrl + '@@' + encodeURIComponent(r.embed || '') + '@@' + r.url);
+      }
+    } catch (e) { /* 该线路跳过 */ }
   }
   const vod = {
     vod_id: detailUrl,
