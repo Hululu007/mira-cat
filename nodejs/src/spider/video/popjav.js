@@ -234,7 +234,9 @@ async function resolveStreamtape(embedUrl) {
 // minochinos（VidHide 系）嵌页 -> m3u8：解包取 links.hls2（真 m3u8，
 // asn 令牌绑取页 IP——蜘蛛在设备上取页，与播放器同 IP）优先，hls3 兜底。
 async function resolveMinochinos(embedUrl) {
-  const html = await fetchHtml(embedUrl, 12000);
+  const idm0 = String(embedUrl || '').match(/\/v\/([A-Za-z0-9]+)/);
+  let html = idm0 ? await fetchHtml('https://callistanise.com/v/' + idm0[1], 15000) : '';
+  if (!html || !html.includes('eval(function')) html = await fetchHtml(embedUrl, 15000);
   if (!html) return '';
   const up = unpackPacked(html) || html;
   const idm = String(embedUrl || '').match(/\/v\/([A-Za-z0-9]+)/);
