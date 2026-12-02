@@ -237,13 +237,23 @@ async function resolveMinochinos(embedUrl) {
   const html = await fetchHtml(embedUrl, 12000);
   if (!html) return '';
   const up = unpackPacked(html) || html;
-  const hls2 = (up.match(/"hls2"\s*:\s*"([^"]+)"/) || [])[1] || '';
-  const hls3 = (up.match(/"hls3"\s*:\s*"([^"]+)"/) || [])[1] || '';
+  const idm = String(embedUrl || '').match(/\/v\/([A-Za-z0-9]+)/);
+  const finalEmbed = idm ? 'https://callistanise.com/v/' + idm[1] : embedUrl;
+  const abs = (u) => {
+    u = String(u || '').replace(/\\\//g, '/').replace(/\\u0026/g, '&');
+    if (!u) return '';
+    if (/^https?:\/\//i.test(u)) return u;
+    if (u.startsWith('/')) return 'https://callistanise.com' + u;
+    return 'https://callistanise.com/' + u;
+  };
   const cands = [];
-  if (hls2) cands.push(hls2);
-  if (hls3 && hls3 !== hls2) cands.push(hls3);
+  const add = (u) => { const a = abs(u); if (a && !cands.includes(a)) cands.push(a); };
+  add((up.match(/"hls3"\s*:\s*"([^"]+)"/) || [])[1]);
+  add((up.match(/"hls4"\s*:\s*"([^"]+)"/) || [])[1]);
+  add((up.match(/"hls2"\s*:\s*"([^"]+)"/) || [])[1]);
+  if (!cands.length) add((up.match(/"file"\s*:\s*"([^"]*(?:master\.m3u8|master\.txt)[^"]*)"/) || [])[1]);
   for (const c of cands) {
-    const text = await fetchMasterText(c, embedUrl);
+    const text = await fetchMasterText(c, finalEmbed);
     if (text && text.includes('#EXTM3U')) return c;
   }
   return cands[0] || '';
@@ -426,7 +436,7 @@ async function play(reqIn) {
     parse: 0,
     url,
     header: embed
-      ? { 'User-Agent': UA, Referer: embed, Origin: (() => { try { return new URL(embed).origin; } catch (e) { return HOST; } })() }
+      ? (() => { const fe = /minochinos\.com\/v\/([A-Za-z0-9]+)/.test(embed) ? 'https://callistanise.com/v/' + embed.match(/minochinos\.com\/v\/([A-Za-z0-9]+)/)[1] : embed; return { 'User-Agent': UA, Referer: fe, Origin: (() => { try { return new URL(fe).origin; } catch (e) { return HOST; } })() }; })()
       : { 'User-Agent': UA, Referer: durl || HOST + '/', Origin: HOST },
   };
   if (subs && subs.length) result.subs = subs;
