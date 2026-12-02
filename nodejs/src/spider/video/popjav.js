@@ -239,7 +239,7 @@ function extractEmbeds(html) {
 // 修前 streamtape + minochinos 1080p 都能播，故把 streamtape 线加回来。
 // 注：三部抽查片的 /v/ 页曾 404，但用户实测修前能播，以用户真机为准。）
 async function resolveStreamtape(embedUrl) {
-  const html = await fetchHtml(embedUrl, 12000);
+  const html = await fetchHtml(embedUrl, 8000);
   if (!html) return '';
   const m = html.match(/get_video\?id=[^"'&\s]+&expires=\d+&ip=[^"'&\s]+&token=[^"'&\s]+/);
   if (!m) return '';
@@ -250,8 +250,8 @@ async function resolveStreamtape(embedUrl) {
 // asn 令牌绑取页 IP——蜘蛛在设备上取页，与播放器同 IP）优先，hls3 兜底。
 async function resolveMinochinos(embedUrl) {
   const idm0 = String(embedUrl || '').match(/\/v\/([A-Za-z0-9]+)/);
-  let html = idm0 ? await fetchHtml('https://callistanise.com/v/' + idm0[1], 15000) : '';
-  if (!html || !html.includes('eval(function')) html = await fetchHtml(embedUrl, 15000);
+  let html = idm0 ? await fetchHtml('https://callistanise.com/v/' + idm0[1], 8000) : '';
+  if (!html || !html.includes('eval(function')) html = await fetchHtml(embedUrl, 8000);
   if (!html) return '';
   const up = unpackPacked(html) || html;
   const idm = String(embedUrl || '').match(/\/v\/([A-Za-z0-9]+)/);
@@ -269,9 +269,9 @@ async function resolveMinochinos(embedUrl) {
   add((up.match(/"hls4"\s*:\s*"([^"]+)"/) || [])[1]);
   add((up.match(/"hls2"\s*:\s*"([^"]+)"/) || [])[1]);
   if (!cands.length) add((up.match(/"file"\s*:\s*"([^"]*(?:master\.m3u8|master\.txt)[^"]*)"/) || [])[1]);
-  for (const c of cands) {
-    const text = await fetchMasterText(c, finalEmbed);
-    if (text && text.includes('#EXTM3U')) return c;
+  const candTexts = await poolMap(cands.slice(0, 3), 3, (cc) => fetchMasterText(cc, finalEmbed));
+  for (let i = 0; i < candTexts.length; i++) {
+    if (candTexts[i] && candTexts[i].includes('#EXTM3U')) return cands[i];
   }
   return cands[0] || '';
 }
@@ -315,7 +315,7 @@ async function fetchMasterText(url, embedUrl) {
     const origin = (() => { try { return new URL(embedUrl).origin; } catch (e) { return HOST; } })();
     const r = await req.get(url, {
       headers: { 'User-Agent': UA, Accept: '*/*', Referer: embedUrl, Origin: origin },
-      timeout: 10000,
+      timeout: 8000,
       responseType: 'text',
       transformResponse: [(d) => d],
     });
@@ -413,7 +413,7 @@ async function detail(reqIn) {
   const id = String(Array.isArray(body.id) ? body.id[0] : body.id || '').trim();
   if (!id) return { list: [] };
   const detailUrl = absUrl(id);
-  const html = await fetchHtml(detailUrl);
+  const html = await fetchHtml(detailUrl, 12000);
   if (!html) return { list: [] };
   const $ = cheerio.load(html);
   const name = cleanText($('h1').first().text()) || cleanText($('title').text());
