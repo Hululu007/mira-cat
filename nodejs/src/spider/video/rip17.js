@@ -100,13 +100,38 @@ async function timedFetchText(url, headers, timeoutMs) {
 }
 
 // 取页面 HTML: 框架 req 优先，fetch 兜底
+const SITE_FETCH = 'https://site-fetch.li768435813.workers.dev';
+function looksReal(s) {
+  return !!s && s.length > 300 && !/Your request was blocked|Just a moment|Checking your browser|Attention Required|cf-challenge/i.test(s);
+}
 async function getHtml(url, timeoutMs) {
   const headers = { 'User-Agent': UA, 'Referer': REFERER, 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' };
-  try {
-    const { data, status } = await req.get(url, { headers, timeout: timeoutMs || 15000 });
-    if (status === 200 && typeof data === 'string' && data) return data;
-  } catch (e) { /* 换 fetch */ }
-  return timedFetchText(url, headers, timeoutMs || 15000);
+  const legs = [
+    (async () => { try { const { data, status } = await req.get(url, { headers, timeout: timeoutMs || 15000 }); return (typeof data === 'string' && data) ? data : ''; } catch (e) { return ''; } })(),
+    (async () => { try { return await timedFetchText(SITE_FETCH + '/?u=' + encodeURIComponent(url), headers, 20000); } catch (e) { return ''; } })(),
+    (async () => { try { return await timedFetchText('https://r.jina.ai/' + url, { ...headers, 'x-respond-with': 'html' }, 20000); } catch (e) { return ''; } })(),
+  ];
+  const settled = await Promise.all(legs.map(p => Promise.resolve(p).then(v => v).catch(() => '')));
+  for (const v of settled) { if (looksReal(v)) return v; }
+  return settled[0] || '';
+}
+function extractPlayerAaaa(html) {
+  const src = String(html || '');
+  const i = src.indexOf('player_aaaa');
+  if (i < 0) return null;
+  const j = src.indexOf('{', i);
+  if (j < 0) return null;
+  let depth = 0, inStr = false, esc = false;
+  for (let k = j; k < src.length; k++) {
+    const c = src[k];
+    if (esc) { esc = false; continue; }
+    if (c === '\\') { esc = true; continue; }
+    if (c === '"') { inStr = !inStr; continue; }
+    if (inStr) continue;
+    if (c === '{') depth++;
+    else if (c === '}') { depth--; if (depth === 0) { try { return JSON.parse(src.slice(j, k + 1)); } catch (e) { return null; } } }
+  }
+  return null;
 }
 
 // 站方列表改 AJAX（/index.php/ajax/data.html），HTML 页已无卡片
@@ -293,7 +318,8 @@ async function play(reqIn) {
   const purl = fixUrl(id);
   const html = await getHtml(purl, 12000);
   if (!html) return subAttach({ parse: 1, jx: 0, url: purl, header: { 'User-Agent': UA, 'Referer': REFERER } }, subsP);
-  const dm = html.match(/var\s+player_aaaa\s*=\s*(\{[\s\S]*?\})\s*<\/script>/) || html.match(/var\s+player_aaaa\s*=\s*(\{[^{}]*\})/);
+  const pd0 = extractPlayerAaaa(html);
+  const dm = pd0 ? [null, JSON.stringify(pd0)] : null;
   if (!dm) return subAttach({ parse: 1, jx: 0, url: purl, header: { 'User-Agent': UA, 'Referer': REFERER } }, subsP);
   let pd = null;
   try { pd = JSON.parse(dm[1]); } catch (e) { /* fallthrough */ }
