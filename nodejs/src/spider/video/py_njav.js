@@ -112,6 +112,61 @@ async function getHtml(url, referer) {
   return '';
 }
 
+// 手动跟跳取页（照 REX 1.0.10 真机证实形状：逐跳 UA+Referer、状态>=400 停、
+// 最后 site-fetch 腿）。axios 自动跟跳在真机铸造链上失败时用这条。
+async function getHtmlManual(url, referer) {
+  let cur = url;
+  for (let hop = 0; hop < 4; hop++) {
+    let r = null;
+    try {
+      r = await req.get(cur, {
+        headers: { 'User-Agent': UA, 'Referer': referer || HOST + '/' },
+        timeout: 20000, responseType: 'text', transformResponse: [(d) => d],
+        validateStatus: () => true, maxRedirects: 0,
+      });
+    } catch (e) { r = null; }
+    if (!r) break;
+    const data = r.data != null ? String(r.data) : '';
+    const hh = r.headers || {};
+    const loc = hh.location || hh.Location || '';
+    if (loc && (r.status === 301 || r.status === 302 || r.status === 303 || r.status === 307 || r.status === 308 || data.length < 200)) {
+      try { cur = new URL(loc, cur).toString(); } catch (e) { break; }
+      continue;
+    }
+    if (r.status && r.status >= 400) break;
+    if (data) { LAST_FINAL_URL = cur; return data; }
+    break;
+  }
+  try {
+    const r2 = await req.get('https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(cur), {
+      headers: { 'User-Agent': UA, 'Referer': referer || HOST + '/' },
+      timeout: 20000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true,
+    });
+    if (r2 && r2.status === 200 && r2.data && String(r2.data).length > 200) return String(r2.data);
+  } catch (e) {}
+  return '';
+}
+
+// njav 中转兜底：helvid token 绑铸造出口 /24，中转单次调用内铸造+取播单+取分片
+// 同出口完成（2026-12-03 实测 master/分片均通）。直连铸造失败时才走。
+const NJAV_RELAY = 'https://f4-sess-acme-a76e1.vercel.app/api/njav';
+async function relayTiers(slug) {
+  try {
+    const r = await req.get(NJAV_RELAY + '?slug=' + encodeURIComponent(slug), {
+      headers: { 'User-Agent': UA }, timeout: 25000, responseType: 'text',
+      transformResponse: [(d) => d], validateStatus: () => true,
+    });
+    if (!r || r.status !== 200 || !r.data) return [];
+    const j = JSON.parse(String(r.data));
+    const tiers = (j && j.tiers) || [];
+    return tiers.map((v) => ({
+      label: v.label,
+      url: NJAV_RELAY + '?slug=' + encodeURIComponent(slug) + '&label=' + encodeURIComponent(v.label) + (v.alt ? '&alt=1' : ''),
+      relay: true,
+    }));
+  } catch (e) { return []; }
+}
+
 // 取 master：只带 iPhone UA，不要 Referer（2026-11-16 实测：无 Referer 200；
 // 桌面 UA 一律 403；helvid 按签名 d=apple 验 UA 类别）。
 async function getMaster(url, referer) {
@@ -213,9 +268,14 @@ async function mint(slug) {
   const vv = await getHtml(HOST + '/vv/' + slug, detailUrl);
   const jmM = /"(\/jm\/[A-Za-z0-9+/=]+)"/.exec(vv);
   if (!jmM) return null;
-  const play = await getHtml(HOST + jmM[1], HOST + '/vv/' + slug);
+  let play = await getHtml(HOST + jmM[1], HOST + '/vv/' + slug);
+  const mRe = () => /"m3u8"\s*:\s*"([^"]+)"/.exec(play) || /file\s*:\s*"([^"]+\.m3u8[^"]*)"/.exec(play) || /(https?:\\?\/\\?\/[^\s"']+\.m3u8[^\s"']*)/.exec(play);
+  let mM = mRe();
+  if (!mM) {
+    play = await getHtmlManual(HOST + jmM[1], HOST + '/vv/' + slug);
+    mM = mRe();
+  }
   const playPage = LAST_FINAL_URL || (HOST + jmM[1]);
-  const mM = /"m3u8"\s*:\s*"([^"]+)"/.exec(play) || /file\s*:\s*"([^"]+\.m3u8[^"]*)"/.exec(play) || /(https?:\\?\/\\?\/[^\s"']+\.m3u8[^\s"']*)/.exec(play);
   if (!mM) return null;
   const aM = /"alternate720"\s*:\s*"([^"]*)"/.exec(play);
   const res = {
@@ -233,10 +293,18 @@ async function mint(slug) {
 // 现铸现解档位：{ tiers: [{label, url}], alt }；取不到 master 时 tiers 为空。
 async function resolveTiers(slug) {
   const minted = await mint(slug);
-  if (!minted) return { tiers: [], alt: '' };
-  const masterText = await getMaster(minted.u, minted.play || '');
-  const tiers = parseMaster(masterText, minted.u);
-  return { tiers, alt: minted.alt || '', play: minted.play || '' };
+  if (minted) {
+    const masterText = await getMaster(minted.u, minted.play || '');
+    const tiers = parseMaster(masterText, minted.u);
+    if (tiers.length || minted.alt) return { tiers, alt: minted.alt || '', play: minted.play || '' };
+    // master 是单流媒体播单（无变体）：主链本身即正片线（照 REX _linesFromMint）。
+    if (masterText && masterText.indexOf('#EXTINF') >= 0) {
+      return { tiers: [{ label: '正片', url: minted.u }], alt: minted.alt || '', play: minted.play || '' };
+    }
+  }
+  const rt = await relayTiers(slug);
+  if (rt.length) return { tiers: rt, alt: '', play: '' };
+  return { tiers: [], alt: '' };
 }
 
 function parseSlug(raw) {
@@ -396,6 +464,8 @@ async function play(reqIn) {
     return { parse: 1, url: durl };
   }
   let url = '';
+  const relayHit = resolved.tiers.find((v) => v.relay && v.label.toUpperCase() === want) || resolved.tiers.find((v) => v.relay);
+  if (relayHit) return { parse: 0, url: relayHit.url, header: { 'User-Agent': UA } };
   if (want === 'ALT') {
     url = resolved.alt || (resolved.tiers.length ? resolved.tiers[0].url : '');
   } else if (want === 'BEST') {
