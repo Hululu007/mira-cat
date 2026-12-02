@@ -834,7 +834,18 @@ async function sxProxy(request, reply) {
     reply.header('Content-Type', 'application/vnd.apple.mpegurl').code(200).send(out);
     return;
   }
-  reply.header('Content-Type', 'video/mp2t').code(200).send(got.buf);
+  // StreamHG 系分片常带假 PNG 头（70 字节小 PNG 后接真 TS）：剥头只回纯 TS，
+  // 原生播放器啃 PNG 头会一直转圈（Worker /s 同款处理）。
+  let outBuf = got.buf;
+  if (outBuf.length >= 1024 && outBuf[0] === 0x89 && outBuf[1] === 0x50 && outBuf[2] === 0x4e && outBuf[3] === 0x47) {
+    for (let off = 1; off < 1024; off++) {
+      if (outBuf[off] === 0x47 && outBuf[off + 188] === 0x47 && outBuf[off + 376] === 0x47 && outBuf[off + 564] === 0x47) {
+        outBuf = outBuf.slice(off);
+        break;
+      }
+    }
+  }
+  reply.header('Content-Type', 'video/mp2t').code(200).send(outBuf);
 }
 
 async function play(reqIn) {
@@ -857,7 +868,7 @@ async function play(reqIn) {
   function isF4Host(u) {
   let host = '';
   try { host = new URL(u).hostname; } catch (e) { /* ignore */ }
-  return /f4scdn\.com|f4jav\.xyz|f4splay\.vip/i.test(host || '');
+  return /f4scdn\.com|f4jav\.xyz|f4splay\.vip|f4stream\.com/i.test(host || '');
 }
 
 // v11（2026-11-23）：/resolve 已死，改走 Worker /ajax（见 ajaxEmbed）。
