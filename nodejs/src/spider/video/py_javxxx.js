@@ -727,14 +727,14 @@ async function detail(reqIn) {
     vod_play_from: NAME,
     vod_play_url: eps.join('#'),
   };
-  // 字幕：只有含可抽番号才预热（不 await）
+  // 字幕：只有含可抽番号才预热（不 await）；预热键与 play 查询键一致（jx:<slug>），播放直接命中缓存
   const subUrls = eps.map((e) => e.split('$').pop()).filter(Boolean);
   for (const u of subUrls) subCacheName(u, name);
+  const subSlug = (String(detailUrl || '').match(/\/video\/([a-z0-9-]+)/i) || [])[1] || '';
+  if (subSlug) subCacheName('jx:' + subSlug, name);
   if (subUrls.length && subExtractCode(name || code)) {
     (async () => {
-      for (const u of subUrls) {
-        try { await subSearchAll(u); } catch (e) {}
-      }
+      try { await subSearchAll(subSlug ? 'jx:' + subSlug : subUrls[0]); } catch (e) {}
     })().catch(() => {});
   }
   return { list: [vod] };
