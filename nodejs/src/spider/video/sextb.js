@@ -727,16 +727,20 @@ async function detail(reqIn) {
     crossEmbeds(durl, '').catch(() => {});
     return { list: [vod0] };
   }
-  const det0 = await fetchDetailDirect(durl);
-  if (det0.html) html = det0.html;
-  else {
-    // 直连已试过两域名：只补一次 jina 单腿（15 秒），不再走 getHtml 的多轮重试（详情超时根因）
-    try {
-      const hosts = hostOrder(durl);
-      const jinaUrl = 'https://r.jina.ai/' + hosts[0] + pathOf(durl);
-      const jr = await req.get(jinaUrl, { headers: { 'User-Agent': UA, 'x-respond-with': 'html' }, timeout: 8000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
-      if (jr && jr.status === 200 && typeof jr.data === 'string' && !isBlockedPage(jr.data) && jr.data.length > 5000) html = jr.data;
-    } catch (e) { /* 走兜底 */ }
+  // 快速判定：单跳 4 秒直连（不暖会话、不走 jina）——撞墙立刻回兜底详情，线路秒出；
+  // 判定缓存 10 分钟，期内详情零请求。站方解除验证后首开即恢复完整详情。
+  try {
+    const qr = await req.get(durl, { headers: pageHeaders(durl), timeout: 4000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true, maxRedirects: 0 });
+    if (qr && qr.status === 200 && typeof qr.data === 'string' && qr.data.length > 5000 && !isBlockedPage(qr.data)) {
+      html = qr.data;
+      SX_DIR = 'DIR';
+    } else {
+      SX_DIR = 'sextb.cc:' + (qr ? qr.status : 0) + ':' + (qr && typeof qr.data === 'string' ? qr.data.length : 0);
+      SX_BLOCKED_UNTIL = Date.now() + 600000;
+    }
+  } catch (e) {
+    SX_DIR = 'EXC';
+    SX_BLOCKED_UNTIL = Date.now() + 120000;
   }
   if (!html) {
     // 取不到详情 HTML（直连挑战页 + jina 挑战页）：立即回兜底详情，播放走 WebView 嗅探
