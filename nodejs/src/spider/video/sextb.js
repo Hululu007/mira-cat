@@ -387,39 +387,19 @@ async function category(reqIn) {
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   const cat = catOf(tid);
   if (cat.type_id === 'latest') {
-    // v16 (2026-12-03)：第 1 页改回首页（站方真正的最新流），不再用三大分类合并。
-    // 三大分类合并是之前为修翻页（首页 /pg-N 404）引入的，但它拼出来的是合成列表，
-    // 与站方首页最新、与 REX 的最新对不上，用户反馈看着不像 sextb 的内容。
-    // 第 2 页起首页 /pg-N 仍 404，继续用三大分类合并保翻页。
-    if (page === 1) {
-      const html = await getHtml(SITE + '/').catch(() => '');
-      const list = html ? parseCards(html).slice(0, 30) : [];
-      for (const it of list.slice(0, 8)) {
-        const u = it && it.vod_id ? (/^https?:\/\//.test(it.vod_id) ? it.vod_id : fixUrl(it.vod_id)) : '';
-        if (u) crossEmbeds(u, '').catch(() => {});
-      }
-      return { page: 1, pagecount: 2, limit: 30, total: list.length, list };
+    // v17 (2026-12-03)：最新只取站方首页，不再拼接。用户问：第二页能不能不拼接、
+    // 刷新就看最新——可以。首页无分页（/pg-N 404），故最新只有第 1 页；
+    // 翻页（page>1）返回空，用户下拉刷新即重新取首页最新。
+    if (page > 1) {
+      return { page, pagecount: 1, limit: 30, total: 0, list: [] };
     }
-    // 首页无分页地址（/pg-N 404），第 2 页起用三大分类同页合并：有码+无码+素人并行取、交错去重
-    const cats = [catOf('censored'), catOf('uncensored'), catOf('amateur')];
-    const htmls = await Promise.all(cats.map(c => getHtml(catUrl(c, page)).catch(() => '')));
-    const per = htmls.map(h => (h ? parseCards(h) : []));
-    const merged = [];
-    const seen = new Set();
-    const maxLen = Math.max(per[0].length, per[1].length, per[2].length);
-    for (let i = 0; i < maxLen; i++) {
-      for (const arr of per) {
-        const it = arr[i];
-        const key = it && (it.vod_id || it.vod_name);
-        if (it && key && !seen.has(key)) { seen.add(key); merged.push(it); }
-      }
-    }
-    for (const it of merged.slice(0, 8)) {
+    const html = await getHtml(SITE + '/').catch(() => '');
+    const list = html ? parseCards(html).slice(0, 30) : [];
+    for (const it of list.slice(0, 8)) {
       const u = it && it.vod_id ? (/^https?:\/\//.test(it.vod_id) ? it.vod_id : fixUrl(it.vod_id)) : '';
       if (u) crossEmbeds(u, '').catch(() => {});
     }
-    const pc = Math.max(...htmls.map(h => (h ? parsePagecount(h) : 1)), merged.length ? page + 1 : page);
-    return { page, pagecount: pc, limit: 30, total: merged.length, list: merged };
+    return { page: 1, pagecount: 1, limit: 30, total: list.length, list };
   }
   return buildList(catUrl(cat, page), page, 30);
 }
