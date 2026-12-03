@@ -1165,11 +1165,14 @@ async function play(reqIn) {
   }
 
   const ep0 = hint || '0';
-  let out = await tryResolve(ep0);
-  if (out) return out;
+  // 详情探针已证直取被 CF JS 验证拦（DIR 403）时，ajax 链必败，直接嗅探省时间
+  if (!/403/.test(SX_DIR || '')) {
+    let out = await tryResolve(ep0);
+    if (out) return out;
+  }
   // 指定线路解不出时回落默认线（ep=0）再试一次；已是默认线则不再重试
   // （同一调用必定同果；Worker 内部已在 E_TOK/E_SID 时重取重试过一次）。
-  if (ep0 !== '0') {
+  if (ep0 !== '0' && !/403/.test(SX_DIR || '')) {
     out = await tryResolve('0');
     if (out) return out;
   }
@@ -1177,9 +1180,12 @@ async function play(reqIn) {
   try {
     const sniffer = await reqIn.server.messageToDart({
       action: 'sniff',
-      opt: { url: durl, timeout: 25000, rule: 'http((?!http).){12,}?\\.(m3u8|mp4)' },
+      opt: { url: durl, timeout: 40000, rule: 'http((?!http).){12,}?\\.(m3u8|mp4)' },
     });
     if (sniffer && sniffer.url) {
+      let shost = '';
+      try { shost = new URL(sniffer.url).hostname; } catch (e) { /* ignore */ }
+      sxStage('SNIFF_OK:' + shost);
       const sref = (sniffer.headers && (sniffer.headers['referer'] || sniffer.headers['Referer'])) || durl;
       if (/\.m3u8/i.test(sniffer.url)) {
         const pu = proxyPlayUrl(reqIn, sniffer.url, sref);
@@ -1187,7 +1193,8 @@ async function play(reqIn) {
       }
       return subAttach({ parse: 0, url: sniffer.url, header: { 'User-Agent': UA, 'Referer': sref } }, subsP);
     }
-  } catch (e) { /* 嗅探失败回空 */ }
+    sxStage('SNIFF0');
+  } catch (e) { sxStage('SNIFF_EXC'); }
   return { parse: 0, url: '' };
 }
 
