@@ -386,6 +386,28 @@ async function category(reqIn) {
   const tid = t(body.tid || body.id) || 'latest';
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   const cat = catOf(tid);
+  if (cat.type_id === 'latest') {
+    // 首页无分页地址（/pg-N 404），最新改三大分类同页合并：有码+无码+素人并行取、交错去重
+    const cats = [catOf('censored'), catOf('uncensored'), catOf('amateur')];
+    const htmls = await Promise.all(cats.map(c => getHtml(catUrl(c, page)).catch(() => '')));
+    const per = htmls.map(h => (h ? parseCards(h) : []));
+    const merged = [];
+    const seen = new Set();
+    const maxLen = Math.max(per[0].length, per[1].length, per[2].length);
+    for (let i = 0; i < maxLen; i++) {
+      for (const arr of per) {
+        const it = arr[i];
+        const key = it && (it.vod_id || it.vod_name);
+        if (it && key && !seen.has(key)) { seen.add(key); merged.push(it); }
+      }
+    }
+    for (const it of merged.slice(0, 8)) {
+      const u = it && it.vod_id ? (/^https?:\/\//.test(it.vod_id) ? it.vod_id : fixUrl(it.vod_id)) : '';
+      if (u) crossEmbeds(u, '').catch(() => {});
+    }
+    const pc = Math.max(...htmls.map(h => (h ? parsePagecount(h) : 1)), merged.length ? page + 1 : page);
+    return { page, pagecount: pc, limit: 30, total: merged.length, list: merged };
+  }
   return buildList(catUrl(cat, page), page, 30);
 }
 
@@ -1196,6 +1218,8 @@ async function crossEmbeds(durl, hint) {
     const base = variants[variants.length - 1].replace(/-rm$/i, '');
     details.push('https://javplayer.org/v/' + base);
     details.push('https://javplayer.org/v/' + base + '-rm');
+    details.push('https://pubjav.com/play/' + base);
+    details.push('https://pubjav.com/play/' + base + '-rm');
     const lines = ['F4', 'SW', 'FL', 'DD', 'ST'];
     const found = [];
     for (const line of lines) {
