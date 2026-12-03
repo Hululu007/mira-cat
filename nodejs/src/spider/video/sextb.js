@@ -718,12 +718,13 @@ async function detail(reqIn) {
       vod_id: durl,
       vod_name: code0,
       vod_pic: '',
-      vod_remarks: '诊断:' + (SX_STAGE || 'WEBVIEW') + ' DIR[' + SX_DIR + ']',
+      vod_remarks: '',
       vod_content: code0,
       vod_play_from: 'SexTB',
       vod_play_url: ['SW', 'F4', 'FL', 'DD', 'ST'].map((n) => n + '$' + durl + '@' + n).join('#'),
     };
     subRegister(id, vod0);
+    crossEmbeds(durl, '').catch(() => {});
     return { list: [vod0] };
   }
   const det0 = await fetchDetailDirect(durl);
@@ -745,13 +746,14 @@ async function detail(reqIn) {
       vod_id: durl,
       vod_name: code,
       vod_pic: '',
-      vod_remarks: '诊断:' + (SX_STAGE || 'WEBVIEW') + ' DIR[' + SX_DIR + ']',
+      vod_remarks: '',
       vod_content: code,
       vod_play_from: 'SexTB',
       // 线路行保留：点开进站内播放页，在页内选 SW/F4/FL/DD/ST（详情 HTML 被验证墙挡，模块读不到）
       vod_play_url: ['SW', 'F4', 'FL', 'DD', 'ST'].map((n) => n + '$' + durl + '@' + n).join('#'),
     };
     subRegister(id, vod);
+    crossEmbeds(durl, '').catch(() => {});
     return { list: [vod] };
   }
 
@@ -784,11 +786,11 @@ async function detail(reqIn) {
     if (pem) {
       let ph = '';
       try { ph = new URL(pem).hostname; } catch (e) { /* ignore */ }
-      probeRemark = '诊断:EMBED_OK ' + ph + (isF4HostSafe(pem) ? ' F4' : '');
+      probeRemark = '';
     } else {
-      probeRemark = '诊断:' + (SX_STAGE || 'FAIL') + ' ' + srcTag + ' DIR[' + SX_DIR + ']';
+      probeRemark = '';
     }
-  } catch (e) { probeRemark = det0.html ? '诊断:EXC' : ('诊断:JINA DIR[' + SX_DIR + ']'); }
+  } catch (e) { probeRemark = ''; }
   const vod = {
     vod_id: durl,
     vod_name: name || durl,
@@ -1179,7 +1181,7 @@ const SESS_URL = 'https://f4-sess-acme-a76e1.vercel.app/api/sess';
 async function sessEmbed(u, line) {
   try {
     const r = await req.get(SESS_URL + '?u=' + encodeURIComponent(u) + '&line=' + encodeURIComponent(line), {
-      headers: { 'User-Agent': UA, 'Accept': 'application/json' }, timeout: 20000,
+      headers: { 'User-Agent': UA, 'Accept': 'application/json' }, timeout: 12000,
       responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true,
     });
     const j = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
@@ -1199,25 +1201,33 @@ function slugVariants(durl) {
   if (base !== slug && !out.includes(base + '-rm')) out.push(base + '-rm');
   return out;
 }
-// 候选嵌页按 F4 优先排序：先扫全部候选详情的 F4，再 SW/FL/DD；解不出继续下一个
+// 候选嵌页按 F4 优先排序：每轮线路对全部候选详情并行现铸；结果缓存 10 分钟，
+// 详情打开时后台预热，点播放时直接命中缓存（解决首次解析慢）
+const SX_CROSS_CACHE = new Map();
 async function crossEmbeds(durl, hint) {
-  const variants = slugVariants(durl);
-  if (!variants.length) return [];
-  const details = [];
-  for (const v of variants) details.push('https://javct.net/v/' + v);
-  const base = variants[variants.length - 1].replace(/-rm$/i, '');
-  details.push('https://javplayer.org/v/' + base);
-  const lines = ['F4', 'SW', 'FL', 'DD', 'ST'];
-  const found = [];
-  for (const line of lines) {
-    for (const du of details) {
-      const em = await sessEmbed(du, line);
-      if (em && !found.includes(em)) found.push(em);
-      if (found.length >= 4) return found;
+  const hit = SX_CROSS_CACHE.get(durl);
+  if (hit && Date.now() - hit.ts < 600000) return hit.list;
+  if (hit && hit.pending) return hit.pending;
+  const p = (async () => {
+    const variants = slugVariants(durl);
+    if (!variants.length) return [];
+    const details = [];
+    for (const v of variants) details.push('https://javct.net/v/' + v);
+    const base = variants[variants.length - 1].replace(/-rm$/i, '');
+    details.push('https://javplayer.org/v/' + base);
+    const lines = ['F4', 'SW', 'FL', 'DD', 'ST'];
+    const found = [];
+    for (const line of lines) {
+      const rs = await Promise.all(details.map((du) => sessEmbed(du, line)));
+      for (const em of rs) if (em && !found.includes(em)) found.push(em);
+      if (found.length) break;
     }
-    if (found.length) return found;
-  }
-  return found;
+    return found.slice(0, 4);
+  })();
+  SX_CROSS_CACHE.set(durl, { ts: Date.now(), pending: p, list: [] });
+  const list = await p;
+  SX_CROSS_CACHE.set(durl, { ts: Date.now(), list });
+  return list;
 }
 
   async function playFromEmbed(embed) {
