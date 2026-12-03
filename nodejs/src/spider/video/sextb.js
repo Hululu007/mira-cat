@@ -731,7 +731,7 @@ async function detail(reqIn) {
   // 判定缓存 10 分钟，期内详情零请求。站方解除验证后首开即恢复完整详情。
   try {
     const qr = await req.get(durl, { headers: pageHeaders(durl), timeout: 4000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true, maxRedirects: 0 });
-    if (qr && qr.status === 200 && typeof qr.data === 'string' && qr.data.length > 5000 && !isBlockedPage(qr.data)) {
+    if (qr && qr.status === 200 && typeof qr.data === 'string' && qr.data.length > 5000 && !isBlockedPage(qr.data) && (qr.data.includes('btn-player') || qr.data.includes('sextb-player'))) {
       html = qr.data;
       SX_DIR = 'DIR';
     } else {
@@ -795,6 +795,25 @@ async function detail(reqIn) {
       probeRemark = '';
     }
   } catch (e) { probeRemark = ''; }
+  const playUrl = lineEpisodes(html, durl);
+  if (!playUrl) {
+    // 页面无线路按钮（验证页变体）：回兜底详情，绝不回空线路（App 会判获取失败）
+    SX_BLOCKED_UNTIL = Date.now() + 600000;
+    const slugM2 = durl.match(/\/([^/]+)\/?$/);
+    const code2 = slugM2 ? slugM2[1].toUpperCase() : durl;
+    const vod2 = {
+      vod_id: durl,
+      vod_name: name || code2,
+      vod_pic: fixUrl(pic),
+      vod_remarks: '',
+      vod_content: name || code2,
+      vod_play_from: 'SexTB',
+      vod_play_url: ['SW', 'F4', 'FL', 'DD', 'ST'].map((n) => n + '$' + durl + '@' + n).join('#'),
+    };
+    subRegister(id, vod2);
+    crossEmbeds(durl, '').catch(() => {});
+    return { list: [vod2] };
+  }
   const vod = {
     vod_id: durl,
     vod_name: name || durl,
@@ -802,7 +821,7 @@ async function detail(reqIn) {
     vod_remarks: probeRemark,
     vod_content: name,
     vod_play_from: 'SexTB',
-    vod_play_url: lineEpisodes(html, durl),
+    vod_play_url: playUrl,
   };
   subRegister(id, vod);
   return { list: [vod] };
@@ -1142,43 +1161,6 @@ async function resolveDoodDirect(embedUrl, referer) {
   return '';
 }
 
-async function play(reqIn) {
-  const body = reqIn?.body || {};
-  let id = t(body.id);
-  if (!id) return { parse: 0, url: '' };
-  // id 可能是 "正片$https://..." 形式，取 $ 后面的完整 URL
-  if (id.includes('$')) id = id.split('$').pop().trim();
-  // 线路多集的 @F4/@SW 后缀：先剥离作 /resolve 的 ep 参数，再算 durl
-  let hint = '';
-  const hm = id.match(/@([A-Za-z0-9]+)$/);
-  if (hm) { hint = hm[1].toUpperCase(); id = id.slice(0, -hm[0].length); }
-  const subsP = subSearchAll(subNormKey(id)).catch(() => []);
-  if (/\.m3u8(\?|$)/i.test(id)) {
-    return subAttach({ parse: 0, url: id, header: { 'User-Agent': UA } }, subsP);
-  }
-  const durl = /^https?:\/\//.test(id) ? id : fixUrl(id);
-  const uaHead = { 'User-Agent': UA };
-
-  function isF4Host(u) {
-  let host = '';
-  try { host = new URL(u).hostname; } catch (e) { /* ignore */ }
-  return /f4scdn\.com|f4jav\.xyz|f4splay\.vip|f4stream\.com/i.test(host || '');
-}
-
-// v11（2026-11-23）：/resolve 已死，改走 Worker /ajax（见 ajaxEmbed）。
-  // F4 嵌页 → Worker /f4（已修 sb=1 + embed Origin，全链 200）；
-  // 其他宿主 → 蜘蛛侧 XFS 直解（手机出口取嵌页解包，hls3 > hls2，不取 hls4）；
-  // 直解无链可解时回嗅探兜底（parse:1）。
-  async function tryResolve(ep) {
-    let embed = '';
-    const cached = SX_EMBED_CACHE.get(durl + '@' + ep) || SX_EMBED_CACHE.get(durl + '@' + (hint || ''));
-    if (cached && Date.now() - cached.ts < 5 * 60 * 1000) embed = cached.embed;
-    if (!embed) embed = await ajaxEmbed(durl, ep);
-    if (!embed) return null;
-    return playFromEmbed(embed);
-  }
-
-
 // 跨源现解：SexTB 详情被验证墙锁死时，用番号 slug 去同族站（javct/javplayer）
 // 经 f4-sess 会话配对现铸嵌页（sess 三站已验通），再走本模块 playFromEmbed 解析腿。
 const SESS_URL = 'https://f4-sess-acme-a76e1.vercel.app/api/sess';
@@ -1234,7 +1216,45 @@ async function crossEmbeds(durl, hint) {
   return list;
 }
 
-  async function playFromEmbed(embed) {
+  
+async function play(reqIn) {
+  const body = reqIn?.body || {};
+  let id = t(body.id);
+  if (!id) return { parse: 0, url: '' };
+  // id 可能是 "正片$https://..." 形式，取 $ 后面的完整 URL
+  if (id.includes('$')) id = id.split('$').pop().trim();
+  // 线路多集的 @F4/@SW 后缀：先剥离作 /resolve 的 ep 参数，再算 durl
+  let hint = '';
+  const hm = id.match(/@([A-Za-z0-9]+)$/);
+  if (hm) { hint = hm[1].toUpperCase(); id = id.slice(0, -hm[0].length); }
+  const subsP = subSearchAll(subNormKey(id)).catch(() => []);
+  if (/\.m3u8(\?|$)/i.test(id)) {
+    return subAttach({ parse: 0, url: id, header: { 'User-Agent': UA } }, subsP);
+  }
+  const durl = /^https?:\/\//.test(id) ? id : fixUrl(id);
+  const uaHead = { 'User-Agent': UA };
+
+  function isF4Host(u) {
+  let host = '';
+  try { host = new URL(u).hostname; } catch (e) { /* ignore */ }
+  return /f4scdn\.com|f4jav\.xyz|f4splay\.vip|f4stream\.com/i.test(host || '');
+}
+
+// v11（2026-11-23）：/resolve 已死，改走 Worker /ajax（见 ajaxEmbed）。
+  // F4 嵌页 → Worker /f4（已修 sb=1 + embed Origin，全链 200）；
+  // 其他宿主 → 蜘蛛侧 XFS 直解（手机出口取嵌页解包，hls3 > hls2，不取 hls4）；
+  // 直解无链可解时回嗅探兜底（parse:1）。
+  async function tryResolve(ep) {
+    let embed = '';
+    const cached = SX_EMBED_CACHE.get(durl + '@' + ep) || SX_EMBED_CACHE.get(durl + '@' + (hint || ''));
+    if (cached && Date.now() - cached.ts < 5 * 60 * 1000) embed = cached.embed;
+    if (!embed) embed = await ajaxEmbed(durl, ep);
+    if (!embed) return null;
+    return playFromEmbed(embed);
+  }
+
+
+async function playFromEmbed(embed) {
     if (isF4Host(embed)) {
       const wu = SEXTB_WORKER + '/f4?u=' + encodeURIComponent(embed) + '&r=' + encodeURIComponent(durl);
       // 先验 Worker 播单（媒体 host 轮换时 Worker 旧版会 403，验不过改设备侧解析走本地代理）
