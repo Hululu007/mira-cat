@@ -27,6 +27,7 @@ import chengguo from './spider/video/chengguo.js';
 import yeguo from './spider/video/yeguo.js';
 import mrds from './spider/video/mrds.js';
 import xnxx from './spider/video/xnxx.js';
+import xojav from './spider/video/py_xojav.js';
 import sanjipian from './spider/video/sanjipian.js';
 import juheduanju from './spider/video/juheduanju.js';
 import xingmengasmr from './spider/video/xingmengasmr.js';
@@ -245,6 +246,7 @@ const spiders = [
     wukong,
     xingmengasmr,
     xnxx,
+    xojav,
     xvideos,
     xxxfollow,
     yeguo,
