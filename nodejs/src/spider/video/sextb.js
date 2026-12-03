@@ -1195,6 +1195,7 @@ async function crossEmbeds(durl, hint) {
     for (const v of variants) details.push('https://javct.net/v/' + v);
     const base = variants[variants.length - 1].replace(/-rm$/i, '');
     details.push('https://javplayer.org/v/' + base);
+    details.push('https://javplayer.org/v/' + base + '-rm');
     const lines = ['F4', 'SW', 'FL', 'DD', 'ST'];
     const found = [];
     for (const line of lines) {
