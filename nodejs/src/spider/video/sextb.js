@@ -1155,14 +1155,18 @@ async function resolveDoodDirect(embedUrl, referer) {
 // 经 f4-sess 会话配对现铸嵌页（sess 三站已验通），再走本模块 playFromEmbed 解析腿。
 const SESS_URL = 'https://f4-sess-acme-a76e1.vercel.app/api/sess';
 async function sessEmbed(u, line) {
-  try {
-    const r = await req.get(SESS_URL + '?u=' + encodeURIComponent(u) + '&line=' + encodeURIComponent(line), {
-      headers: { 'User-Agent': UA, 'Accept': 'application/json' }, timeout: 12000,
-      responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true,
-    });
-    const j = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
-    if (j && j.ok && j.embed) return j.embed;
-  } catch (e) { /* 下一候选 */ }
+  // sess 现铸偶发失败（中转取同族站详情抖动）：失败重试一次，F4 候选不因一次抖动整轮落空
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const r = await req.get(SESS_URL + '?u=' + encodeURIComponent(u) + '&line=' + encodeURIComponent(line), {
+        headers: { 'User-Agent': UA, 'Accept': 'application/json' }, timeout: 12000,
+        responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true,
+      });
+      const j = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
+      if (j && j.ok && j.embed) return j.embed;
+      if (j && j.error === 'NO_LINE') return '';
+    } catch (e) { /* 重试 */ }
+  }
   return '';
 }
 function slugVariants(durl) {
@@ -1297,12 +1301,16 @@ async function playFromEmbed(embed) {
   }
   // 跨源现解（优先于嗅探）：番号去 javct/javplayer 经 sess 现铸嵌页，F4 优先逐个试
   try {
-    const cems = await crossEmbeds(durl, hint);
-    for (const cem of cems) {
-      const out = await playFromEmbed(cem);
-      if (out && out.parse === 0 && out.url) { sxStage('CROSS_OK'); return out; }
+    for (let round = 0; round < 2; round++) {
+      if (round > 0) SX_CROSS_CACHE.delete(durl);
+      const cems = await crossEmbeds(durl, hint);
+      for (const cem of cems) {
+        const out = await playFromEmbed(cem);
+        if (out && out.parse === 0 && out.url) { sxStage('CROSS_OK'); return out; }
+      }
+      if (!cems.length) break;
     }
-    if (cems.length) sxStage('CROSS_EMBED_FAIL');
+    sxStage('CROSS_EMBED_FAIL');
   } catch (e) { /* 落到嗅探 */ }
   // CF JS 验证墙兜底：WebView 嗅探详情页——真浏览器过验证后页内自动加载默认线嵌页，
   // 嗅探规则同时认媒体地址与嵌页 host；嗅到嵌页就设备侧直解（F4/DD/SW 解析腿都在），
