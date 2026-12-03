@@ -120,6 +120,13 @@ function absUrl(u, base) {
   const b = base || HOST;
   return b + (u.startsWith('/') ? u : '/' + u);
 }
+// DMM 封面原图 ~190KB/张，整页 24 张在手机上加载慢/失败：走 wp photon 缩到 400 宽（实测 50KB）
+function shrinkCover(u) {
+  if (!u) return u;
+  const m = String(u).match(/^https?:\/\/(pics\.dmm\.co\.jp)\/(.+)$/i);
+  if (m) return 'https://i0.wp.com/' + m[1] + '/' + m[2] + '?w=400';
+  return u;
+}
 
 
 // 并发限流：嵌页全并行会瞬间开出大量连接，手机 VPN 易被打爆掉线；限 3 路。
@@ -204,7 +211,7 @@ function parseCards(html) {
     if (!/\/pp-[^/]+\/?$/.test(href)) return;
     const title = cleanText($a.find('span').first().text()) || cleanText($a.find('img').attr('alt'));
     if (!title) return;
-    const cover = absUrl($a.find('img').attr('src'));
+    const cover = shrinkCover(absUrl($a.find('img').attr('src')));
     const dur = cleanText($a.find('.post-list-duration').text());
     const date = cleanText($a.find('.post-list-time').text());
     list.push({
@@ -503,7 +510,7 @@ async function detail(reqIn) {
   if (!html) return { list: [] };
   const $ = cheerio.load(html);
   const name = cleanText($('h1').first().text()) || cleanText($('title').text());
-  const cover = absUrl($('meta[property="og:image"]').attr('content'));
+  const cover = shrinkCover(absUrl($('meta[property="og:image"]').attr('content')));
   const content = cleanText($('#post-content').text());
   // 播放：解出嵌页，逐个解析成真地址；解析失败的线路直接省略。
   const embeds = extractEmbeds(html);
