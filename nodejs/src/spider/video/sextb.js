@@ -1191,6 +1191,18 @@ async function sessEmbed(u, line) {
   }
   return '';
 }
+// 快波现铸：单次 6 秒，不重试——冷启动播放不等慢腿
+async function sessEmbedFast(u, line) {
+  try {
+    const r = await req.get(SESS_URL + '?u=' + encodeURIComponent(u) + '&line=' + encodeURIComponent(line), {
+      headers: { 'User-Agent': UA, 'Accept': 'application/json' }, timeout: 6000,
+      responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true,
+    });
+    const j = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
+    if (j && j.ok && j.embed) return j.embed;
+  } catch (e) { /* 落空 */ }
+  return '';
+}
 function slugVariants(durl) {
   const m = String(durl).match(/\/([^/]+)\/?$/);
   const slug = m ? m[1].toLowerCase() : '';
@@ -1220,18 +1232,27 @@ async function crossEmbeds(durl, hint) {
     details.push('https://javplayer.org/v/' + base + '-rm');
     details.push('https://pubjav.com/play/' + base);
     details.push('https://pubjav.com/play/' + base + '-rm');
-    const lines = ['F4', 'SW', 'FL', 'DD', 'ST'];
+    const primary = details.slice(0, details.length - 2);
+    const secondary = details.slice(details.length - 2);
     const found = [];
-    for (const line of lines) {
-      const rs = await Promise.all(details.map((du) => sessEmbed(du, line)));
-      for (const em of rs) if (em && !found.includes(em)) found.push(em);
-      if (found.length) break;
+    const collect = (rs) => { for (const em of rs) if (em && !found.includes(em)) found.push(em); };
+    // F4 分波：快站先行（6 秒单次），落空才轮 PubJav，再落空才带重试补一波
+    collect(await Promise.all(primary.map((du) => sessEmbedFast(du, 'F4'))));
+    if (!found.length) collect(await Promise.all(secondary.map((du) => sessEmbedFast(du, 'F4'))));
+    if (!found.length) collect(await Promise.all(primary.map((du) => sessEmbed(du, 'F4'))));
+    if (!found.length) {
+      for (const line of ['SW', 'FL', 'DD', 'ST']) {
+        collect(await Promise.all(details.map((du) => sessEmbedFast(du, line))));
+        if (found.length) break;
+      }
     }
     return found.slice(0, 4);
   })();
   SX_CROSS_CACHE.set(durl, { ts: Date.now(), pending: p, list: [] });
   const list = await p;
-  SX_CROSS_CACHE.set(durl, { ts: Date.now(), list });
+  // 空结果不缓存：一次抖动落空不锁死 10 分钟
+  if (list.length) SX_CROSS_CACHE.set(durl, { ts: Date.now(), list });
+  else SX_CROSS_CACHE.delete(durl);
   return list;
 }
 
@@ -1313,18 +1334,7 @@ async function playFromEmbed(embed) {
   }
 
   const ep0 = hint || '0';
-  // 详情探针已证直取被 CF JS 验证拦（DIR 403）时，ajax 链必败，直接嗅探省时间
-  if (!/403/.test(SX_DIR || '')) {
-    let out = await tryResolve(ep0);
-    if (out) return out;
-  }
-  // 指定线路解不出时回落默认线（ep=0）再试一次；已是默认线则不再重试
-  // （同一调用必定同果；Worker 内部已在 E_TOK/E_SID 时重取重试过一次）。
-  if (ep0 !== '0' && !/403/.test(SX_DIR || '')) {
-    out = await tryResolve('0');
-    if (out) return out;
-  }
-  // 跨源现解（优先于嗅探）：番号去 javct/javplayer 经 sess 现铸嵌页，F4 优先逐个试
+  // 跨源优先：本站详情被验证墙锁死，ajax 链串行取数久且必败，冷启动先走跨源现铸
   try {
     for (let round = 0; round < 2; round++) {
       if (round > 0) SX_CROSS_CACHE.delete(durl);
@@ -1336,7 +1346,16 @@ async function playFromEmbed(embed) {
       if (!cems.length) break;
     }
     sxStage('CROSS_EMBED_FAIL');
-  } catch (e) { /* 落到嗅探 */ }
+  } catch (e) { /* 落到 ajax/嗅探 */ }
+  // 详情探针已证直取被 CF JS 验证拦（DIR 403）时，ajax 链必败，直接嗅探省时间
+  if (!/403/.test(SX_DIR || '')) {
+    let out = await tryResolve(ep0);
+    if (out) return out;
+    if (ep0 !== '0') {
+      out = await tryResolve('0');
+      if (out) return out;
+    }
+  }
   // CF JS 验证墙兜底：WebView 嗅探详情页——真浏览器过验证后页内自动加载默认线嵌页，
   // 嗅探规则同时认媒体地址与嵌页 host；嗅到嵌页就设备侧直解（F4/DD/SW 解析腿都在），
   // 嗅到媒体地址直接播。站内播放页（parse:1）在本 App 会被直接判加载失败，不再用。
