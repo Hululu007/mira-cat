@@ -451,20 +451,36 @@ async function category(reqIn) {
     return buildList(url, page, 30);
   }
   if (cat.type_id === 'latest') {
-    // v18 (2026-12-03)：最新 = 站方首页全部卡片，不截 30 条、不拼接。
-    // 用户截图证实：首页是多区合集（LTX、NEW CENSORED 等），无页码、无翻页，
-    // 30 条是之前人为截断。首页有多少卡就回多少；翻页（page>1）返回空，
-    // 下拉刷新即重新取首页最新。
-    if (page > 1) {
-      return { page, pagecount: 1, limit: 30, total: 0, list: [] };
+    // v20 (2026-12-04)：最新可往下翻。第 1 页 = 站方首页全部卡片（去重 62 部）；
+    // 第 2 页起 = 三大分类（有码/无码/素人）同页号并行取、交错去重，继续往下翻。
+    // （首页本身无翻页，翻页只能靠分类页续；第 1 页与分类第 1 页内容有重叠，
+    //  故第 2 页起直接取分类第 2 页，避免重复。）
+    if (page === 1) {
+      const html = await getHtml(SITE + '/').catch(() => '');
+      const list = html ? parseCards(html) : [];
+      for (const it of list.slice(0, 8)) {
+        const u = it && it.vod_id ? (/^https?:\/\//.test(it.vod_id) ? it.vod_id : fixUrl(it.vod_id)) : '';
+        if (u) crossEmbeds(u, '').catch(() => {});
+      }
+      return { page: 1, pagecount: list.length ? 2 : 1, limit: list.length || 30, total: list.length, list };
     }
-    const html = await getHtml(SITE + '/').catch(() => '');
-    const list = html ? parseCards(html) : [];
-    for (const it of list.slice(0, 8)) {
+    const cats3 = [catOf('censored'), catOf('uncensored'), catOf('amateur')];
+    const htmls = await Promise.all(cats3.map(c => getHtml(catUrl(c, page)).catch(() => '')));
+    const per = htmls.map(h => h ? parseCards(h) : []);
+    const merged = [];
+    const seen = {};
+    const maxLen = Math.max(per[0].length, per[1].length, per[2].length);
+    for (let i = 0; i < maxLen; i++) {
+      for (let j = 0; j < per.length; j++) {
+        const it = per[j][i];
+        if (it && it.vod_id && !seen[it.vod_id]) { seen[it.vod_id] = true; merged.push(it); }
+      }
+    }
+    for (const it of merged.slice(0, 8)) {
       const u = it && it.vod_id ? (/^https?:\/\//.test(it.vod_id) ? it.vod_id : fixUrl(it.vod_id)) : '';
       if (u) crossEmbeds(u, '').catch(() => {});
     }
-    return { page: 1, pagecount: 1, limit: list.length || 30, total: list.length, list };
+    return { page, pagecount: merged.length ? page + 1 : page, limit: 30, total: merged.length, list: merged };
   }
   return buildList(catUrl(cat, page), page, 30);
 }
