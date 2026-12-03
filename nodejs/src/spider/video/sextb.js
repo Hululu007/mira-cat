@@ -727,10 +727,11 @@ async function detail(reqIn) {
       vod_id: durl,
       vod_name: code,
       vod_pic: '',
-      vod_remarks: '诊断:WEBVIEW DIR[' + SX_DIR + ']',
+      vod_remarks: '诊断:' + (SX_STAGE || 'WEBVIEW') + ' DIR[' + SX_DIR + ']',
       vod_content: code,
       vod_play_from: 'SexTB',
-      vod_play_url: '正片$' + durl,
+      // 线路行保留：点开进站内播放页，在页内选 SW/F4/FL/DD/ST（详情 HTML 被验证墙挡，模块读不到）
+      vod_play_url: ['SW', 'F4', 'FL', 'DD', 'ST'].map((n) => n + '$' + durl).join('#'),
     };
     subRegister(id, vod);
     return { list: [vod] };
@@ -1200,11 +1201,16 @@ async function play(reqIn) {
     out = await tryResolve('0');
     if (out) return out;
   }
-  // CF JS 验证墙兜底：App WebView 嗅探详情页（真浏览器过验证，页内 ajax 同会话取流）
+  // CF JS 验证墙：直连被拦时直接进站内播放页（parse:1），页内选线播放，不再嗅探转圈
+  if (/403/.test(SX_DIR || '')) {
+    sxStage('WEBPLAY');
+    return { parse: 1, jx: 0, url: durl, header: { 'User-Agent': UA } };
+  }
+  // 兜底：App WebView 嗅探详情页（真浏览器过验证，页内 ajax 同会话取流）
   try {
     const sniffer = await reqIn.server.messageToDart({
       action: 'sniff',
-      opt: { url: durl, timeout: 40000, rule: 'http((?!http).){12,}?\\.(m3u8|mp4)' },
+      opt: { url: durl, timeout: 20000, rule: 'http((?!http).){12,}?\\.(m3u8|mp4)' },
     });
     if (sniffer && sniffer.url) {
       let shost = '';
