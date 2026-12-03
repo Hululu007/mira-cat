@@ -457,6 +457,7 @@ function cookieOf(headers) {
 // 手动跟跳逐跳收 set-cookie 进 jar：axios 自动跟跳只暴露末跳响应头，
 // 中间跳的会话 cookie 会丢，pt 与会话对不上时 ajax 被站方拒（全线转圈）。
 let SX_DIR = '';
+let SX_BLOCKED_UNTIL = 0; // 直连被验证墙拦的判定缓存：期内详情直接回兜底，不再逐腿等超时
 async function fetchDetailDirect(url) {
   let path = '/';
   try { const u = new URL(url); path = u.pathname + u.search; } catch (e) { /* 用原样 */ }
@@ -482,7 +483,7 @@ async function fetchDetailDirect(url) {
       const ck = jarStr();
       if (ck) hd['Cookie'] = ck;
       return req.get(cur, {
-        headers: hd, timeout: 8000, responseType: 'text',
+        headers: hd, timeout: 6000, responseType: 'text',
         transformResponse: [(d) => d], validateStatus: () => true, maxRedirects: 0,
       });
     };
@@ -509,8 +510,10 @@ async function fetchDetailDirect(url) {
       break;
     }
     diags.push(host.replace('https://', '') + ':' + lastDiag);
+    if (/^403/.test(lastDiag)) break; // 验证墙：另一域名同墙，不再等
   }
   SX_DIR = diags.join(',');
+  if (/403/.test(SX_DIR)) SX_BLOCKED_UNTIL = Date.now() + 600000;
   return { html: '', cookie: '', origin: '' };
 }
 
@@ -708,6 +711,21 @@ async function detail(reqIn) {
   const durl = /^https?:\/\//.test(id) ? id : fixUrl(id);
 
   let html = '';
+  if (Date.now() < SX_BLOCKED_UNTIL) {
+    const slugM0 = durl.match(/\/([^/]+)\/?$/);
+    const code0 = slugM0 ? slugM0[1].toUpperCase() : durl;
+    const vod0 = {
+      vod_id: durl,
+      vod_name: code0,
+      vod_pic: '',
+      vod_remarks: '诊断:' + (SX_STAGE || 'WEBVIEW') + ' DIR[' + SX_DIR + ']',
+      vod_content: code0,
+      vod_play_from: 'SexTB',
+      vod_play_url: ['SW', 'F4', 'FL', 'DD', 'ST'].map((n) => n + '$' + durl).join('#'),
+    };
+    subRegister(id, vod0);
+    return { list: [vod0] };
+  }
   const det0 = await fetchDetailDirect(durl);
   if (det0.html) html = det0.html;
   else {
@@ -715,7 +733,7 @@ async function detail(reqIn) {
     try {
       const hosts = hostOrder(durl);
       const jinaUrl = 'https://r.jina.ai/' + hosts[0] + pathOf(durl);
-      const jr = await req.get(jinaUrl, { headers: { 'User-Agent': UA, 'x-respond-with': 'html' }, timeout: 15000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+      const jr = await req.get(jinaUrl, { headers: { 'User-Agent': UA, 'x-respond-with': 'html' }, timeout: 8000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
       if (jr && jr.status === 200 && typeof jr.data === 'string' && !isBlockedPage(jr.data) && jr.data.length > 5000) html = jr.data;
     } catch (e) { /* 走兜底 */ }
   }
