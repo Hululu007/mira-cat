@@ -373,7 +373,8 @@ async function init(reqIn) {
 async function home(reqIn) {
   const cls = CATS.map(c => ({ type_id: c.type_id, type_name: c.type_name }));
   const html = await getHtml(SITE + '/');
-  const list = html ? parseCards(html).slice(0, 30) : [];
+  // v18：首页不截 30 条，返回全部卡片（首页是多区合集，30 条是人为截断）
+  const list = html ? parseCards(html) : [];
   for (const it of list.slice(0, 8)) {
     const u = it && it.vod_id ? (/^https?:\/\//.test(it.vod_id) ? it.vod_id : fixUrl(it.vod_id)) : '';
     if (u) crossEmbeds(u, '').catch(() => {});
@@ -387,19 +388,20 @@ async function category(reqIn) {
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   const cat = catOf(tid);
   if (cat.type_id === 'latest') {
-    // v17 (2026-12-03)：最新只取站方首页，不再拼接。用户问：第二页能不能不拼接、
-    // 刷新就看最新——可以。首页无分页（/pg-N 404），故最新只有第 1 页；
-    // 翻页（page>1）返回空，用户下拉刷新即重新取首页最新。
+    // v18 (2026-12-03)：最新 = 站方首页全部卡片，不截 30 条、不拼接。
+    // 用户截图证实：首页是多区合集（LTX、NEW CENSORED 等），无页码、无翻页，
+    // 30 条是之前人为截断。首页有多少卡就回多少；翻页（page>1）返回空，
+    // 下拉刷新即重新取首页最新。
     if (page > 1) {
       return { page, pagecount: 1, limit: 30, total: 0, list: [] };
     }
     const html = await getHtml(SITE + '/').catch(() => '');
-    const list = html ? parseCards(html).slice(0, 30) : [];
+    const list = html ? parseCards(html) : [];
     for (const it of list.slice(0, 8)) {
       const u = it && it.vod_id ? (/^https?:\/\//.test(it.vod_id) ? it.vod_id : fixUrl(it.vod_id)) : '';
       if (u) crossEmbeds(u, '').catch(() => {});
     }
-    return { page: 1, pagecount: 1, limit: 30, total: list.length, list };
+    return { page: 1, pagecount: 1, limit: list.length || 30, total: list.length, list };
   }
   return buildList(catUrl(cat, page), page, 30);
 }
