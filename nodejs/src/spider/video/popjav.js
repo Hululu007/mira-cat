@@ -532,6 +532,7 @@ async function detail(reqIn) {
     vod_id: detailUrl,
     vod_name: name || detailUrl,
     vod_pic: cover,
+    vod_remarks: VS_STAGE ? ('VS诊断:' + VS_STAGE) : '',
     vod_content: content,
     vod_play_from: NAME,
     vod_play_url: eps.join('#'),
@@ -561,6 +562,7 @@ async function vsGet(url, referer, cookie, range) {
   const ck = (Array.isArray(sc) ? sc : [sc]).map((x) => String(x).split(';')[0]).filter(Boolean).join('; ');
   return { status: r.status, buf: r.data ? Buffer.from(r.data) : Buffer.alloc(0), location: (r.headers && r.headers.location) || '', cookie: ck || cookie || '', headers: r.headers || {} };
 }
+let VS_STAGE = '';
 function vsIsMp4(buf, headers) {
   if (!buf || buf.length < 12) return false;
   if (buf.toString('latin1', 4, 8) === 'ftyp') return true;
@@ -597,12 +599,14 @@ async function vsMintFinal(code, tier) {
       try { const w2 = await vsGet('https://vsembed.com/api/stream?s=' + code + '&ld=1', embed, cookie, ''); cookie = w2.cookie; } catch (e) { /* 继续 */ }
       const g = await vsGet('https://vsembed.com/api/download/get?s=' + code + '&t=' + encodeURIComponent(tier), embed, cookie, '');
       cookie = g.cookie;
+      if (g.status === 403) VS_STAGE = 'GET_403';
       const body = g.buf.toString('utf8');
       const hm = body && body.match(/href="([^"]+)"/);
-      if (!hm) continue;
+      if (!hm) { if (!VS_STAGE) VS_STAGE = 'GET_NOHREF'; continue; }
       const url = hm[1].replace(/&amp;/g, '&');
       const fin = await vsFollowMp4(url, cookie, embed);
-      if (fin) return fin;
+      if (fin) { VS_STAGE = 'OK'; return fin; }
+      VS_STAGE = 'FOLLOW_FAIL';
     } catch (e) { /* 重铸一轮 */ }
   }
   return '';
@@ -655,6 +659,22 @@ async function play(reqIn) {
       if (pu) return { parse: 0, url: pu, header: { 'User-Agent': UA } };
       return { parse: 0, url: mp4, header: { 'User-Agent': UA, 'Referer': 'https://vsembed.com/', 'Origin': 'https://vsembed.com' } };
     }
+    // 铸造失败兜底：WebView 嗅探嵌页（真浏览器过验证，页内播放器取流）
+    try {
+      const sniffer = await reqIn.server.messageToDart({
+        action: 'sniff',
+        opt: { url: 'https://vsembed.com/' + vsTok[1], timeout: 25000, rule: 'http((?!http).){12,}?\\.(mp4|m3u8)' },
+      });
+      if (sniffer && sniffer.url) {
+        const sref = (sniffer.headers && (sniffer.headers['referer'] || sniffer.headers['Referer'])) || 'https://vsembed.com/';
+        if (/\.mp4/i.test(sniffer.url)) {
+          const pu2 = vsProxyUrl(reqIn, sniffer.url);
+          if (pu2) return { parse: 0, url: pu2, header: { 'User-Agent': UA } };
+        }
+        return { parse: 0, url: sniffer.url, header: { 'User-Agent': UA, 'Referer': sref } };
+      }
+      VS_STAGE = (VS_STAGE || 'FAIL') + '+SNIFF0';
+    } catch (e) { VS_STAGE = (VS_STAGE || 'FAIL') + '+SNIFF_EXC'; }
     return { parse: 0, url: '' };
   }
   if (!id) return { parse: 0, url: '' };
