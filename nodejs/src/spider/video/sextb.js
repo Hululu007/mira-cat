@@ -1172,6 +1172,51 @@ async function play(reqIn) {
     return playFromEmbed(embed);
   }
 
+
+// 跨源现解：SexTB 详情被验证墙锁死时，用番号 slug 去同族站（javct/javplayer）
+// 经 f4-sess 会话配对现铸嵌页（sess 三站已验通），再走本模块 playFromEmbed 解析腿。
+const SESS_URL = 'https://f4-sess-acme-a76e1.vercel.app/api/sess';
+async function sessEmbed(u, line) {
+  try {
+    const r = await req.get(SESS_URL + '?u=' + encodeURIComponent(u) + '&line=' + encodeURIComponent(line), {
+      headers: { 'User-Agent': UA, 'Accept': 'application/json' }, timeout: 20000,
+      responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true,
+    });
+    const j = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
+    if (j && j.ok && j.embed) return j.embed;
+  } catch (e) { /* 下一候选 */ }
+  return '';
+}
+function slugVariants(durl) {
+  const m = String(durl).match(/\/([^/]+)\/?$/);
+  const slug = m ? m[1].toLowerCase() : '';
+  if (!slug) return [];
+  const out = [slug];
+  const base = slug.replace(/-(rm|ltx|sub|leak|uncensored)$/i, '');
+  if (base !== slug) out.push(base);
+  if (!/-rm$/i.test(slug)) out.push(slug + '-rm');
+  return out;
+}
+async function crossEmbed(durl, hint) {
+  const variants = slugVariants(durl);
+  if (!variants.length) return '';
+  const lines = [];
+  for (const l of [hint, 'F4', 'SW', 'FL', 'DD']) {
+    const u = String(l || '').toUpperCase();
+    if (u && !lines.includes(u)) lines.push(u);
+  }
+  const details = [];
+  for (const v of variants) details.push('https://javct.net/v/' + v);
+  details.push('https://javplayer.org/v/' + variants[variants.length - 1].replace(/-rm$/i, ''));
+  for (const du of details) {
+    for (const line of lines.slice(0, 3)) {
+      const em = await sessEmbed(du, line);
+      if (em) { sxStage('CROSS:' + line); return em; }
+    }
+  }
+  return '';
+}
+
   async function playFromEmbed(embed) {
     if (isF4Host(embed)) {
       const wu = SEXTB_WORKER + '/f4?u=' + encodeURIComponent(embed) + '&r=' + encodeURIComponent(durl);
@@ -1223,6 +1268,14 @@ async function play(reqIn) {
     out = await tryResolve('0');
     if (out) return out;
   }
+  // 跨源现解（优先于嗅探）：番号去 javct/javplayer 经 sess 现铸嵌页
+  try {
+    const cem = await crossEmbed(durl, hint);
+    if (cem) {
+      const out = await playFromEmbed(cem);
+      if (out) return out;
+    }
+  } catch (e) { /* 落到嗅探 */ }
   // CF JS 验证墙兜底：WebView 嗅探详情页——真浏览器过验证后页内自动加载默认线嵌页，
   // 嗅探规则同时认媒体地址与嵌页 host；嗅到嵌页就设备侧直解（F4/DD/SW 解析腿都在），
   // 嗅到媒体地址直接播。站内播放页（parse:1）在本 App 会被直接判加载失败，不再用。
