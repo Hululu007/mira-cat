@@ -118,36 +118,81 @@ const REFERER = SITE + '/';
 // 留空 = 未部署: F4 线路无法解析（站方 Origin 墙）、SW 走蜘蛛内解析。
 const SEXTB_WORKER = 'https://sextb-hls.li768435813.workers.dev';
 
-// 核心分类 + 精选题材 (2026-10-20 从 /genres 页实测存在，两域名通用)
+// 核心分类 (2026-12-04 v19：按用户令重排 + 全量分类)
+// 顺序：最新 / LTX / 无码流出 / 减码 / 大屁股 / 巨乳 / 演员（筛选卡片）/ 其余全部分类
+// slug 以 2026-12-04 首页源码为准（big-tits/creampie/reducing-mosaic 三处已换新 slug）；
+// 未在首页出现的分类保留 2026-10-20 /genres 版 slug，若点开为空多半是 slug 又换了，报我再对。
 const CATS = [
   { type_id: 'latest', type_name: '最新' },
+  { type_id: 'ltx', type_name: 'LTX', slug: 'ltx-encode-s69gd8nr' },
+  { type_id: 'uncensored-leaked', type_name: '无码流出', slug: 'uncensored-leaked-8iodxgmu' },
+  { type_id: 'reducing-mosaic', type_name: '减码', slug: 'reducing-mosaic-jq0v0jfe' },
+  { type_id: 'big-asses', type_name: '大屁股', slug: 'big-asses-5wu4ywmm' },
+  { type_id: 'big-tits', type_name: '巨乳', slug: 'big-tits-31o5h91z' },
+  { type_id: 'actress', type_name: '演员' },
   { type_id: 'censored', type_name: '有码', slug: 'censored' },
   { type_id: 'uncensored', type_name: '无码', slug: 'uncensored-dc02d84q' },
   { type_id: 'amateur', type_name: '素人', slug: 'amateur-9yvovjqr' },
   { type_id: 'subtitle', type_name: '中文字幕', slug: 'subtitle' },
-  { type_id: 'uncensored-leaked', type_name: '无码流出', slug: 'uncensored-leaked-8iodxgmu' },
-  { type_id: 'reducing-mosaic', type_name: '减码', slug: 'reducing-mosaic-o16ol1qy' },
   { type_id: 'english-subtitle', type_name: '英字幕', slug: 'english-subtitle-8rpwhwew' },
   { type_id: 'digital-mosaic', type_name: '数码有码', slug: 'digital-mosaic-merf7vyh' },
   { type_id: 'minimal-mosaic', type_name: '低马赛克', slug: 'minimal-mosaic-csskw5dg' },
-  { type_id: 'big-tits', type_name: '巨乳', slug: 'big-tits-hipx7w77' },
-  { type_id: 'creampie', type_name: '中出', slug: 'creampie-dkel1ugw' },
+  { type_id: 'anal', type_name: '肛交', slug: 'anal-i110qb2f' },
+  { type_id: 'av-idol', type_name: 'AV偶像', slug: 'av-idol-iehlutfv' },
+  { type_id: 'beautiful-girl', type_name: '美少女', slug: 'beautiful-girl-gfj6q48a' },
+  { type_id: 'beautiful-pussy', type_name: '美鲍', slug: 'beautiful-pussy-8f77qp0x' },
   { type_id: 'blowjob', type_name: '口交', slug: 'blowjob-6w43evzo' },
-  { type_id: 'school-girl', type_name: '学生', slug: 'school-girl-aze0q30d' },
-  { type_id: 'milf', type_name: '熟女', slug: 'milf-k01m582n' },
-  { type_id: 'mature-woman', type_name: '成熟女性', slug: 'mature-woman-pj7rh291' },
+  { type_id: 'bondage', type_name: '捆绑', slug: 'bondage-wywuaggb' },
+  { type_id: 'bukkake', type_name: '口爆', slug: 'bukkake-x1shvx5k' },
+  { type_id: 'cheating-wife', type_name: '人妻', slug: 'cheating-wife-5t8dbpw4' },
+  { type_id: 'cosplay', type_name: 'Cosplay', slug: 'cosplay-d5rzeneh' },
+  { type_id: 'creampie', type_name: '中出', slug: 'creampie-3zhce80d' },
+  { type_id: 'cumshot', type_name: '射精', slug: 'cumshot-6tipk14z' },
+  { type_id: 'deep-throat', type_name: '深喉', slug: 'deep-throat-mdtpchzx' },
+  { type_id: 'doggy-style', type_name: '后入', slug: 'doggy-style-qvhstnax' },
+  { type_id: 'drama', type_name: '剧情', slug: 'drama-77m63t0l' },
+  { type_id: 'facials', type_name: '颜射', slug: 'facials-h095hk17' },
+  { type_id: 'fc2', type_name: 'FC2', slug: 'fc2' },
+  { type_id: 'featured-actress', type_name: '精选女优', slug: 'featured-actress-voyryejw' },
   { type_id: 'lesbian', type_name: '蕾丝', slug: 'lesbian-9akyznh5' },
+  { type_id: 'maid', type_name: '女仆', slug: 'maid-vkrzm0oo' },
+  { type_id: 'massage', type_name: '按摩', slug: 'massage-0ypm730h' },
+  { type_id: 'mature-woman', type_name: '成熟女性', slug: 'mature-woman-pj7rh291' },
+  { type_id: 'milf', type_name: '熟女', slug: 'milf-k01m582n' },
   { type_id: 'nurse', type_name: '护士', slug: 'nurse-kor7sr6n' },
   { type_id: 'office-lady', type_name: 'OL', slug: 'office-lady-pjv31x9c' },
-  { type_id: 'threesome', type_name: '3P4P', slug: 'threesome--foursome-3r7836if' },
-  { type_id: 'cosplay', type_name: 'Cosplay', slug: 'cosplay-d5rzeneh' },
-  { type_id: 'voyeur', type_name: '偷拍', slug: 'voyeur-9thq5fr5' },
-  { type_id: 'massage', type_name: '按摩', slug: 'massage-0ypm730h' },
-  { type_id: 'bondage', type_name: '捆绑', slug: 'bondage-wywuaggb' },
+  { type_id: 'school-girl', type_name: '学生', slug: 'school-girl-aze0q30d' },
   { type_id: 'squirting', type_name: '潮吹', slug: 'squirting-1t5r5wb9' },
-  { type_id: 'maid', type_name: '女仆', slug: 'maid-vkrzm0oo' },
   { type_id: 'teen', type_name: '少女', slug: 'teen-gk3kz0pk' },
-  { type_id: 'fc2', type_name: 'FC2', slug: 'fc2' },
+  { type_id: 'threesome', type_name: '3P4P', slug: 'threesome--foursome-3r7836if' },
+  { type_id: 'voyeur', type_name: '偷拍', slug: 'voyeur-9thq5fr5' },
+];
+
+// 女优筛选卡片（2026-12-04 v19：从用户发的首页源码提取，去重 89 位；名字型 slug 优先，hash 型兜底）
+const ACTRESSES = [
+  { n: "Ai Sayama", v: "ai-sayama" }, { n: "Aika", v: "aika" }, { n: "Airi", v: "airi" }, { n: "Aka Asuka", v: "qhcvgnp21" },
+  { n: "Akari", v: "akari" }, { n: "Aki", v: "aki" }, { n: "Aoi", v: "aoi" }, { n: "Aya", v: "aya" },
+  { n: "Ayaka", v: "ayaka" }, { n: "Hana", v: "hana" }, { n: "Hana Haruna", v: "hana-haruna" }, { n: "Haru", v: "haru" },
+  { n: "HIKARI", v: "hikari" }, { n: "Hikaru", v: "hikaru" }, { n: "Hikaru Nagi", v: "hikaru-nagi" }, { n: "Him", v: "him" },
+  { n: "HIMARI", v: "himari" }, { n: "Hina", v: "hina" }, { n: "Hitomi", v: "hitomi-hitomi-tanaka" }, { n: "Ichika", v: "ichika" },
+  { n: "Julia", v: "julia" }, { n: "Kaho", v: "kaho" }, { n: "Kana", v: "kana" }, { n: "Kanako Ioka", v: "kanako-ioka" },
+  { n: "Kanna", v: "kanna" }, { n: "Kanna Seto", v: "kanna-seto" }, { n: "Karen", v: "karen" }, { n: "Mai", v: "mai" },
+  { n: "Maki", v: "maki" }, { n: "Mako", v: "mako" }, { n: "Mako Oda", v: "mako-oda" }, { n: "Mari", v: "mari" },
+  { n: "Maria", v: "maria" }, { n: "Marina", v: "marina" }, { n: "Meari Tachibana", v: "kn257tc95" }, { n: "Meguri", v: "meguri" },
+  { n: "Mei", v: "mei" }, { n: "Mia", v: "mia" }, { n: "Mina", v: "mina" }, { n: "Mina Kitano", v: "mina-kitano" },
+  { n: "Minami", v: "minami" }, { n: "MINAMO", v: "minamo" }, { n: "Mio", v: "mio" }, { n: "Miru", v: "miru" },
+  { n: "Miu", v: "miu" }, { n: "Miu Shiromine", v: "miu-shiromine" }, { n: "Miyu", v: "miyu" }, { n: "Momo", v: "momo" },
+  { n: "Momoka", v: "momoka" }, { n: "Nagi", v: "nagi" }, { n: "Nana", v: "nana" }, { n: "Nanami", v: "nanami" },
+  { n: "Nao", v: "nao" }, { n: "Nao Jinguji", v: "nao-jinguji" }, { n: "Nene", v: "nene" }, { n: "Rara Anzai", v: "rara-anzai" },
+  { n: "Rei", v: "rei" }, { n: "Rei Kamiki", v: "rei-kamiki" }, { n: "Rei Kimura", v: "rei-kimura" }, { n: "Reiko", v: "reiko" },
+  { n: "Ren", v: "ren--ran" }, { n: "Rena", v: "rena" }, { n: "Rin", v: "rin" }, { n: "Rio", v: "rio" },
+  { n: "Riri", v: "riri" }, { n: "Ririko", v: "ririko" }, { n: "Saeko Matsushita", v: "saeko-matsushita" }, { n: "Saika Kawakita", v: "saika-kawakita" },
+  { n: "Saki", v: "saki" }, { n: "Sakura", v: "sakura" }, { n: "Sayuri", v: "sayuri" }, { n: "Sayuri Hayama", v: "sayuri-hayama" },
+  { n: "Shiori", v: "shiori" }, { n: "Sora", v: "sora" }, { n: "Suzu", v: "suzu" }, { n: "Tina", v: "tina" },
+  { n: "Tsukasa Aoi", v: "tsukasa-aoi" }, { n: "Yua", v: "yua" }, { n: "Yua Mikami", v: "yua-mikami" }, { n: "YUI", v: "yui" },
+  { n: "Yui Hatano", v: "yui-hatano" }, { n: "Yuka", v: "yuka" }, { n: "Yuki", v: "yuki" }, { n: "Yumi", v: "yumi" },
+  { n: "Yumi Kazama", v: "yumi-kazama" }, { n: "Yuna", v: "yuna" }, { n: "Yuri", v: "yuri" }, { n: "Yuri Oshikawa", v: "yuri-oshikawa" },
+  { n: "Yuu", v: "yuu" },
 ];
 
 function t(v) {
@@ -379,7 +424,14 @@ async function home(reqIn) {
     const u = it && it.vod_id ? (/^https?:\/\//.test(it.vod_id) ? it.vod_id : fixUrl(it.vod_id)) : '';
     if (u) crossEmbeds(u, '').catch(() => {});
   }
-  return { class: cls, list };
+  // v19：演员分类配筛选小卡片（女优 89 位，点卡片切女优看她的全部作品）
+  return {
+    class: cls,
+    filters: {
+      actress: [{ key: 'actress', name: '女优', value: ACTRESSES.map(a => ({ n: a.n, v: a.v })) }],
+    },
+    list,
+  };
 }
 
 async function category(reqIn) {
@@ -387,6 +439,17 @@ async function category(reqIn) {
   const tid = t(body.tid || body.id) || 'latest';
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   const cat = catOf(tid);
+  if (cat.type_id === 'actress') {
+    // v19：演员分类——默认显示第一位女优，筛选小卡片切女优（点卡片看该女优全部作品）。
+    // 注意：category 回包不带 filter 字段，筛选卡片只由 home() 下发（pornhub 同款做法）。
+    const flt = (body && (body.filters || body.extend)) || {};
+    let av = flt.actress;
+    if (av && typeof av === 'object') av = av.value || av.v || '';
+    av = t(av);
+    if (!ACTRESSES.some(a => a.v === av)) av = ACTRESSES[0].v;
+    const url = page > 1 ? SITE + '/actress/' + av + '/pg-' + page : SITE + '/actress/' + av;
+    return buildList(url, page, 30);
+  }
   if (cat.type_id === 'latest') {
     // v18 (2026-12-03)：最新 = 站方首页全部卡片，不截 30 条、不拼接。
     // 用户截图证实：首页是多区合集（LTX、NEW CENSORED 等），无页码、无翻页，
