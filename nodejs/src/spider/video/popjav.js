@@ -157,6 +157,8 @@ async function resolveEmbedRelay(embedUrl) {
   const host = (() => { try { return new URL(embedUrl).hostname; } catch (e) { return ''; } })();
   try {
     if (/vsembed\.com/i.test(host)) {
+      // VS 线路已按用户令删除，只留 Minochinos
+      return [];
       // vsembed 下载接口拦机房出口：VS 腿留手机侧串行铸造
       return null;
     }
@@ -404,7 +406,7 @@ async function resolveEmbed(embedUrl) {
     return [{ label: 'Minochinos', url: u, embed: embedUrl }];
   }
   if (/vsembed\.com/i.test(host)) {
-    return await resolveVsembed(embedUrl);
+    return []; // VS 线路已删除
   }
   return [];
 }
@@ -539,7 +541,7 @@ async function detail(reqIn) {
     vod_id: detailUrl,
     vod_name: name || detailUrl,
     vod_pic: cover,
-    vod_remarks: VS_STAGE ? ('VS诊断:' + VS_STAGE) : '',
+    vod_remarks: '',
     vod_content: content,
     vod_play_from: NAME,
     vod_play_url: eps.join('#'),
