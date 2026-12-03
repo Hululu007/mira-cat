@@ -138,7 +138,7 @@ function parseCards(html) {
   const parts = String(html).split('<article class="drama-card');
   for (let i = 1; i < parts.length; i++) {
     const block = parts[i].slice(0, 6000);
-    const hm = block.match(/href="(https:\/\/youzidj\.com\/dramas\/[a-z0-9\-]+\/season-\d+\/)"/);
+    const hm = block.match(/href="(https:\/\/youzidj\.com\/dramas\/[a-z0-9\-]+\/(?:season-\d+\/)?)"/);
     if (!hm) continue;
     const url = hm[1];
     if (seen.has(url)) continue;
@@ -154,7 +154,7 @@ function parseCards(html) {
     const pm = block.match(/(\/catalogue-art\/[0-9a-f\-]+-960\.webp)/);
     if (pm) pic = SITE + pm[1];
     let remarks = '';
-    const rm = block.match(/home-card-episodes-long">([^<]+)</);
+    const rm = block.match(/home-card-episodes-(?:long|short)">([^<]+)</);
     if (rm) remarks = clean(rm[1]);
     out.push({ vod_id: url, vod_name: title || url, vod_pic: pic, vod_remarks: remarks });
   }
@@ -224,7 +224,9 @@ function findSeason(ld) {
     return null;
   }
   if (Array.isArray(ld.episode)) return ld;
+  if (ld['@type'] === 'TVSeason' || ld['@type'] === 'TVSeries') return ld;
   if (ld['@graph']) return findSeason(ld['@graph']);
+  if (ld.containsSeason) return findSeason(ld.containsSeason);
   return null;
 }
 
@@ -232,7 +234,8 @@ async function detail(reqIn) {
   const body = reqIn?.body || {};
   let id = t(body.id);
   if (!id) return { list: [] };
-  const durl = /^https?:\/\//i.test(id) ? id : SITE + '/dramas/' + id.replace(/^\/+|\/+$/g, '') + '/season-1/';
+  let durl = /^https?:\/\//i.test(id) ? id : SITE + '/dramas/' + id.replace(/^\/+|\/+$/g, '') + '/';
+  durl = durl.replace(/\/season-\d+\/$/, '/');
   const html = await getHtml(durl);
   if (!html) return { list: [] };
 
@@ -247,7 +250,7 @@ async function detail(reqIn) {
     const season = findSeason(obj);
     if (!season) continue;
     name = clean((season.partOfSeries && season.partOfSeries.name) || season.name || '');
-    desc = clean(season.description || '');
+    desc = clean(season.description || (season.partOfSeries && season.partOfSeries.description) || '');
     pic = fixUrl(season.image || '');
     episodes = (season.episode || []).map(ep => ({
       n: parseInt(ep.episodeNumber, 10) || 0,
@@ -257,15 +260,17 @@ async function detail(reqIn) {
     if (episodes.length) break;
   }
   if (!episodes.length) {
-    // JSON-LD 兜底: 直接扫集链接
-    const re = /href="(https:\/\/youzidj\.com\/dramas\/[a-z0-9\-]+\/season-\d+-episode-(\d+)\/)"/g;
+    // 站方新版 JSON-LD 不再带 episode 数组：扫集链接 /season-N/episode-M/
+    const re = /href="(https:\/\/youzidj\.com\/dramas\/[a-z0-9\-]+\/season-(\d+)\/episode-(\d+)\/)"/g;
     const seen = new Set();
     let m;
     while ((m = re.exec(html)) !== null) {
       if (seen.has(m[1])) continue;
       seen.add(m[1]);
-      episodes.push({ n: parseInt(m[2], 10) || episodes.length + 1, label: '', url: m[1] });
+      episodes.push({ s: parseInt(m[2], 10) || 1, n: parseInt(m[3], 10) || episodes.length + 1, label: '', url: m[1] });
     }
+    const seasons = new Set(episodes.map(e => e.s));
+    if (seasons.size > 1) episodes.forEach(e => { e.label = 'S' + e.s + '第' + e.n + '集'; });
   }
   if (!name) {
     const tm = html.match(/<title>([^<]+)<\/title>/);
@@ -279,7 +284,7 @@ async function detail(reqIn) {
     const dm = html.match(/<meta name="description" content="([^"]+)"/);
     if (dm) desc = clean(dm[1]);
   }
-  episodes.sort((a, b) => a.n - b.n);
+  episodes.sort((a, b) => ((a.s || 1) - (b.s || 1)) || (a.n - b.n));
   const purl = episodes.map(ep => (ep.label || ('第' + ep.n + '集')) + '$' + ep.url).join('#');
 
   return {
