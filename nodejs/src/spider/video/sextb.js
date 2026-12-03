@@ -387,7 +387,20 @@ async function category(reqIn) {
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   const cat = catOf(tid);
   if (cat.type_id === 'latest') {
-    // 首页无分页地址（/pg-N 404），最新改三大分类同页合并：有码+无码+素人并行取、交错去重
+    // v16 (2026-12-03)：第 1 页改回首页（站方真正的最新流），不再用三大分类合并。
+    // 三大分类合并是之前为修翻页（首页 /pg-N 404）引入的，但它拼出来的是合成列表，
+    // 与站方首页最新、与 REX 的最新对不上，用户反馈看着不像 sextb 的内容。
+    // 第 2 页起首页 /pg-N 仍 404，继续用三大分类合并保翻页。
+    if (page === 1) {
+      const html = await getHtml(SITE + '/').catch(() => '');
+      const list = html ? parseCards(html).slice(0, 30) : [];
+      for (const it of list.slice(0, 8)) {
+        const u = it && it.vod_id ? (/^https?:\/\//.test(it.vod_id) ? it.vod_id : fixUrl(it.vod_id)) : '';
+        if (u) crossEmbeds(u, '').catch(() => {});
+      }
+      return { page: 1, pagecount: 2, limit: 30, total: list.length, list };
+    }
+    // 首页无分页地址（/pg-N 404），第 2 页起用三大分类同页合并：有码+无码+素人并行取、交错去重
     const cats = [catOf('censored'), catOf('uncensored'), catOf('amateur')];
     const htmls = await Promise.all(cats.map(c => getHtml(catUrl(c, page)).catch(() => '')));
     const per = htmls.map(h => (h ? parseCards(h) : []));
