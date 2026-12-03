@@ -604,7 +604,7 @@ async function loadTaxonomy() {
   } catch (e) { /* 回落 */ }
   try {
     const sh = await getText(HOST + '/studios/', HOST + '/');
-    const studios = pairs(sh, /href="[^"]*\/studio\/([a-z0-9\-]+)\/"[^>]*>([^<]{1,40})</gi);
+    const studios = pairs(sh, /href="[^"]*(\/v\d+\/studio\/[a-z0-9\-]+\/)"[^>]*>([^<]{1,40})</gi);
     if (studios.length) taxCache.studios = studios;
   } catch (e) { /* 回落 */ }
   taxCache.ts = Date.now();
@@ -630,7 +630,9 @@ async function category(reqIn) {
   if (tid === 'tags' || tid === 'studios') {
     const key = tid === 'tags' ? 'tag' : 'studio';
     const tslug = String(extend[key] || '').trim().toLowerCase() || (tid === 'tags' ? 'big-tits' : 's1-no-1-style');
-    const turl = HOST + (tid === 'tags' ? '/tag/' : '/studios/') + tslug + '/' + (page > 1 ? 'page/' + page + '/' : '');
+    const turl = tid === 'tags'
+      ? HOST + '/tag/' + tslug + '/' + (page > 1 ? 'page/' + page + '/' : '')
+      : HOST + (tslug.charAt(0) === '/' ? tslug : '/v38/studio/' + tslug + '/') + (page > 1 ? 'page/' + page + '/' : '');
     const thtml = await getText(turl, HOST + '/');
     const tlist = parseCards(thtml, HOST);
     const tpc = tlist.length ? parsePagecount(thtml, page) : page;
