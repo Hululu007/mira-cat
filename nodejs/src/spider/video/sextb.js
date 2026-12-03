@@ -482,7 +482,7 @@ async function fetchDetailDirect(url) {
       const ck = jarStr();
       if (ck) hd['Cookie'] = ck;
       return req.get(cur, {
-        headers: hd, timeout: 12000, responseType: 'text',
+        headers: hd, timeout: 8000, responseType: 'text',
         transformResponse: [(d) => d], validateStatus: () => true, maxRedirects: 0,
       });
     };
@@ -710,8 +710,31 @@ async function detail(reqIn) {
   let html = '';
   const det0 = await fetchDetailDirect(durl);
   if (det0.html) html = det0.html;
-  else html = await getHtml(durl);
-  if (!html) return { list: [] };
+  else {
+    // 直连已试过两域名：只补一次 jina 单腿（15 秒），不再走 getHtml 的多轮重试（详情超时根因）
+    try {
+      const hosts = hostOrder(durl);
+      const jinaUrl = 'https://r.jina.ai/' + hosts[0] + pathOf(durl);
+      const jr = await req.get(jinaUrl, { headers: { 'User-Agent': UA, 'x-respond-with': 'html' }, timeout: 15000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+      if (jr && jr.status === 200 && typeof jr.data === 'string' && !isBlockedPage(jr.data) && jr.data.length > 5000) html = jr.data;
+    } catch (e) { /* 走兜底 */ }
+  }
+  if (!html) {
+    // 取不到详情 HTML（直连挑战页 + jina 挑战页）：立即回兜底详情，播放走 WebView 嗅探
+    const slugM = durl.match(/\/([^/]+)\/?$/);
+    const code = slugM ? slugM[1].toUpperCase() : durl;
+    const vod = {
+      vod_id: durl,
+      vod_name: code,
+      vod_pic: '',
+      vod_remarks: '诊断:WEBVIEW DIR[' + SX_DIR + ']',
+      vod_content: code,
+      vod_play_from: 'SexTB',
+      vod_play_url: '正片$' + durl,
+    };
+    subRegister(id, vod);
+    return { list: [vod] };
+  }
 
   // 标题
   let name = '';
@@ -735,6 +758,7 @@ async function detail(reqIn) {
   // 不探 XFS（详情瞬间请求太密会打挂用户 VPN）。备注带 html 来源与阶段。
   let probeRemark = '';
   try {
+    if (!det0.html) throw new Error('skip-probe'); // 直连失败时 ajax 必败，探针只会拖慢详情
     const firstLine = (lineEpisodes(html, durl).split('#')[0] || '').split('$')[0] || '0';
     const pem = await ajaxEmbed(durl, firstLine);
     const srcTag = det0 && det0.html ? 'DIR' : 'JINA';
@@ -745,7 +769,7 @@ async function detail(reqIn) {
     } else {
       probeRemark = '诊断:' + (SX_STAGE || 'FAIL') + ' ' + srcTag + ' DIR[' + SX_DIR + ']';
     }
-  } catch (e) { probeRemark = '诊断:EXC'; }
+  } catch (e) { probeRemark = det0.html ? '诊断:EXC' : ('诊断:JINA DIR[' + SX_DIR + ']'); }
   const vod = {
     vod_id: durl,
     vod_name: name || durl,
