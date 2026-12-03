@@ -65,9 +65,30 @@ function parseList(html) {
     const hm = blk.match(/<h2 class="post-card-title"[^>]*>([\s\S]{0,800}?)<\/h2>/i);
     const title = hm ? stripTags(hm[1]) : '';
     if (!title || title.length < 2) continue;
-    const pm = blk.match(/loadBannerDirect\('([^']+)'/i);
+    const pm = blk.match(/loadBannerDirect\(["']([^"']+)["']/i);
     seen.add(url);
-    items.push({ vod_id: url, vod_name: title, vod_pic: proxyPic(pm ? pm[1] : '') });
+    items.push({ vod_id: url, vod_name: title, vod_pic: proxyPic(pm ? pm[1].replace(/\\\//g, '/') : '') });
+    if (items.length >= 24) break;
+  }
+  return items;
+}
+
+// 实时偷拍 sstp 是 realtime 特殊页：realtime-card + data-xkrkllgl 封面，post-card 解析回 0
+function parseRealtime(html) {
+  const items = [];
+  const seen = new Set();
+  const re = /<a[^>]*class="[^"]*realtime-card[^"]*"[^>]*href="([^"]+)"[^>]*aria-label="([^"]*)"/gi;
+  let m;
+  while ((m = re.exec(String(html || ''))) !== null) {
+    const href = m[1];
+    const title = stripTags(m[2] || '');
+    if (!title || title.length < 2) continue;
+    const url = /^https?:\/\//i.test(href) ? href : HOST.replace(/\/$/, '') + href;
+    if (seen.has(url)) continue;
+    seen.add(url);
+    const blk = String(html || '').slice(m.index, m.index + 4000);
+    const im = blk.match(/data-xkrkllgl="([^"]+)"/i) || blk.match(/<img[^>]+src="([^"]+)"/i);
+    items.push({ vod_id: url, vod_name: title, vod_pic: proxyPic(im ? im[1] : '') });
     if (items.length >= 24) break;
   }
   return items;
@@ -150,7 +171,7 @@ function parseDetail(html, rawId, epsIn) {
   let pic = '';
   // 详情封面在 <meta itemprop="image" content="https://pic.hdhwqx.cn/...">（与列表卡封面同一张）
   const pm = html.match(/<meta itemprop="image" content="([^"]+)"/i)
-    || html.match(/loadBannerDirect\('([^']+)'/i);
+    || html.match(/loadBannerDirect\(["']([^"']+)["']/i);
   if (pm) pic = proxyPic(pm[1]);
   const { playUrl, playFrom } = buildPlayUrl(eps, rawId);
   // 2026-11-10：补集数备注，否则 App 不显示集数
@@ -197,7 +218,8 @@ async function category(reqIn) {
   const base = HOST + 'category/' + tid.replace(/^\/+/, '').replace(/\/+$/, '');
   const url = page === 1 ? (base + '/') : (base + '/' + page + '/');
   const html = await getText(url, HOST);
-  const list = parseList(html);
+  let list = parseList(html);
+  if (!list.length) list = parseRealtime(html);
   return { page, pagecount: 9999, limit: 90, total: list.length ? 999999 : 0, list };
 }
 
