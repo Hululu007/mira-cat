@@ -721,7 +721,7 @@ async function detail(reqIn) {
       vod_remarks: '诊断:' + (SX_STAGE || 'WEBVIEW') + ' DIR[' + SX_DIR + ']',
       vod_content: code0,
       vod_play_from: 'SexTB',
-      vod_play_url: ['SW', 'F4', 'FL', 'DD', 'ST'].map((n) => n + '$' + durl).join('#'),
+      vod_play_url: ['SW', 'F4', 'FL', 'DD', 'ST'].map((n) => n + '$' + durl + '@' + n).join('#'),
     };
     subRegister(id, vod0);
     return { list: [vod0] };
@@ -749,7 +749,7 @@ async function detail(reqIn) {
       vod_content: code,
       vod_play_from: 'SexTB',
       // 线路行保留：点开进站内播放页，在页内选 SW/F4/FL/DD/ST（详情 HTML 被验证墙挡，模块读不到）
-      vod_play_url: ['SW', 'F4', 'FL', 'DD', 'ST'].map((n) => n + '$' + durl).join('#'),
+      vod_play_url: ['SW', 'F4', 'FL', 'DD', 'ST'].map((n) => n + '$' + durl + '@' + n).join('#'),
     };
     subRegister(id, vod);
     return { list: [vod] };
@@ -1169,6 +1169,10 @@ async function play(reqIn) {
     if (cached && Date.now() - cached.ts < 5 * 60 * 1000) embed = cached.embed;
     if (!embed) embed = await ajaxEmbed(durl, ep);
     if (!embed) return null;
+    return playFromEmbed(embed);
+  }
+
+  async function playFromEmbed(embed) {
     if (isF4Host(embed)) {
       const wu = SEXTB_WORKER + '/f4?u=' + encodeURIComponent(embed) + '&r=' + encodeURIComponent(durl);
       // 先验 Worker 播单（媒体 host 轮换时 Worker 旧版会 403，验不过改设备侧解析走本地代理）
@@ -1219,29 +1223,32 @@ async function play(reqIn) {
     out = await tryResolve('0');
     if (out) return out;
   }
-  // CF JS 验证墙：直连被拦时直接进站内播放页（parse:1），页内选线播放，不再嗅探转圈
-  if (/403/.test(SX_DIR || '')) {
-    sxStage('WEBPLAY');
-    return { parse: 1, jx: 0, url: durl, header: { 'User-Agent': UA } };
-  }
-  // 兜底：App WebView 嗅探详情页（真浏览器过验证，页内 ajax 同会话取流）
+  // CF JS 验证墙兜底：WebView 嗅探详情页——真浏览器过验证后页内自动加载默认线嵌页，
+  // 嗅探规则同时认媒体地址与嵌页 host；嗅到嵌页就设备侧直解（F4/DD/SW 解析腿都在），
+  // 嗅到媒体地址直接播。站内播放页（parse:1）在本 App 会被直接判加载失败，不再用。
   try {
     const sniffer = await reqIn.server.messageToDart({
       action: 'sniff',
-      opt: { url: durl, timeout: 20000, rule: 'http((?!http).){12,}?\\.(m3u8|mp4)' },
+      opt: { url: durl, timeout: 30000, rule: 'http((?!http).){12,}?(\\.(m3u8|mp4)|f4scdn|f4stream|streamwish|swish|dood|playmogo|filemoon|streamtape|vidhide|hglink|hgcloud)' },
     });
     if (sniffer && sniffer.url) {
       let shost = '';
       try { shost = new URL(sniffer.url).hostname; } catch (e) { /* ignore */ }
-      sxStage('SNIFF_OK:' + shost);
       const sref = (sniffer.headers && (sniffer.headers['referer'] || sniffer.headers['Referer'])) || durl;
-      if (/\.m3u8/i.test(sniffer.url)) {
-        const pu = proxyPlayUrl(reqIn, sniffer.url, sref);
-        if (pu) return subAttach({ parse: 0, url: pu, header: uaHead }, subsP);
+      if (/\.(m3u8|mp4)(\?|$)/i.test(sniffer.url)) {
+        sxStage('SNIFF_OK:' + shost);
+        if (/\.m3u8/i.test(sniffer.url)) {
+          const pu = proxyPlayUrl(reqIn, sniffer.url, sref);
+          if (pu) return subAttach({ parse: 0, url: pu, header: uaHead }, subsP);
+        }
+        return subAttach({ parse: 0, url: sniffer.url, header: { 'User-Agent': UA, 'Referer': sref } }, subsP);
       }
-      return subAttach({ parse: 0, url: sniffer.url, header: { 'User-Agent': UA, 'Referer': sref } }, subsP);
+      sxStage('SNIFF_EMBED:' + shost);
+      const out = await playFromEmbed(sniffer.url);
+      if (out) return out;
+    } else {
+      sxStage('SNIFF0');
     }
-    sxStage('SNIFF0');
   } catch (e) { sxStage('SNIFF_EXC'); }
   return { parse: 0, url: '' };
 }
