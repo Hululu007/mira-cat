@@ -357,6 +357,11 @@ function buildList(url, page, limit) {
     if (!html) return { page, pagecount: page, limit, total: 0, list: [] };
     const list = parseCards(html);
     const pc = parsePagecount(html);
+    // 列表预热：前 8 条后台现铸跨源嵌页，点进详情/播放直接命中缓存
+    for (const it of list.slice(0, 8)) {
+      const u = it && it.vod_id ? (/^https?:\/\//.test(it.vod_id) ? it.vod_id : fixUrl(it.vod_id)) : '';
+      if (u) crossEmbeds(u, '').catch(() => {});
+    }
     return { page, pagecount: Math.max(pc, page), limit, total: list.length, list };
   });
 }
@@ -369,6 +374,10 @@ async function home(reqIn) {
   const cls = CATS.map(c => ({ type_id: c.type_id, type_name: c.type_name }));
   const html = await getHtml(SITE + '/');
   const list = html ? parseCards(html).slice(0, 30) : [];
+  for (const it of list.slice(0, 8)) {
+    const u = it && it.vod_id ? (/^https?:\/\//.test(it.vod_id) ? it.vod_id : fixUrl(it.vod_id)) : '';
+    if (u) crossEmbeds(u, '').catch(() => {});
+  }
   return { class: cls, list };
 }
 
@@ -711,24 +720,8 @@ async function detail(reqIn) {
   const durl = /^https?:\/\//.test(id) ? id : fixUrl(id);
 
   let html = '';
-  if (Date.now() < SX_BLOCKED_UNTIL) {
-    const slugM0 = durl.match(/\/([^/]+)\/?$/);
-    const code0 = slugM0 ? slugM0[1].toUpperCase() : durl;
-    const vod0 = {
-      vod_id: durl,
-      vod_name: code0,
-      vod_pic: '',
-      vod_remarks: '',
-      vod_content: code0,
-      vod_play_from: 'SexTB',
-      vod_play_url: ['SW', 'F4', 'FL', 'DD', 'ST'].map((n) => n + '$' + durl + '@' + n).join('#'),
-    };
-    subRegister(id, vod0);
-    crossEmbeds(durl, '').catch(() => {});
-    return { list: [vod0] };
-  }
-  // 快速判定：单跳 4 秒直连（不暖会话、不走 jina）——撞墙立刻回兜底详情，线路秒出；
-  // 判定缓存 10 分钟，期内详情零请求。站方解除验证后首开即恢复完整详情。
+  // 快速判定：单跳 4 秒直连（不暖会话、不走 jina）——撞墙立刻回兜底详情，线路秒出。
+  // 不做判定缓存：每次进详情都真实判定，站方解除验证后立刻恢复完整详情。
   try {
     const qr = await req.get(durl, { headers: pageHeaders(durl), timeout: 4000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true, maxRedirects: 0 });
     if (qr && qr.status === 200 && typeof qr.data === 'string' && qr.data.length > 5000 && !isBlockedPage(qr.data) && (qr.data.includes('btn-player') || qr.data.includes('sextb-player'))) {
@@ -736,11 +729,9 @@ async function detail(reqIn) {
       SX_DIR = 'DIR';
     } else {
       SX_DIR = 'sextb.cc:' + (qr ? qr.status : 0) + ':' + (qr && typeof qr.data === 'string' ? qr.data.length : 0);
-      SX_BLOCKED_UNTIL = Date.now() + 600000;
     }
   } catch (e) {
     SX_DIR = 'EXC';
-    SX_BLOCKED_UNTIL = Date.now() + 120000;
   }
   if (!html) {
     // 取不到详情 HTML（直连挑战页 + jina 挑战页）：立即回兜底详情，播放走 WebView 嗅探
@@ -798,7 +789,6 @@ async function detail(reqIn) {
   const playUrl = lineEpisodes(html, durl);
   if (!playUrl) {
     // 页面无线路按钮（验证页变体）：回兜底详情，绝不回空线路（App 会判获取失败）
-    SX_BLOCKED_UNTIL = Date.now() + 600000;
     const slugM2 = durl.match(/\/([^/]+)\/?$/);
     const code2 = slugM2 ? slugM2[1].toUpperCase() : durl;
     const vod2 = {
