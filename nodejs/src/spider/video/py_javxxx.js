@@ -29,6 +29,8 @@ const CLASSES = [
   { type_id: 'uncensored-leaked', type_name: '无码流出' },
   { type_id: 'rm', type_name: '减码' },
   { type_id: 'decensored', type_name: 'LTX' },
+  { type_id: 'tag-huge-butt', type_name: '巨尻' },
+  { type_id: 'tag-nice-butt', type_name: '巨臀' },
   { type_id: 'tag-big-ass', type_name: '大屁股' },
   { type_id: 'tag-big-tits', type_name: '巨乳' },
   { type_id: 'censored', type_name: 'Censored' },
@@ -36,6 +38,7 @@ const CLASSES = [
   { type_id: 'amateur', type_name: 'Amateur' },
   { type_id: 'tags', type_name: '标签' },
   { type_id: 'studios', type_name: '片商' },
+  { type_id: 'actress', type_name: '演员' },
 ];
 
 // 子分类筛选卡片（value = 子分类 slug；LTX：Decensored、Uncensored Leaked）
@@ -581,6 +584,13 @@ const STUDIO_FALLBACK = [
   ['s1-no-1-style', 'S1 NO.1 Style'], ['moodyz', 'MOODYZ'], ['madonna', 'MADONNA'], ['prestige', 'Prestige'],
   ['sod-create', 'SOD Create'], ['idea-pocket', 'Idea Pocket'], ['fc2', 'FC2'],
 ];
+// 女优回落清单（/pornstars/ 取不到时用）
+const ACTRESS_FALLBACK = [
+  ['ai-sayama', 'Ai Sayama'], ['ai-uehara', 'Ai Uehara'], ['yua-mikami', 'Yua Mikami'], ['julia', 'Julia'],
+  ['rara-anzai', 'Rara Anzai'], ['eimi-fukada', 'Eimi Fukada'], ['yui-hatano', 'Yui Hatano'],
+  ['maria-ozawa', 'Maria Ozawa'], ['sora-aoi', 'Sora Aoi'], ['aika', 'Aika'],
+  ['waka-misono', 'Waka Misono'], ['monami-takarada', 'Monami Takarada'],
+];
 async function loadTaxonomy() {
   if (taxCache.tags && Date.now() - taxCache.ts < 30 * 60 * 1000) return taxCache;
   const pairs = (html, re) => {
@@ -607,6 +617,23 @@ async function loadTaxonomy() {
     const studios = pairs(sh, /href="[^"]*(\/v\d+\/studio\/[a-z0-9\-]+\/)"[^>]*>([^<]{1,40})</gi);
     if (studios.length) taxCache.studios = studios;
   } catch (e) { /* 回落 */ }
+  // 女优索引 /pornstars/（795 位，不截 150）
+  try {
+    const ah = await getText(HOST + '/pornstars/', HOST + '/');
+    const actresses = [];
+    const seenA = new Set();
+    const reA = /href="[^"]*\/pornstar\/([a-z0-9\-]+)\/"[^>]*>([^<]{1,40})</gi;
+    let mA;
+    while ((mA = reA.exec(ah || '')) !== null) {
+      const slug = mA[1].toLowerCase();
+      const name = cleanText(mA[2]);
+      if (!slug || !name || seenA.has(slug)) continue;
+      seenA.add(slug);
+      actresses.push({ n: name, v: slug });
+      if (actresses.length >= 800) break;
+    }
+    if (actresses.length) taxCache.actresses = actresses;
+  } catch (e) { /* 回落 */ }
   taxCache.ts = Date.now();
   return taxCache;
 }
@@ -615,8 +642,65 @@ async function home() {
   const filters = Object.assign({}, FILTERS, {
     tags: [{ key: 'tag', name: '标签', value: tax.tags || TAG_FALLBACK.map(([v, n]) => ({ n, v })) }],
     studios: [{ key: 'studio', name: '片商', value: tax.studios || STUDIO_FALLBACK.map(([v, n]) => ({ n, v })) }],
+    actress: [{ key: 'actress', name: '女优', value: tax.actresses || ACTRESS_FALLBACK.map(([v, n]) => ({ n, v })) }],
   });
   return { class: CLASSES, filters };
+}
+
+// 归一化番号（去重用）：去连字符/下划线、去 -decensored 后缀、数字段去前导零
+// oned-772 / oned-772-decensored / oned00772 -> oned772
+function jxNormCode(slug) {
+  let s = String(slug || '').toLowerCase().replace(/[-_]/g, '');
+  s = s.replace(/decensored$/, '');
+  const m = s.match(/^(.*?)(\d+)$/);
+  if (m) {
+    const num = m[2].replace(/^0+/, '') || '0';
+    return m[1] + num;
+  }
+  return s;
+}
+function jxDedupeByCode(list) {
+  const seen = new Set();
+  const out = [];
+  for (const it of list || []) {
+    const id = String(it.vod_id || '');
+    const parts = id.split('/').filter(Boolean);
+    const slug = parts.length ? parts[parts.length - 1] : '';
+    const key = jxNormCode(slug);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(it);
+  }
+  return out;
+}
+// 多 tag 合并映射（大屁股：FC2+番号；巨臀：番号+FC2；巨尻单 tag huge-butt 全是番号，走通用 tag 分支）
+const TAG_MERGE = {
+  'tag-big-ass': ['big-ass', 'big-asses', 'huge-butt'],
+  'tag-nice-butt': ['nice-butt', 'beautiful-buttocks'],
+};
+// 合并多个 tag 页（大屁股：big-ass FC2 + big-asses 番号 + huge-butt 番号），交错去重
+async function jxMergeTags(tagSlugs, page) {
+  const fetched = await Promise.all(tagSlugs.map(async (ts) => {
+    try {
+      const url = HOST + '/tag/' + ts + '/' + (page > 1 ? 'page/' + page + '/' : '');
+      const html = await getText(url, HOST + '/');
+      return { list: parseCards(html, HOST), pc: parsePagecount(html, page) };
+    } catch (e) { return { list: [], pc: page }; }
+  }));
+  const merged = [];
+  let idx = 0;
+  let added = true;
+  while (added) {
+    added = false;
+    for (const f of fetched) {
+      if (idx < f.list.length) { merged.push(f.list[idx]); added = true; }
+    }
+    idx++;
+  }
+  const dedup = jxDedupeByCode(merged);
+  let maxPc = page;
+  for (const f of fetched) if (f.list.length && f.pc > maxPc) maxPc = f.pc;
+  return { list: dedup, pagecount: dedup.length ? maxPc : page };
 }
 
 async function category(reqIn) {
@@ -626,6 +710,15 @@ async function category(reqIn) {
   const extend = body.filters || body.extend || {};
   const sub = String(extend.sub || '').trim().toLowerCase();
   const slug = sub || tid;
+  // 演员筛选卡：/pornstar/<slug>/（默认 Ai Sayama）
+  if (tid === 'actress') {
+    const aslug = String(extend.actress || '').trim().toLowerCase() || 'ai-sayama';
+    const aurl = HOST + '/pornstar/' + aslug + '/' + (page > 1 ? 'page/' + page + '/' : '');
+    const ahtml = await getText(aurl, HOST + '/');
+    const alist = parseCards(ahtml, HOST);
+    const apc = alist.length ? parsePagecount(ahtml, page) : page;
+    return { page, pagecount: apc, limit: alist.length || 12, total: apc * 12, list: alist };
+  }
   // 标签筛选卡 / 片商筛选卡
   if (tid === 'tags' || tid === 'studios') {
     const key = tid === 'tags' ? 'tag' : 'studio';
@@ -638,6 +731,11 @@ async function category(reqIn) {
     const tpc = tlist.length ? parsePagecount(thtml, page) : page;
     return { page, pagecount: tpc, limit: tlist.length || 12, total: tpc * 12, list: tlist };
   }
+  // 多 tag 合并类（大屁股/巨臀）：并行取多 tag、交错去重
+  if (TAG_MERGE[slug]) {
+    const mg = await jxMergeTags(TAG_MERGE[slug], page);
+    return { page, pagecount: mg.pagecount, limit: mg.list.length || 12, total: mg.pagecount * 12, list: mg.list };
+  }
   // 标签类（大屁股/巨乳）走 /tag/；减码走站内搜索 Reducing Mosaic
   if (slug.startsWith('tag-')) {
     const tslug = slug.slice(4);
@@ -648,11 +746,13 @@ async function category(reqIn) {
     return { page, pagecount: tpc, limit: tlist.length || 12, total: tpc * 12, list: tlist };
   }
   if (slug === 'rm' || slug === 'rm2') {
-    const surl = HOST + '/?s=reducing+mosaic' + (page > 1 ? '&paged=' + page : '');
+    // 站方搜索不支持 paged 翻页（第 2 页与第 1 页完全相同），只给第 1 页；
+    // 同片多 slug（oned-772 / oned-772-decensored / oned00772）按归一化番号去重
+    if (page > 1) return { page, pagecount: 1, limit: 0, total: 0, list: [] };
+    const surl = HOST + '/?s=reducing+mosaic';
     const shtml = await getText(surl, HOST + '/');
-    const slist = parseCards(shtml, HOST);
-    const spc = slist.length ? parsePagecount(shtml, page) : page;
-    return { page, pagecount: spc, limit: slist.length || 12, total: spc * 12, list: slist };
+    const slist = jxDedupeByCode(parseCards(shtml, HOST));
+    return { page, pagecount: 1, limit: slist.length || 12, total: slist.length, list: slist };
   }
   // 先用 V_DEFAULT（已验正确），不先取首页——取首页要多一次 jina 调用，
   // 与分类页连发会撞 jina 限流。若列表为空再重解析首页取新 v 号重试。
@@ -985,6 +1085,15 @@ async function play(reqIn) {
         }
       }
     }
+  }
+  // 兜底：有解析出的线路就直返本地代理（让播放器自己试），不要走 jxrelay
+  // （relay 的 HLS 变体回 master 死循环，必转圈）；实在无线路才走 relay
+  if (line && line.url) {
+    const isM3u8 = /\.m3u8(\?|$)/i.test(line.url);
+    const referer = /tapecontent\.net|streamtape\.com/i.test(line.url)
+      ? 'https://streamtape.com/' : 'https://video.javxxx.me/';
+    const pu = jxProxyUrl(reqIn, isM3u8 ? 'm3u8' : 'mp4', line.url, referer);
+    if (pu) return attach({ parse: 0, url: pu, header: { 'User-Agent': UA } });
   }
   // 中转兜底：Vercel 单次调用内铸造+取流
   return attach({
