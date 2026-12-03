@@ -1297,18 +1297,9 @@ async function play(reqIn) {
 async function playFromEmbed(embed) {
     if (isF4Host(embed)) {
       const wu = SEXTB_WORKER + '/f4?u=' + encodeURIComponent(embed) + '&r=' + encodeURIComponent(durl);
-      // 先验 Worker 播单（媒体 host 轮换时 Worker 旧版会 403，验不过改设备侧解析走本地代理）
-      let wOk = false;
-      try {
-        const wr = await req.get(wu, { headers: { 'User-Agent': UA }, timeout: 15000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
-        wOk = wr.status === 200 && typeof wr.data === 'string' && wr.data.includes('#EXTM3U');
-      } catch (e) { wOk = false; }
-      if (wOk) return subAttach({ parse: 0, url: wu, header: uaHead }, subsP);
-      const f4 = await resolveF4Direct(embed, durl);
-      if (f4) {
-        const pu = proxyPlayUrl(reqIn, f4.src, f4.embed, f4.cookie);
-        if (pu) return subAttach({ parse: 0, url: pu, header: uaHead }, subsP);
-      }
+      // v15 (2026-12-03)：直返 Worker /f4，不再先验播单。验播单（15s 超时）+ 直解回落
+      // 拖慢 play()，App 侧 play 超时即无限转圈；Worker /f4 本体已验通（v8.3，master
+      // 缓存+变体预热），验不过也照样回该地址，验无意义。跨源解析线路一字不动。
       return subAttach({ parse: 0, url: wu, header: uaHead }, subsP);
     }
     if (isDoodHost(embed)) {
