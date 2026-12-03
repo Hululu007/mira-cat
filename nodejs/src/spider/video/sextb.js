@@ -1192,29 +1192,32 @@ function slugVariants(durl) {
   const slug = m ? m[1].toLowerCase() : '';
   if (!slug) return [];
   const out = [slug];
-  const base = slug.replace(/-(rm|ltx|sub|leak|uncensored)$/i, '');
+  let base = slug;
+  while (/-(rm|ltx|sub|leak|uncensored|english|chinese)$/i.test(base)) base = base.replace(/-(rm|ltx|sub|leak|uncensored|english|chinese)$/i, '');
   if (base !== slug) out.push(base);
   if (!/-rm$/i.test(slug)) out.push(slug + '-rm');
+  if (base !== slug && !out.includes(base + '-rm')) out.push(base + '-rm');
   return out;
 }
-async function crossEmbed(durl, hint) {
+// 候选嵌页按 F4 优先排序：先扫全部候选详情的 F4，再 SW/FL/DD；解不出继续下一个
+async function crossEmbeds(durl, hint) {
   const variants = slugVariants(durl);
-  if (!variants.length) return '';
-  const lines = [];
-  for (const l of [hint, 'F4', 'SW', 'FL', 'DD']) {
-    const u = String(l || '').toUpperCase();
-    if (u && !lines.includes(u)) lines.push(u);
-  }
+  if (!variants.length) return [];
   const details = [];
   for (const v of variants) details.push('https://javct.net/v/' + v);
-  details.push('https://javplayer.org/v/' + variants[variants.length - 1].replace(/-rm$/i, ''));
-  for (const du of details) {
-    for (const line of lines.slice(0, 3)) {
+  const base = variants[variants.length - 1].replace(/-rm$/i, '');
+  details.push('https://javplayer.org/v/' + base);
+  const lines = ['F4', 'SW', 'FL', 'DD', 'ST'];
+  const found = [];
+  for (const line of lines) {
+    for (const du of details) {
       const em = await sessEmbed(du, line);
-      if (em) { sxStage('CROSS:' + line); return em; }
+      if (em && !found.includes(em)) found.push(em);
+      if (found.length >= 4) return found;
     }
+    if (found.length) return found;
   }
-  return '';
+  return found;
 }
 
   async function playFromEmbed(embed) {
@@ -1268,13 +1271,14 @@ async function crossEmbed(durl, hint) {
     out = await tryResolve('0');
     if (out) return out;
   }
-  // 跨源现解（优先于嗅探）：番号去 javct/javplayer 经 sess 现铸嵌页
+  // 跨源现解（优先于嗅探）：番号去 javct/javplayer 经 sess 现铸嵌页，F4 优先逐个试
   try {
-    const cem = await crossEmbed(durl, hint);
-    if (cem) {
+    const cems = await crossEmbeds(durl, hint);
+    for (const cem of cems) {
       const out = await playFromEmbed(cem);
-      if (out) return out;
+      if (out && out.parse === 0 && out.url) { sxStage('CROSS_OK'); return out; }
     }
+    if (cems.length) sxStage('CROSS_EMBED_FAIL');
   } catch (e) { /* 落到嗅探 */ }
   // CF JS 验证墙兜底：WebView 嗅探详情页——真浏览器过验证后页内自动加载默认线嵌页，
   // 嗅探规则同时认媒体地址与嵌页 host；嗅到嵌页就设备侧直解（F4/DD/SW 解析腿都在），
