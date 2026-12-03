@@ -520,11 +520,26 @@ async function detail(reqIn) {
     if (cats.length) meta.push('分类：' + cats.join('、'));
     const desc = html.match(/<div class="card__description">([\s\S]{0,2000}?)<\/div>/i);
     const content = (meta.join('\n') + (desc ? '\n' + stripTags(desc[1]) : '')).trim();
+    // DD 探针：详情时先解 DD（缓存供播放复用），阶段写进备注供真机定位
+    let ddRemark = '';
+    const ddLine = lines.find((l) => /^DD\$/i.test(l));
+    if (ddLine) {
+      try {
+        const p = ddLine.split('$')[1].split('|');
+        const ar = await ajaxPlayer(p[0], p[1], p[2], durl, p[3]);
+        const emb = ar && ar.player_embed;
+        if (emb && isDoodHost(hostOf(emb))) {
+          const mp4 = await resolveDood(emb, durl);
+          if (mp4) { DD_CACHE.set(emb, { mp4, ts: Date.now() }); ddRemark = 'DD诊断:OK'; }
+          else ddRemark = 'DD诊断:' + (DD_STAGE || 'FAIL');
+        } else ddRemark = 'DD诊断:NO_EMBED';
+      } catch (e) { ddRemark = 'DD诊断:EXC'; }
+    }
     list.push({
       vod_id: durl,
       vod_name: title,
       vod_pic: pic,
-      vod_remarks: meta.slice(0, 2).join(' · '),
+      vod_remarks: (ddRemark ? ddRemark + ' ' : '') + meta.slice(0, 2).join(' · '),
       vod_content: content,
       vod_play_from: NAME,
       vod_play_url: lines.join('#'),
@@ -652,15 +667,16 @@ function isDoodHost(host) {
   return /playmogo\.com|doodstream|dood\.|d000d|doodapi/i.test(host || '');
 }
 // DoodStream 系：嵌页 -> /pass_md5/<id>/<token> -> 直链 mp4（手动跟跳 + cookie jar）
-async function doodGet(url, referer, cookie) {
+async function doodGet(url, referer, cookie, timeoutMs) {
   const headers = { 'User-Agent': UA, 'Referer': referer || '', 'Accept': '*/*' };
   if (cookie) headers['Cookie'] = cookie;
-  const r = await req.get(url, { headers, timeout: 20000, responseType: 'text', transformResponse: [(d) => d], maxRedirects: 0, validateStatus: () => true });
+  const r = await req.get(url, { headers, timeout: timeoutMs || 20000, responseType: 'text', transformResponse: [(d) => d], maxRedirects: 0, validateStatus: () => true });
   const sc = r.headers && (r.headers['set-cookie'] || []);
   const ck = (Array.isArray(sc) ? sc : [sc]).map((x) => String(x).split(';')[0]).filter(Boolean).join('; ');
   return { status: r.status, body: typeof r.data === 'string' ? r.data : '', location: (r.headers && r.headers.location) || '', cookie: ck || cookie || '' };
 }
 let DD_STAGE = '';
+const DD_CACHE = new Map();
 async function resolveDood(embed, durl) {
   try {
     const codeM = String(embed).match(/\/e\/([A-Za-z0-9_-]+)/);
@@ -681,7 +697,7 @@ async function resolveDood(embed, durl) {
       let page = '';
       let fin = cand;
       for (let hop = 0; hop < 5; hop++) {
-        const r = await doodGet(url, durl || HOST + '/', ck);
+        const r = await doodGet(url, durl || HOST + '/', ck, 6000);
         ck = r.cookie;
         fin = url;
         if (r.status >= 300 && r.status < 400 && r.location) { url = new URL(r.location, url).href; continue; }
@@ -767,7 +783,13 @@ async function play(reqIn) {
     }
     // Dood 系（DD 的 playmogo 等）：pass_md5 直链 mp4（手机出口现解现播）
     if (isDoodHost(hostOf(embed))) {
-      const du = await resolveDood(embed, durl);
+      let du = '';
+      const dc = DD_CACHE.get(embed);
+      if (dc && Date.now() - dc.ts < 5 * 60 * 1000) du = dc.mp4;
+      if (!du) {
+        du = await resolveDood(embed, durl);
+        if (du) DD_CACHE.set(embed, { mp4: du, ts: Date.now() });
+      }
       if (du) {
         const result = { parse: 0, url: du, header: { 'User-Agent': UA, 'Referer': new URL(embed).origin + '/', 'Origin': new URL(embed).origin } };
         if (subs && subs.length) result.subs = subs;
