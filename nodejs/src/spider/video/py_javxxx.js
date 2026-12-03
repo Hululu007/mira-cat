@@ -29,7 +29,6 @@ const CLASSES = [
   { type_id: 'uncensored-leaked', type_name: '无码流出' },
   { type_id: 'rm', type_name: '减码' },
   { type_id: 'decensored', type_name: 'LTX' },
-  { type_id: 'rm2', type_name: '减少马赛克' },
   { type_id: 'tag-big-ass', type_name: '大屁股' },
   { type_id: 'tag-big-tits', type_name: '巨乳' },
   { type_id: 'censored', type_name: 'Censored' },
@@ -420,32 +419,42 @@ function configDecrypt(blob, iframeAbs) {
 
 async function postPlayApi(detailUrl, body) {
   const apiUrl = HOST + '/api/play/';
-  try {
-    const r = await req.post(apiUrl, body, {
-      headers: {
-        'User-Agent': UA,
-        'Referer': detailUrl,
-        'Origin': HOST,
-        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-        'Accept': 'application/json, text/javascript, */*; q=0.01',
-        'X-Requested-With': 'XMLHttpRequest',
-      },
-      timeout: 20000,
-    });
-    const t = typeof r.data === 'string' ? r.data : JSON.stringify(r.data || '');
-    const resp = JSON.parse(t);
-    if (resp && resp.status === true && resp.data) return resp;
-  } catch (e) { /* fallthrough to relay */ }
-  try {
-    const r2 = await req.post('https://f4-sess-acme-a76e1.vercel.app/api/jpost?u=' + encodeURIComponent(apiUrl), body, {
-      headers: { 'User-Agent': UA, 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'x-ref': detailUrl },
-      timeout: 20000,
-    });
-    const t2 = typeof r2.data === 'string' ? r2.data : JSON.stringify(r2.data || '');
-    const resp2 = JSON.parse(t2);
-    if (resp2 && resp2.status === true && resp2.data) return resp2;
-  } catch (e) { /* no relay */ }
-  return null;
+  // 直连与中转并行竞速，先到先用（串行等直连超时太慢）
+  const legDirect = (async () => {
+    try {
+      const r = await req.post(apiUrl, body, {
+        headers: {
+          'User-Agent': UA,
+          'Referer': detailUrl,
+          'Origin': HOST,
+          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+          'Accept': 'application/json, text/javascript, */*; q=0.01',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        timeout: 12000,
+      });
+      const t = typeof r.data === 'string' ? r.data : JSON.stringify(r.data || '');
+      const resp = JSON.parse(t);
+      return resp && resp.status === true && resp.data ? resp : null;
+    } catch (e) { return null; }
+  })();
+  const legRelay = (async () => {
+    try {
+      const r2 = await req.post('https://f4-sess-acme-a76e1.vercel.app/api/jpost?u=' + encodeURIComponent(apiUrl), body, {
+        headers: { 'User-Agent': UA, 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'x-ref': detailUrl },
+        timeout: 15000,
+      });
+      const t2 = typeof r2.data === 'string' ? r2.data : JSON.stringify(r2.data || '');
+      const resp2 = JSON.parse(t2);
+      return resp2 && resp2.status === true && resp2.data ? resp2 : null;
+    } catch (e) { return null; }
+  })();
+  return await new Promise((resolve) => {
+    let done = false;
+    let pending = 2;
+    const fin = (v) => { if (!done) { done = true; resolve(v); } };
+    [legDirect, legRelay].forEach((p) => p.then((v) => { if (v) fin(v); else if (--pending === 0) fin(null); }).catch(() => { if (--pending === 0) fin(null); }));
+  });
 }
 
 async function fetchIframeHtml(iframeAbs, detailUrl) {
@@ -896,7 +905,7 @@ async function jxProbeHls(probe, url, referer) {
       if (!l2) return false;
       segUrl = new URL(l2, vp.finalUrl || segUrl).toString();
     }
-    const sp = await jxFetchBytes(segUrl, referer, 'bytes=0-4095');
+    const sp = await jxFetchBytes(segUrl, referer, 'bytes=0-1023');
     return !!(sp && sp.buf.length && jxStripPngPrefix(sp.buf)[0] === 0x47);
   } catch (e) { return false; }
 }
@@ -947,7 +956,7 @@ async function play(reqIn) {
       ? 'https://streamtape.com/' : 'https://video.javxxx.me/';
     // 本地验活：同出口取首字节，通了才给本地代理（不通改中转）
     // HLS 必须验到分片：播单能取但分片 403 的情况实测存在（maxstream）
-    const probe = await jxFetchBytes(line.url, referer, isM3u8 ? '' : 'bytes=0-1023');
+    const probe = await jxFetchBytes(line.url, referer, isM3u8 ? 'bytes=0-8191' : 'bytes=0-1023');
     let ok = false;
     if (probe && probe.buf.length) {
       if (isM3u8) ok = await jxProbeHls(probe, line.url, referer);
@@ -962,7 +971,7 @@ async function play(reqIn) {
         const isM3u82 = /\.m3u8(\?|$)/i.test(line2.url);
         const referer2 = /tapecontent\.net|streamtape\.com/i.test(line2.url)
           ? 'https://streamtape.com/' : 'https://video.javxxx.me/';
-        const probe2 = await jxFetchBytes(line2.url, referer2, isM3u82 ? '' : 'bytes=0-1023');
+        const probe2 = await jxFetchBytes(line2.url, referer2, isM3u82 ? 'bytes=0-8191' : 'bytes=0-1023');
         let ok2 = false;
         if (probe2 && probe2.buf.length) {
           if (isM3u82) ok2 = await jxProbeHls(probe2, line2.url, referer2);
