@@ -116,7 +116,8 @@ function proxiedCover(url) {
   // 2026-11-21 诊断：主力域名又迁到 pic.biacea.cn（首页 13/13、exploreList 24/24、
   // videoRank 24/24），直连是密文（首字节 dde28c47、1,381,632B），bagua 代理回 400，
   // 51chigua 代理实测出真 PNG（89504e47）；hdhwqx/nihmcl 保留（防回迁）。
-  if (/pic\.nihmcl\.cn|pic\.hdhwqx\.cn|pic\.biacea\.cn/i.test(url)) {
+  // 2026-12-03 诊断：主力域名又迁到 pic.vojggi.cn（119/119），51chigua 代理实测出真 PNG。
+  if (/pic\.nihmcl\.cn|pic\.hdhwqx\.cn|pic\.biacea\.cn|pic\.vojggi\.cn/i.test(url)) {
     return shrinkCover(IMG_WORKER_51 + '/img?url=' + encodeURIComponent(url));
   }
   // 其余主机（如 imgpublic.ycomesc.live）是明文图，直连即可；
