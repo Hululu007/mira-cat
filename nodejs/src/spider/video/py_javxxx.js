@@ -998,6 +998,16 @@ async function jxProxy(request, reply) {
 
 
 // HLS 验活：播单 -> (变体) -> 首分片须为真 TS
+// Worker /resolve：入参详情页 URL，回 {ok, url}，url 即 Worker /h 播单地址（服务端现铸令牌、
+// 同出口取流，播放器只连 Worker 地址）。HLS 必须走它，直给 m3u8 的变体不带 token 必 403。
+async function jxWorkerHlsUrl(detailUrl) {
+  try {
+    const t = await getText(JX_FETCH + '/resolve?u=' + encodeURIComponent(detailUrl), JX_FETCH + '/');
+    const d = t ? JSON.parse(t) : null;
+    if (d && d.ok && d.url) return d.url;
+  } catch (e) { /* 回落本地代理 */ }
+  return '';
+}
 async function jxProbeHls(probe, url, referer) {
   try {
     const ptxt = probe.buf.toString('utf8');
@@ -1024,6 +1034,7 @@ async function jxProbeHls(probe, url, referer) {
   } catch (e) { return false; }
 }
 const JX_RELAY = 'https://f4-sess-acme-a76e1.vercel.app/api/jxrelay';
+const JX_FETCH = 'https://javxxx-fetch.li768435813.workers.dev'; // javxxx-fetch Worker v6.1（maxstream 已放行）：HLS 服务端现铸现取，令牌绑 Worker 出口
 async function play(reqIn) {
   const body = reqIn?.body || {};
   let id = String(Array.isArray(body.id) ? body.id[0] : body.id || '').trim();
@@ -1077,6 +1088,11 @@ async function play(reqIn) {
       else ok = probe.buf.length > 100 && !probe.buf.toString('utf8', 0, 20).includes('unauthorized');
     }
     if (ok) {
+      // HLS 走 Worker /resolve 现铸（令牌绑 Worker 出口，同出口取流；直给 m3u8 变体不带 token 必 403）
+      if (isM3u8) {
+        const wu = await jxWorkerHlsUrl(detailUrl);
+        if (wu) return attach({ parse: 0, url: wu, header: { 'User-Agent': UA } });
+      }
       const pu = jxProxyUrl(reqIn, isM3u8 ? 'm3u8' : 'mp4', line.url, referer);
       if (pu) return attach({ parse: 0, url: pu, header: { 'User-Agent': UA } });
     } else {
@@ -1098,12 +1114,16 @@ async function play(reqIn) {
       }
     }
   }
-  // 兜底：有解析出的线路就直返本地代理（让播放器自己试），不要走 jxrelay
-  // （relay 的 HLS 变体回 master 死循环，必转圈）；实在无线路才走 relay
+  // 兜底：有解析出的线路就直返（HLS 先试 Worker /resolve；不要走 jxrelay，
+  // relay 的 HLS 变体回 master 死循环，必转圈）；实在无线路才走 relay
   if (line && line.url) {
     const isM3u8 = /\.m3u8(\?|$)/i.test(line.url);
     const referer = /tapecontent\.net|streamtape\.com/i.test(line.url)
       ? 'https://streamtape.com/' : 'https://video.javxxx.me/';
+    if (isM3u8) {
+      const wu = await jxWorkerHlsUrl(detailUrl);
+      if (wu) return attach({ parse: 0, url: wu, header: { 'User-Agent': UA } });
+    }
     const pu = jxProxyUrl(reqIn, isM3u8 ? 'm3u8' : 'mp4', line.url, referer);
     if (pu) return attach({ parse: 0, url: pu, header: { 'User-Agent': UA } });
   }
