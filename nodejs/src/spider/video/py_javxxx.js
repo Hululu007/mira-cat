@@ -561,12 +561,12 @@ async function resolvePlay(detailUrl, detailHtml) {
       const base = sc.name || ('场景' + sc.ep);
       lines.forEach((ln, i) => eps.push({ name: lines.length > 1 ? base + '·' + ln.name : base, url: ln.url, ep: sc.ep, idx: i }));
     }
-    if (eps.length) return { lines: eps, referer: detailUrl };
+    if (eps.length) return { lines: eps, referer: detailUrl, live: tsLive, tid: tsId };
   }
   const lines = await resolveEp(detailUrl, tsId, token, 1);
   if (!lines.length) return null;
   lines.forEach((ln, i) => { ln.ep = 1; ln.idx = i; });
-  return { lines, referer: detailUrl };
+  return { lines, referer: detailUrl, live: tsLive, tid: tsId };
 }
 
 async function init() {
@@ -1086,26 +1086,31 @@ async function play(reqIn) {
       const html = await jxGetDetailHtml(detailUrl, forceFresh);
       const resolved = html ? await jxResolveCached(detailUrl, html, forceFresh) : null;
       if (resolved && resolved.lines && resolved.lines.length) {
-        return resolved.lines.find((l) => (l.ep || 1) === wantEp && (l.idx || 0) === wantIdx)
+        const ln = resolved.lines.find((l) => (l.ep || 1) === wantEp && (l.idx || 0) === wantIdx)
           || resolved.lines[wantIdx] || resolved.lines[0];
+        return { line: ln, live: resolved.live || '', tid: resolved.tid || '' };
       }
     } catch (e) { /* ignore */ }
-    return null;
+    return { line: null, live: '', tid: '' };
   }
-  let line = await mintLine();
+  const minted = await mintLine();
+  const line = minted.line;
+  // live/tid 优先用详情解析时存下的（一定是真 HTML 里的）；没有才从缓存 HTML 再取一次
+  let live = minted.live || '', tid = minted.tid || '';
+  if ((!live || !tid) && line) {
+    try {
+      const html0 = await jxGetDetailHtml(detailUrl);
+      const lt = jxLiveTid(html0);
+      live = lt.live; tid = lt.tid;
+    } catch (e) { /* ignore */ }
+  }
   if (line && line.url) {
     const isM3u8 = /\.m3u8(\?|$)/i.test(line.url);
     const referer = /tapecontent\.net|streamtape\.com/i.test(line.url)
       ? 'https://streamtape.com/' : 'https://video.javxxx.me/';
     // 先走 Worker 现铸（服务端已验过能下片）；Worker 通了直接回，不做本地探活
     // （本地探活对直连取不到的 MP4/HLS 必失败，白白拖 60 秒以上致 App 超时）
-    // live/tid 从已缓存的详情页取，走 /resolve2（Worker 跳过取详情页，快得多）
-    let live = '', tid = '';
-    try {
-      const html0 = await jxGetDetailHtml(detailUrl);
-      const lt = jxLiveTid(html0);
-      live = lt.live; tid = lt.tid;
-    } catch (e) { /* ignore */ }
+    // live/tid 已在上面取好，走 /resolve2（Worker 跳过取详情页，快得多）
     const wu0 = await jxWorkerUrl(detailUrl, isM3u8 ? '' : 'mp4', live, tid);
     if (wu0) return attach({ parse: 0, url: wu0, header: { 'User-Agent': UA } });
     // Worker 不通才走本地探活 + 本地代理
@@ -1120,7 +1125,8 @@ async function play(reqIn) {
       const pu = jxProxyUrl(reqIn, isM3u8 ? 'm3u8' : 'mp4', line.url, referer);
       if (pu) return attach({ parse: 0, url: pu, header: { 'User-Agent': UA } });
     } else {
-      const line2 = await mintLine(true);
+      const minted2 = await mintLine(true);
+      const line2 = minted2.line;
       if (line2 && line2.url && line2.url !== line.url) {
         const isM3u82 = /\.m3u8(\?|$)/i.test(line2.url);
         const referer2 = /tapecontent\.net|streamtape\.com/i.test(line2.url)
