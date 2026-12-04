@@ -315,8 +315,23 @@ function parseCards(html, host) {
     const title = cleanText(a.attr('title')) || cleanText(el.find('h3 a').first().text()) || cleanText(el.find('a[href*="/video/"]').first().text());
     if (!title) return;
     const img = el.find('img').first();
-    let cover = img.attr('data-wpsrc') || img.attr('data-lazy-src') || img.attr('data-src') || img.attr('src') || '';
-    if (cover && cover.startsWith('data:')) cover = img.attr('data-wpsrc') || img.attr('data-lazy-src') || img.attr('data-src') || '';
+    // 封面取数：站方 src 是 pics.pornfhd.com 小缩略图（约 16KB），data-wpsrc 是
+    // i*.wp.com 原图（约 300KB）。2026-12-05 用户报巨臀封面大面积灰：实测一页
+    // 24-37 张原图共 7-11MB，手机经 VPN 并发拉取必超时、封面全灰、还拖断 VPN。
+    // 改 src（小图）优先，卡片 570x320 足够；src 是占位（data:/svg/404）时再回落
+    // data-wpsrc。isRealImg 只认真图地址，不认占位。
+    const isRealImg = (u) => {
+      u = String(u || '').trim();
+      if (!u || u.startsWith('data:')) return false;
+      if (/\/404\.png$/i.test(u)) return false;
+      if (/\.svg(\?|#|$)/i.test(u)) return false;
+      return /^https?:\/\//i.test(u) || u.startsWith('//');
+    };
+    let cover = '';
+    const srcAttr = img.attr('src') || '';
+    if (isRealImg(srcAttr)) cover = srcAttr;
+    if (!cover) cover = img.attr('data-wpsrc') || img.attr('data-lazy-src') || img.attr('data-src') || '';
+    if (!isRealImg(cover)) cover = '';
     if (!cover) {
       const ss = img.attr('srcset') || img.attr('data-srcset') || '';
       if (ss) cover = ss.split(',')[0].trim().split(/\s+/)[0] || '';
@@ -351,8 +366,11 @@ function parseCards(html, host) {
       const title = cleanText(el.attr('title')) || cleanText(el.text());
       if (!title) return;
       const img = el.find('img').first();
-      let cover = img.attr('data-wpsrc') || img.attr('data-lazy-src') || img.attr('data-src') || img.attr('src') || '';
-      if (cover && cover.startsWith('data:')) cover = '';
+      let cover = '';
+      const srcAttr2 = img.attr('src') || '';
+      if (srcAttr2 && !srcAttr2.startsWith('data:') && !/\/404\.png$/i.test(srcAttr2) && !/\.svg(\?|#|$)/i.test(srcAttr2) && /^https?:\/\//i.test(srcAttr2)) cover = srcAttr2;
+      if (!cover) cover = img.attr('data-wpsrc') || img.attr('data-lazy-src') || img.attr('data-src') || '';
+      if (cover && (cover.startsWith('data:') || /\/404\.png$/i.test(cover) || /\.svg(\?|#|$)/i.test(cover))) cover = '';
       cards.push({ vod_id: abs, vod_name: title, vod_pic: absUrl(cover, host), vod_remarks: '' });
     });
   }
@@ -486,15 +504,12 @@ async function resolveStreamtape(file) {
   return file;
 }
 
-async function resolveEpOnce(detailUrl, tsId, token, ep) {
-  const body = 'sources=' + encodeURIComponent(token) + '&ep=' + ep + '&ver=2';
-  const resp = await postPlayApi(detailUrl, body);
-  if (!resp) return [];
-  const iframeUrl = fme(tsId, String(resp.data), false);
-  if (!iframeUrl) return [];
-  const iframeAbs = absUrl(iframeUrl, HOST);
+// 单个 embed 页 -> 线路（带 type：'hls' | 'mp4'，供优先 HLS 用）。
+// embed 地址若本身就是 .m3u8/.mp4 直链，直接回一条。
+async function linesFromEmbed(detailUrl, iframeAbs) {
   if (/\.(m3u8|mp4)(\?[^"'<>\s]*)?$/i.test(iframeAbs)) {
-    return [{ name: '正片', url: iframeAbs }];
+    const isH = /\.m3u8(\?|$)/i.test(iframeAbs);
+    return [{ name: isH ? 'HLS' : 'MP4', url: iframeAbs, type: isH ? 'hls' : 'mp4' }];
   }
   const iframeHtml = await fetchIframeHtml(iframeAbs, detailUrl);
   const blob = (iframeHtml.match(/data-config="([^"]+)"/) || [])[1] || '';
@@ -508,8 +523,9 @@ async function resolveEpOnce(detailUrl, tsId, token, ep) {
           if (!srcItem || !srcItem.file) continue;
           const file = await resolveStreamtape(String(srcItem.file).replace(/\\\//g, '/'));
           const label = String(srcItem.label || '').trim();
-          const type = String(srcItem.type || '').trim();
-          lines.push({ name: label && label !== 'auto' ? label : (type ? type.toUpperCase() : '正片'), url: file });
+          const type = String(srcItem.type || '').trim().toLowerCase();
+          const isHls = type === 'hls' || /\.m3u8(\?|$)/i.test(file);
+          lines.push({ name: label && label !== 'auto' ? label : (isHls ? 'HLS' : 'MP4'), url: file, type: isHls ? 'hls' : 'mp4' });
         }
         if (lines.length) return lines;
       } catch (e) { /* fallthrough */ }
@@ -518,14 +534,57 @@ async function resolveEpOnce(detailUrl, tsId, token, ep) {
   const media = extractMediaFromIframe(iframeHtml, iframeAbs);
   if (media.length) {
     const m3u8 = media.filter((u) => /\.m3u8(\?|$)/i.test(u));
-    return [{ name: '正片', url: m3u8.length ? m3u8[0] : media[0] }];
+    const pick = m3u8.length ? m3u8[0] : media[0];
+    return [{ name: m3u8.length ? 'HLS' : 'MP4', url: pick, type: m3u8.length ? 'hls' : 'mp4' }];
   }
-  return [{ name: '站内播放', url: iframeAbs }];
+  return [{ name: '站内播放', url: iframeAbs, type: 'mp4' }];
+}
+
+// 2026-12-05 根因修（用户报超 9 成片只出 MP4 线、播不了）：
+//   /api/play/ 只解主 embed（resp.data）是错的——主 embed 几乎全是 streamtape MP4，
+//   HLS 藏在备 embed（resp.reserve，6-7 条）里。实测 9 部片全有 HLS（maxstream /
+//   pianopic / streamhls / acek-cdn），猫源却因只看主 embed 给了 MP4。
+//   修法：主 + 备 embed 全解，串行逐个试（控 VPN 并发）、遇 HLS 即停；无 HLS 才回 MP4。
+//   串行上限 4 个 embed（再多拖详情加载）；MP4 只记第一组作回落。
+async function resolveEpOnce(detailUrl, tsId, token, ep) {
+  const body = 'sources=' + encodeURIComponent(token) + '&ep=' + ep + '&ver=2';
+  const resp = await postPlayApi(detailUrl, body);
+  if (!resp) return [];
+  const embeds = [];
+  const main = fme(tsId, String(resp.data), false);
+  if (main) embeds.push(main);
+  if (resp.reserve) {
+    try {
+      const rj = fme(tsId, String(resp.reserve), false);
+      const arr = JSON.parse(rj);
+      if (Array.isArray(arr)) {
+        for (const it of arr) {
+          if (it && it.data) {
+            const e = fme(tsId, String(it.data), false);
+            if (e && embeds.indexOf(e) === -1) embeds.push(e);
+          }
+        }
+      }
+    } catch (e) { /* reserve 解不出就只用主 embed */ }
+  }
+  if (!embeds.length) return [];
+  let mp4Fallback = null;
+  for (let i = 0; i < Math.min(embeds.length, 4); i++) {
+    const iframeAbs = absUrl(embeds[i], HOST);
+    let lines = [];
+    try { lines = await linesFromEmbed(detailUrl, iframeAbs); } catch (e) { lines = []; }
+    if (!lines.length) continue;
+    const hls = lines.filter((l) => l.type === 'hls');
+    if (hls.length) return hls;
+    if (!mp4Fallback) mp4Fallback = lines;
+  }
+  return mp4Fallback || [];
 }
 
 // 解析失败多是手机侧一次性网络抖动：POST 或 iframe 取数失败即回落到播不了的
 // 「站内播放」。这里先完整重来一次（重新 POST 取新 iframe 再解 config），
-// 两次都拿不到源才认「站内播放」。
+// 两次都拿不到源才认「站内播放」。已拿到真线路（HLS/MP4）不再重来——
+// 重来一遍只是重复试同一批 embed，白白多一倍请求、拖详情加载。
 async function resolveEp(detailUrl, tsId, token, ep) {
   const first = await resolveEpOnce(detailUrl, tsId, token, ep);
   const fellBack = !first.length || (first.length === 1 && first[0].name === '站内播放');
@@ -550,13 +609,12 @@ async function resolvePlay(detailUrl, detailHtml) {
     if (idx >= 1) scenes.push({ ep: idx, name: cleanText($(el).text()) });
   });
   if (scenes.length > 1) {
+    // 多场景串行解析（2026-12-05：原 Promise.all 并行 20 场景，详情一开即几十个
+    // 并发连接打挂用户 VPN；串行只慢一点、不断网）。
     const picked = scenes.slice(0, 20);
-    const results = await Promise.all(picked.map(async (sc) => {
-      const lines = await resolveEp(detailUrl, tsId, token, sc.ep);
-      return { sc, lines };
-    }));
     const eps = [];
-    for (const { sc, lines } of results) {
+    for (const sc of picked) {
+      const lines = await resolveEp(detailUrl, tsId, token, sc.ep);
       if (!lines.length) continue;
       const base = sc.name || ('场景' + sc.ep);
       lines.forEach((ln, i) => eps.push({ name: lines.length > 1 ? base + '·' + ln.name : base, url: ln.url, ep: sc.ep, idx: i }));
@@ -682,15 +740,18 @@ const TAG_MERGE = {
   'tag-big-ass': ['big-ass', 'big-asses', 'huge-butt'],
   'tag-nice-butt': ['nice-butt', 'beautiful-buttocks'],
 };
-// 合并多个 tag 页（大屁股：big-ass FC2 + big-asses 番号 + huge-butt 番号），交错去重
+// 合并多个 tag 页（大屁股：big-ass FC2 + big-asses 番号 + huge-butt 番号），交错去重。
+// 串行取（2026-12-05：原 Promise.all 并行 3 页、每页 getText 再竞速直连+jina，
+// 一开分类即 6 个并发连接打挂用户 VPN；串行只慢 2-3 秒、不断网）。
 async function jxMergeTags(tagSlugs, page) {
-  const fetched = await Promise.all(tagSlugs.map(async (ts) => {
+  const fetched = [];
+  for (const ts of tagSlugs) {
     try {
       const url = HOST + '/tag/' + ts + '/' + (page > 1 ? 'page/' + page + '/' : '');
       const html = await getText(url, HOST + '/');
-      return { list: parseCards(html, HOST), pc: parsePagecount(html, page) };
-    } catch (e) { return { list: [], pc: page }; }
-  }));
+      fetched.push({ list: parseCards(html, HOST), pc: parsePagecount(html, page) });
+    } catch (e) { fetched.push({ list: [], pc: page }); }
+  }
   const merged = [];
   let idx = 0;
   let added = true;
@@ -791,7 +852,9 @@ async function jxResolveCached(detailUrl, html, forceFresh) {
   if (!forceFresh && hit && hit.resolved && Date.now() - hit.ts < 90000) return hit.resolved;
   const resolved = await resolvePlay(detailUrl, html);
   if (resolved && resolved.lines && resolved.lines.length) {
-    JX_CACHE.set(detailUrl, { html, ts: Date.now(), resolved });
+    // 记下这次解析的铸令牌出口（按详情 URL 存，不用全局变量——用户连开两部片时
+    // 全局 jxLastMintVia 会被后一部覆盖，play() 会拿错出口判断）。
+    JX_CACHE.set(detailUrl, { html, ts: Date.now(), resolved, mintVia: jxLastMintVia });
   }
   return resolved;
 }
@@ -1122,6 +1185,17 @@ async function play(reqIn) {
     const isM3u8 = /\.m3u8(\?|$)/i.test(line.url);
     const referer = /tapecontent\.net|streamtape\.com/i.test(line.url)
       ? 'https://streamtape.com/' : 'https://video.javxxx.me/';
+    // 2026-12-05 首点转圈修：详情刚解析过（90 秒内缓存）且令牌是手机直铸的，
+    // 线路是新鲜的，直接回本地代理、不再探活。探活要连取主播单+变体+首分片三跳
+    // （手机到 maxstream 约 6-12 秒），首点必超 App 点播超时、一直转圈；
+    // 第二点能播正是因为缓存热了。探活只留给缓存过期/令牌非手机铸的情况。
+    const hit = JX_CACHE.get(detailUrl);
+    const fresh = !!(hit && hit.resolved && Date.now() - hit.ts < 90000);
+    const via = (hit && hit.mintVia) || jxLastMintVia || '';
+    if (fresh && via === 'direct') {
+      const pu = jxProxyUrl(reqIn, isM3u8 ? 'm3u8' : 'mp4', line.url, referer);
+      if (pu) return attach({ parse: 0, url: pu, header: { 'User-Agent': UA } });
+    }
     // 2026-12-05 用户再报仍不能播：旧顺序是 Worker 先行（25s 超时）再本地探活
     // （30s×2 次），Worker 在手机上因 HTTP/2 客户端特征被站方拦、慢失败，
     // 两段加起来远超 App 点播超时，本地代理还没轮到就超时了。
@@ -1132,7 +1206,7 @@ async function play(reqIn) {
     // 2026-12-05：Vercel 铸的令牌绑 Vercel IP，手机直取必 403，探活 8 秒必白白浪费、
     // 还拖过 App 点播超时。跳过探活、直奔 Worker 单出口全链。
     let ok = false;
-    if (jxLastMintVia !== 'vercel') {
+    if (via !== 'vercel') {
       const probe = await jxFetchBytes(line.url, referer, isM3u8 ? 'bytes=0-8191' : 'bytes=0-1023', 8000, 1);
       if (probe && probe.buf.length) {
         if (isM3u8) ok = await jxProbeHls(probe, line.url, referer);
