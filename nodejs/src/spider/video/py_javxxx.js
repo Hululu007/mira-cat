@@ -856,15 +856,17 @@ function jxProxyUrl(reqIn, kind, targetUrl, referer) {
     return `${dynamic}${prefix}/proxy/${kind}?u=${jxB64url(targetUrl)}&r=${jxB64url(referer || '')}`;
   } catch (e) { return ''; }
 }
-async function jxFetchBytes(url, referer, range) {
+async function jxFetchBytes(url, referer, range, timeoutMs, attempts) {
   let rorg = '';
   try { rorg = new URL(referer).origin; } catch (e) { /* ignore */ }
   const hd = { 'User-Agent': UA, 'Referer': referer || '', 'Accept': '*/*' };
   if (rorg) hd['Origin'] = rorg;
   if (range) hd['Range'] = range;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  const to = timeoutMs || 30000;
+  const n = attempts || 2;
+  for (let attempt = 0; attempt < n; attempt++) {
     try {
-      const r = await req.get(url, { headers: hd, timeout: 30000, responseType: 'arraybuffer', maxRedirects: 5, validateStatus: () => true });
+      const r = await req.get(url, { headers: hd, timeout: to, responseType: 'arraybuffer', maxRedirects: 5, validateStatus: () => true });
       if (r.status >= 200 && r.status < 300 && r.data) {
         return { buf: Buffer.from(r.data), status: r.status, headers: r.headers || {}, finalUrl: (r.request && r.request.res && r.request.res.responseUrl) || url };
       }
@@ -1009,7 +1011,7 @@ async function jxWorkerUrl(detailUrl, want, live, tid) {
     const path = (live && tid && live.length >= 20)
       ? '/resolve2?u=' + encodeURIComponent(detailUrl) + '&live=' + encodeURIComponent(live) + '&tid=' + encodeURIComponent(tid) + q
       : '/resolve?u=' + encodeURIComponent(detailUrl) + q;
-    const r = await req.get(JX_FETCH + path, { headers: { 'User-Agent': UA }, timeout: 25000, maxRedirects: 3, validateStatus: () => true });
+    const r = await req.get(JX_FETCH + path, { headers: { 'User-Agent': UA }, timeout: 10000, maxRedirects: 3, validateStatus: () => true });
     const t = typeof r.data === 'string' ? r.data : (r.data ? JSON.stringify(r.data) : '');
     const d = t ? JSON.parse(t) : null;
     if (d && d.ok && d.url) return d.url;
@@ -1108,14 +1110,14 @@ async function play(reqIn) {
     const isM3u8 = /\.m3u8(\?|$)/i.test(line.url);
     const referer = /tapecontent\.net|streamtape\.com/i.test(line.url)
       ? 'https://streamtape.com/' : 'https://video.javxxx.me/';
-    // 先走 Worker 现铸（服务端已验过能下片）；Worker 通了直接回，不做本地探活
-    // （本地探活对直连取不到的 MP4/HLS 必失败，白白拖 60 秒以上致 App 超时）
-    // live/tid 已在上面取好，走 /resolve2（Worker 跳过取详情页，快得多）
-    const wu0 = await jxWorkerUrl(detailUrl, isM3u8 ? '' : 'mp4', live, tid);
-    if (wu0) return attach({ parse: 0, url: wu0, header: { 'User-Agent': UA } });
-    // Worker 不通才走本地探活 + 本地代理
-    // HLS 必须验到分片：播单能取但分片 403 的情况实测存在（maxstream）
-    const probe = await jxFetchBytes(line.url, referer, isM3u8 ? 'bytes=0-8191' : 'bytes=0-1023');
+    // 2026-12-05 用户再报仍不能播：旧顺序是 Worker 先行（25s 超时）再本地探活
+    // （30s×2 次），Worker 在手机上因 HTTP/2 客户端特征被站方拦、慢失败，
+    // 两段加起来远超 App 点播超时，本地代理还没轮到就超时了。
+    // 改顺序：本地快探活优先（8s×1 次）——手机直铸的令牌（手机出口）本地能取，
+    // 通了直接回本地代理、根本不调 Worker；探活不通（Vercel 铸的令牌、手机取不到）
+    // 才调 Worker（10s）。删重铸+二次探活（翻倍耗时、极少改变结果）。
+    // HLS 必须验到分片：播单能取但分片 403 的情况实测存在（maxstream）。
+    const probe = await jxFetchBytes(line.url, referer, isM3u8 ? 'bytes=0-8191' : 'bytes=0-1023', 8000, 1);
     let ok = false;
     if (probe && probe.buf.length) {
       if (isM3u8) ok = await jxProbeHls(probe, line.url, referer);
@@ -1124,25 +1126,10 @@ async function play(reqIn) {
     if (ok) {
       const pu = jxProxyUrl(reqIn, isM3u8 ? 'm3u8' : 'mp4', line.url, referer);
       if (pu) return attach({ parse: 0, url: pu, header: { 'User-Agent': UA } });
-    } else {
-      const minted2 = await mintLine(true);
-      const line2 = minted2.line;
-      if (line2 && line2.url && line2.url !== line.url) {
-        const isM3u82 = /\.m3u8(\?|$)/i.test(line2.url);
-        const referer2 = /tapecontent\.net|streamtape\.com/i.test(line2.url)
-          ? 'https://streamtape.com/' : 'https://video.javxxx.me/';
-        const probe2 = await jxFetchBytes(line2.url, referer2, isM3u82 ? 'bytes=0-8191' : 'bytes=0-1023');
-        let ok2 = false;
-        if (probe2 && probe2.buf.length) {
-          if (isM3u82) ok2 = await jxProbeHls(probe2, line2.url, referer2);
-          else ok2 = probe2.buf.length > 100 && !probe2.buf.toString('utf8', 0, 20).includes('unauthorized');
-        }
-        if (ok2) {
-          const pu2 = jxProxyUrl(reqIn, isM3u82 ? 'm3u8' : 'mp4', line2.url, referer2);
-          if (pu2) return attach({ parse: 0, url: pu2, header: { 'User-Agent': UA } });
-        }
-      }
     }
+    // 本地取不到才走 Worker 现铸（live/tid 已在上面取好，走 /resolve2）
+    const wu0 = await jxWorkerUrl(detailUrl, isM3u8 ? '' : 'mp4', live, tid);
+    if (wu0) return attach({ parse: 0, url: wu0, header: { 'User-Agent': UA } });
   }
   // 兜底：有解析出的线路就直返本地代理（Worker 已在上面试过）；实在无线路才走 relay
   if (line && line.url) {
