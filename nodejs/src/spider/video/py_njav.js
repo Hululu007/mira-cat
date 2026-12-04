@@ -275,7 +275,24 @@ async function mint(slug) {
     play = await getHtmlManual(HOST + jmM[1], HOST + '/vv/' + slug);
     mM = mRe();
   }
-  const playPage = LAST_FINAL_URL || (HOST + jmM[1]);
+  let playPage = LAST_FINAL_URL || (HOST + jmM[1]);
+  // 2026-12-05：托管站改成 iframe 包装（playrandom -> playfree 帧），
+  // 包装页里没有 m3u8，必须跟进 iframe 帧页再抽。未登录浏览器实测可播，
+  // 帧页从手机出口直取即可，不需要账号。
+  for (let hop = 0; hop < 3 && !mM; hop++) {
+    const im = /<iframe[^>]+src=["']([^"']+)["']/i.exec(play || '');
+    if (!im) break;
+    let frameUrl = unescapeCfg(im[1]);
+    if (frameUrl.startsWith('//')) frameUrl = 'https:' + frameUrl;
+    else if (frameUrl.startsWith('/')) {
+      try { frameUrl = new URL(frameUrl, playPage).toString(); } catch (e) { break; }
+    }
+    const frame = await getHtml(frameUrl, playPage);
+    if (!frame) break;
+    play = frame;
+    playPage = LAST_FINAL_URL || frameUrl;
+    mM = mRe();
+  }
   if (!mM) return null;
   const aM = /"alternate720"\s*:\s*"([^"]*)"/.exec(play);
   const res = {
