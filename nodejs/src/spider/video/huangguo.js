@@ -12,25 +12,38 @@ const HTML_HEADERS = {
   'Referer': HOST + '/',
 };
 
-// 分类: 站点导航实测 (2026-10-23) — 四个 AI 分类走 /api/videos/category/<slug>, 排行榜走 HTML 页
+// 分类: 站点实测 (2026-12-05) — AI换脸/AI魔改已由站方下线（API 410“内容已下线”、导航已无），
+// 故删；现行分类：短剧/漫剧走 /api/videos/category，排行榜走 HTML 页，12 个专辑走 /api/topics/<slug>
 const CLASSES = [
   { type_id: 'home', type_name: '首页' },
   { type_id: 'ai-duanju', type_name: 'AI成人短剧' },
   { type_id: 'ai-manju', type_name: 'AI成人漫剧' },
-  { type_id: 'ai-huanlian', type_name: 'AI换脸' },
-  { type_id: 'ai-mogai', type_name: 'AI魔改' },
   { type_id: 'ranks/hot', type_name: '排行榜' },
+  { type_id: 'topic:huangguoduanjuyuanchuang', type_name: '黄果原创爆款' },
+  { type_id: 'topic:hot-aiduanju', type_name: '精品高分AI短剧' },
+  { type_id: 'topic:luanlun-aiduanju', type_name: '家庭伦理AI短剧' },
+  { type_id: 'topic:paranormal-aiduanju', type_name: '灵异诡事AI短剧' },
+  { type_id: 'topic:xiaoyuan-qingcun', type_name: '校园青春AI短剧' },
+  { type_id: 'topic:aimori-chongsheng', type_name: '末世重生AI短剧' },
+  { type_id: 'topic:baihe-nvtong', type_name: '百合女同AI短剧' },
+  { type_id: 'topic:xiangcun-aichengren', type_name: '田园乡村AI短剧' },
+  { type_id: 'topic:gufen-wuxiachuanyue', type_name: '古风穿越AI短剧' },
+  { type_id: 'topic:xianxia-qihuanyaoxiai', type_name: '仙侠奇幻AI短剧' },
+  { type_id: 'topic:tiancai-nantong', type_name: '天菜男同AI短剧' },
+  { type_id: 'topic:oumei-duanju', type_name: '欧美精选AI短剧' },
 ];
 
-// 封面: pic.*.cn 上的图是 AES-128-CBC 加密存储 (与 bagua/51吃瓜同口径), 走用户已部署的
-// bagua-img-proxy Worker 解密出图。旧版用的 huangguo.wulii.de5.net 已失效 (HTTP 500) 是没封面的根源;
-// App 的图片加载拿不到蜘蛛本地 /proxy 地址 (avhub 第一轮教训), 故不用站内代理出图。
+// 封面 (2026-12-05 实测)：站方图床已换成 pic.elcvgx.com，裸取即 200、是明文 JPEG，
+// 去掉 ?auth_key 也 200——无需解密、直接出图。旧的 bagua-img-proxy 对 elcvgx 回 400
+// Invalid URL（不在其白名单），是封面加载不出的根源；故 elcvgx 直出并去掉 auth_key
+// （auth_key 带过期时间，去掉可免过期失效）。其余 pic.*.cn（旧加密图）仍走代理。
 const IMG_PROXY = 'https://bagua-img-proxy.li768435813.workers.dev/img?url=';
 
 function proxyCover(u) {
   const abs = absUrl(u);
   if (!abs) return '';
   if (/workers\.dev/i.test(abs)) return abs;
+  if (/pic\.elcvgx\.com/i.test(abs)) return abs.replace(/[?&]auth_key=[^&]*/i, '').replace(/\?$/, '');
   if (/pic\.[a-z0-9]+\.cn/i.test(abs)) return IMG_PROXY + encodeURIComponent(abs);
   return abs;
 }
@@ -270,6 +283,18 @@ async function category(reqIn) {
       const html = await getHtml(`${HOST}/${tid}/`);
       const list = parseRankList(html);
       return { page: 1, pagecount: 1, limit: list.length || 30, total: list.length, list };
+    }
+    if (tid.indexOf('topic:') === 0) {
+      const slug = tid.slice(6);
+      const tj = await getJson(`${HOST}/api/topics/${slug}?page=${page}`);
+      const vids = tj && tj.data && tj.data.videos;
+      if (vids && Array.isArray(vids.items)) {
+        const list = vids.items.map(d => parseApiItem(d)).filter(Boolean);
+        const pages = parseInt(vids.pagination && vids.pagination.pages, 10);
+        const pagecount = pages > 0 ? pages : (list.length ? page + 1 : page);
+        return { page, pagecount, limit: list.length || 30, total: 99999, list };
+      }
+      return { page, pagecount: 1, limit: 30, total: 0, list: [] };
     }
     // JSON 分类接口优先 (实测 items/pagination 齐全)
     const json = await getJson(`${HOST}/api/videos/category/${tid}?page=${page}`);
