@@ -1000,16 +1000,31 @@ async function jxProxy(request, reply) {
 // HLS 验活：播单 -> (变体) -> 首分片须为真 TS
 // Worker /resolve：入参详情页 URL，回 {ok, url}，url 即 Worker /h 播单地址（服务端现铸令牌、
 // 同出口取流，播放器只连 Worker 地址）。HLS 必须走它，直给 m3u8 的变体不带 token 必 403。
-async function jxWorkerUrl(detailUrl, want) {
-  // 直取 Worker /resolve（want=mp4 只取 MP4，默认优先 HLS）；不用 getText（会为 JSON 再试 jina/jfetch，拖几十秒）
+async function jxWorkerUrl(detailUrl, want, live, tid) {
+  // 直取 Worker（want=mp4 只取 MP4，默认优先 HLS）；不用 getText（会为 JSON 再试 jina/jfetch，拖几十秒）
+  // 有 live/tid 就走 /resolve2（Worker 跳过取详情页，只做 POST + 嵌页，快得多）；
+  // 拿不到才走 /resolve（Worker 自己取详情页，慢、常 12-30 秒）
   try {
     const q = want ? '&want=' + encodeURIComponent(want) : '';
-    const r = await req.get(JX_FETCH + '/resolve?u=' + encodeURIComponent(detailUrl) + q, { headers: { 'User-Agent': UA }, timeout: 25000, maxRedirects: 3, validateStatus: () => true });
+    const path = (live && tid && live.length >= 20)
+      ? '/resolve2?u=' + encodeURIComponent(detailUrl) + '&live=' + encodeURIComponent(live) + '&tid=' + encodeURIComponent(tid) + q
+      : '/resolve?u=' + encodeURIComponent(detailUrl) + q;
+    const r = await req.get(JX_FETCH + path, { headers: { 'User-Agent': UA }, timeout: 25000, maxRedirects: 3, validateStatus: () => true });
     const t = typeof r.data === 'string' ? r.data : (r.data ? JSON.stringify(r.data) : '');
     const d = t ? JSON.parse(t) : null;
     if (d && d.ok && d.url) return d.url;
   } catch (e) { /* 回落本地代理 */ }
   return '';
+}
+// 从详情页 HTML 取 live/tid（#player-wrapper 的 data-ts-live / data-ts-id）
+function jxLiveTid(html) {
+  try {
+    const $ = cheerio.load(html || '');
+    const wrap = $('#player-wrapper');
+    const live = wrap.attr('data-ts-live') || '';
+    const tid = wrap.attr('data-ts-id') || '';
+    return { live, tid };
+  } catch (e) { return { live: '', tid: '' }; }
 }
 async function jxProbeHls(probe, url, referer) {
   try {
@@ -1082,9 +1097,16 @@ async function play(reqIn) {
     const isM3u8 = /\.m3u8(\?|$)/i.test(line.url);
     const referer = /tapecontent\.net|streamtape\.com/i.test(line.url)
       ? 'https://streamtape.com/' : 'https://video.javxxx.me/';
-    // 先走 Worker 现铸（8s，服务端已验过能下片）；Worker 通了直接回，不做本地探活
+    // 先走 Worker 现铸（服务端已验过能下片）；Worker 通了直接回，不做本地探活
     // （本地探活对直连取不到的 MP4/HLS 必失败，白白拖 60 秒以上致 App 超时）
-    const wu0 = await jxWorkerUrl(detailUrl, isM3u8 ? '' : 'mp4');
+    // live/tid 从已缓存的详情页取，走 /resolve2（Worker 跳过取详情页，快得多）
+    let live = '', tid = '';
+    try {
+      const html0 = await jxGetDetailHtml(detailUrl);
+      const lt = jxLiveTid(html0);
+      live = lt.live; tid = lt.tid;
+    } catch (e) { /* ignore */ }
+    const wu0 = await jxWorkerUrl(detailUrl, isM3u8 ? '' : 'mp4', live, tid);
     if (wu0) return attach({ parse: 0, url: wu0, header: { 'User-Agent': UA } });
     // Worker 不通才走本地探活 + 本地代理
     // HLS 必须验到分片：播单能取但分片 403 的情况实测存在（maxstream）
