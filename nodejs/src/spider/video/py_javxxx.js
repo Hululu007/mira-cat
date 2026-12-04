@@ -1004,7 +1004,7 @@ async function jxWorkerUrl(detailUrl, want) {
   // 直取 Worker /resolve（want=mp4 只取 MP4，默认优先 HLS）；不用 getText（会为 JSON 再试 jina/jfetch，拖几十秒）
   try {
     const q = want ? '&want=' + encodeURIComponent(want) : '';
-    const r = await req.get(JX_FETCH + '/resolve?u=' + encodeURIComponent(detailUrl) + q, { headers: { 'User-Agent': UA }, timeout: 8000, maxRedirects: 3, validateStatus: () => true });
+    const r = await req.get(JX_FETCH + '/resolve?u=' + encodeURIComponent(detailUrl) + q, { headers: { 'User-Agent': UA }, timeout: 25000, maxRedirects: 3, validateStatus: () => true });
     const t = typeof r.data === 'string' ? r.data : (r.data ? JSON.stringify(r.data) : '');
     const d = t ? JSON.parse(t) : null;
     if (d && d.ok && d.url) return d.url;
