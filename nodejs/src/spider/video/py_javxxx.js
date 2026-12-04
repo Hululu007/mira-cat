@@ -437,11 +437,14 @@ function configDecrypt(blob, iframeAbs) {
   } catch (e) { return null; }
 }
 
-async function postPlayApi(detailUrl, body) {
+async function postPlayApi(detailUrl, body, directOnly) {
   const apiUrl = HOST + '/api/play/';
   // 令牌绑铸造 IP：m3u8 的 token 只认铸出它的那个出口 IP。并行竞速会先取到
   // 中转（Vercel 出口）铸的令牌，手机再拿它去播就 403。故改串行直连优先：
   // 先试直连 8 秒（手机出口铸令牌，播时同一出口必通）；直连不通才走中转。
+  // directOnly=true 时不走 Vercel 回落——play() 直连试探失败即代表令牌没被
+  // 消耗，Worker 还能拿它去 POST；一旦走了 Vercel，令牌 60 秒内再 POST 必
+  // 撞 E_API_HTTP403，Worker 路就死了。
   try {
     const r = await req.post(apiUrl, body, {
       headers: {
@@ -458,6 +461,7 @@ async function postPlayApi(detailUrl, body) {
     const resp = JSON.parse(t);
     if (resp && resp.status === true && resp.data) { jxLastMintVia = 'direct'; return resp; }
   } catch (e) { /* 落中转 */ }
+  if (directOnly) return null;
   try {
     const r2 = await req.post('https://f4-sess-acme-a76e1.vercel.app/api/jpost?u=' + encodeURIComponent(apiUrl), body, {
       headers: { 'User-Agent': UA, 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'x-ref': detailUrl },
@@ -470,7 +474,7 @@ async function postPlayApi(detailUrl, body) {
   return null;
 }
 
-async function fetchIframeHtml(iframeAbs, detailUrl) {
+async function fetchIframeHtml(iframeAbs, detailUrl, directOnly) {
   try {
     const r = await req.get(iframeAbs, {
       headers: { 'User-Agent': UA, 'Referer': detailUrl, 'Accept': 'text/html,application/xhtml+xml,*/*;q=0.8' },
@@ -479,6 +483,10 @@ async function fetchIframeHtml(iframeAbs, detailUrl) {
     const t = typeof r.data === 'string' ? r.data : '';
     if (t && t.includes('data-config')) return { html: t, via: 'direct' };
   } catch (e) { /* fallthrough */ }
+  // directOnly 时不走 Vercel：嵌页一旦走 Vercel 取，m3u8 token 就绑 Vercel 出口，
+  // 手机本地代理取不到；且 play() 直连试探就是要判断手机能不能直连，走了中转
+  // 就失去判断意义。直连失败即回空，让 play() 去走 Worker。
+  if (directOnly) return { html: '', via: '' };
   try {
     const r2 = await req.get('https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=' + encodeURIComponent(iframeAbs), {
       headers: { 'User-Agent': UA },
@@ -506,12 +514,14 @@ async function resolveStreamtape(file) {
 
 // 单个 embed 页 -> 线路（带 type：'hls' | 'mp4'，供优先 HLS 用）。
 // embed 地址若本身就是 .m3u8/.mp4 直链，直接回一条。
-async function linesFromEmbed(detailUrl, iframeAbs) {
+async function linesFromEmbed(detailUrl, iframeAbs, directOnly) {
   if (/\.(m3u8|mp4)(\?[^"'<>\s]*)?$/i.test(iframeAbs)) {
     const isH = /\.m3u8(\?|$)/i.test(iframeAbs);
-    return [{ name: isH ? 'HLS' : 'MP4', url: iframeAbs, type: isH ? 'hls' : 'mp4' }];
+    // embed 本身就是直链：没有取嵌页这一步，令牌绑的是 POST /api/play/ 的出口，
+    // via 就取当时的 jxLastMintVia；不填则 play() 里 lineVia 为空、快路走不通。
+    return [{ name: isH ? 'HLS' : 'MP4', url: iframeAbs, type: isH ? 'hls' : 'mp4', via: jxLastMintVia || '' }];
   }
-  const got = await fetchIframeHtml(iframeAbs, detailUrl);
+  const got = await fetchIframeHtml(iframeAbs, detailUrl, directOnly);
   const iframeHtml = got.html || '';
   const via = got.via || '';
   const blob = (iframeHtml.match(/data-config="([^"]+)"/) || [])[1] || '';
@@ -548,9 +558,9 @@ async function linesFromEmbed(detailUrl, iframeAbs) {
 //   pianopic / streamhls / acek-cdn），猫源却因只看主 embed 给了 MP4。
 //   修法：主 + 备 embed 全解，串行逐个试（控 VPN 并发）、遇 HLS 即停；无 HLS 才回 MP4。
 //   串行上限 4 个 embed（再多拖详情加载）；MP4 只记第一组作回落。
-async function resolveEpOnce(detailUrl, tsId, token, ep) {
+async function resolveEpOnce(detailUrl, tsId, token, ep, directOnly) {
   const body = 'sources=' + encodeURIComponent(token) + '&ep=' + ep + '&ver=2';
-  const resp = await postPlayApi(detailUrl, body);
+  const resp = await postPlayApi(detailUrl, body, directOnly);
   if (!resp) return [];
   const embeds = [];
   const main = fme(tsId, String(resp.data), false);
@@ -574,7 +584,7 @@ async function resolveEpOnce(detailUrl, tsId, token, ep) {
   for (let i = 0; i < Math.min(embeds.length, 4); i++) {
     const iframeAbs = absUrl(embeds[i], HOST);
     let lines = [];
-    try { lines = await linesFromEmbed(detailUrl, iframeAbs); } catch (e) { lines = []; }
+    try { lines = await linesFromEmbed(detailUrl, iframeAbs, directOnly); } catch (e) { lines = []; }
     if (!lines.length) continue;
     const hls = lines.filter((l) => l.type === 'hls');
     if (hls.length) return hls;
@@ -587,11 +597,11 @@ async function resolveEpOnce(detailUrl, tsId, token, ep) {
 // 「站内播放」。这里先完整重来一次（重新 POST 取新 iframe 再解 config），
 // 两次都拿不到源才认「站内播放」。已拿到真线路（HLS/MP4）不再重来——
 // 重来一遍只是重复试同一批 embed，白白多一倍请求、拖详情加载。
-async function resolveEp(detailUrl, tsId, token, ep) {
-  const first = await resolveEpOnce(detailUrl, tsId, token, ep);
+async function resolveEp(detailUrl, tsId, token, ep, directOnly) {
+  const first = await resolveEpOnce(detailUrl, tsId, token, ep, directOnly);
   const fellBack = !first.length || (first.length === 1 && first[0].name === '站内播放');
   if (!fellBack) return first;
-  const second = await resolveEpOnce(detailUrl, tsId, token, ep);
+  const second = await resolveEpOnce(detailUrl, tsId, token, ep, directOnly);
   if (second.length && !(second.length === 1 && second[0].name === '站内播放')) return second;
   return first.length ? first : second;
 }
@@ -619,7 +629,9 @@ async function resolvePlay(detailUrl, detailHtml) {
       const lines = await resolveEp(detailUrl, tsId, token, sc.ep);
       if (!lines.length) continue;
       const base = sc.name || ('场景' + sc.ep);
-      lines.forEach((ln, i) => eps.push({ name: lines.length > 1 ? base + '·' + ln.name : base, url: ln.url, ep: sc.ep, idx: i }));
+      // 多场景重组时必须带上 via/type：丢了 via，play() 里 lineVia 为空、
+      // phoneBound 恒为 false，快路走不通、白白多 8 秒探活还可能误判。
+      lines.forEach((ln, i) => eps.push({ name: lines.length > 1 ? base + '·' + ln.name : base, url: ln.url, ep: sc.ep, idx: i, via: ln.via || '', type: ln.type || '' }));
     }
     if (eps.length) return { lines: eps, referer: detailUrl, live: tsLive, tid: tsId };
   }
@@ -846,7 +858,18 @@ async function jxGetDetailHtml(detailUrl, forceFresh) {
   const hit = JX_CACHE.get(detailUrl);
   if (!forceFresh && hit && hit.html && Date.now() - hit.ts < 120000) return hit.html;
   const html = await getText(detailUrl, HOST + '/');
-  if (html) JX_CACHE.set(detailUrl, { html, ts: Date.now(), resolved: forceFresh ? null : (hit && hit.resolved) || null });
+  if (html) {
+    // 取了新 HTML 也要保留旧解析与铸造出口（mintVia），否则 play() 里 via 丢了、
+    // 快路误判；且 ts 沿用旧解析的创建时间——fresh 判断以解析时间为准，
+    // 不能因刚取了 HTML 就把旧解析算成新鲜（旧令牌可能已过期，该重铸时要重铸）。
+    const keepResolved = forceFresh ? null : (hit && hit.resolved) || null;
+    JX_CACHE.set(detailUrl, {
+      html,
+      ts: keepResolved ? ((hit && hit.ts) || Date.now()) : Date.now(),
+      resolved: keepResolved,
+      mintVia: keepResolved ? ((hit && hit.mintVia) || '') : '',
+    });
+  }
   return html;
 }
 async function jxResolveCached(detailUrl, html, forceFresh) {
@@ -872,14 +895,28 @@ async function detail(reqIn) {
   const content = cleanText($('meta[property="og:description"]').attr('content'));
   const code = cleanText($('.movie-description').text().match(/Code:\s*([A-Za-z0-9\-]+)/)?.[1] || '');
   const eps = [];
-  const resolved = await jxResolveCached(detailUrl, html);
-  if (resolved && resolved.lines) {
-    // 集 id 用 jx token：播放时在手机出口现铸现解（站方令牌全链绑出口 IP，
-    // 详情时铸的直链到播放时常已失效/绑错出口，直出必加载失败）。
-    const slugM = detailUrl.match(/\/video\/([a-z0-9-]+)/i);
-    const slug = slugM ? slugM[1] : '';
-    for (const ln of resolved.lines) {
-      eps.push(ln.name + '$' + (slug ? ('jx:' + slug + '@@' + (ln.ep || 1) + '@@' + (ln.idx || 0)) : ln.url));
+  // 2026-12-05 根因修：详情页不再做 /api/play/ POST 解析。
+  //   站方 /api/play/ 令牌每片 60 秒内只认首次调用，连调即 E_API_HTTP403。
+  //   详情时 POST 一次就把令牌消耗了，play() 再调 Worker /resolve2 拿同一个
+  //   live 去 POST 必撞限流，Worker 回 ok:false，本地代理又因令牌绑 Vercel
+  //   出口、手机取不到而 403——两条路全死，这就是 1.1.3 仍播不了的真根因。
+  //   修法：详情只从 HTML 取场景列表、返回占位集（不消耗令牌）；真正的线路
+  //   全在 play() 里现解（直连优先、Worker 兜底），令牌只被成功的那一路用一次。
+  const slugM = detailUrl.match(/\/video\/([a-z0-9-]+)/i);
+  const slug = slugM ? slugM[1] : '';
+  const hasPlayer = !!($('#player-wrapper').attr('data-ts-live') && $('#player-wrapper').attr('data-ts-id'));
+  if (slug && hasPlayer) {
+    const scenes = [];
+    $('#scenes ul li a').each((_, el) => {
+      const idx = parseInt($(el).attr('index'), 10);
+      if (idx >= 1) scenes.push({ ep: idx, name: cleanText($(el).text()) });
+    });
+    if (scenes.length > 1) {
+      for (const sc of scenes.slice(0, 20)) {
+        eps.push((sc.name || ('场景' + sc.ep)) + '$jx:' + slug + '@@' + sc.ep + '@@0');
+      }
+    } else {
+      eps.push('正片$jx:' + slug + '@@1@@0');
     }
   }
   const vod = {
@@ -1159,87 +1196,50 @@ async function play(reqIn) {
     if (subs && subs.length) result.subs = subs;
     return result;
   };
-  // 手机侧现铸现解（探活失败再现铸一轮：VPN 出口轮换会让首铸令牌对不上）
-  async function mintLine(forceFresh) {
+  const refFor = (u) => /tapecontent\.net|streamtape\.com/i.test(u || '') ? 'https://streamtape.com/' : 'https://video.javxxx.me/';
+  const toProxy = (u) => {
+    const isM3u8 = /\.m3u8(\?|$)/i.test(u || '');
+    const pu = jxProxyUrl(reqIn, isM3u8 ? 'm3u8' : 'mp4', u, refFor(u));
+    return pu ? { parse: 0, url: pu, header: { 'User-Agent': UA } } : null;
+  };
+  // 详情页 HTML 只 GET、不 POST（令牌不消耗），拿 live/tid 备用。
+  // 2026-12-05 根因：详情时 POST 消耗令牌 + play() 再调 Worker 撞 60 秒限流。
+  let html = '';
+  try { html = await jxGetDetailHtml(detailUrl); } catch (e) { /* ignore */ }
+  const lt = jxLiveTid(html);
+  const live = lt.live || '', tid = lt.tid || '';
+  // ① 直连现解（directOnly：POST 与嵌页都只试直连，不走 Vercel）。
+  //    直连通即手机绑定，走本地代理最快；直连不通则令牌没被消耗，留给 Worker。
+  if (live && tid) {
     try {
-      const html = await jxGetDetailHtml(detailUrl, forceFresh);
-      const resolved = html ? await jxResolveCached(detailUrl, html, forceFresh) : null;
-      if (resolved && resolved.lines && resolved.lines.length) {
-        const ln = resolved.lines.find((l) => (l.ep || 1) === wantEp && (l.idx || 0) === wantIdx)
-          || resolved.lines[wantIdx] || resolved.lines[0];
-        return { line: ln, live: resolved.live || '', tid: resolved.tid || '' };
+      const token = fme(tid, live, true);
+      if (token) {
+        jxLastMintVia = '';
+        const lines = await resolveEp(detailUrl, tid, token, wantEp, true);
+        const real = (lines || []).filter((l) => l && l.url && l.name !== '站内播放' && (l.type === 'hls' || l.type === 'mp4'));
+        const ln = real[wantIdx] || real[0];
+        if (ln && ln.via === 'direct' && jxLastMintVia === 'direct') {
+          const r = toProxy(ln.url);
+          if (r) return attach(r);
+        }
       }
-    } catch (e) { /* ignore */ }
-    return { line: null, live: '', tid: '' };
+    } catch (e) { /* 落 Worker */ }
   }
-  const minted = await mintLine();
-  const line = minted.line;
-  // live/tid 优先用详情解析时存下的（一定是真 HTML 里的）；没有才从缓存 HTML 再取一次
-  let live = minted.live || '', tid = minted.tid || '';
-  if ((!live || !tid) && line) {
-    try {
-      const html0 = await jxGetDetailHtml(detailUrl);
-      const lt = jxLiveTid(html0);
-      live = lt.live; tid = lt.tid;
-    } catch (e) { /* ignore */ }
+  // ② Worker 现铸（令牌是首次 POST——详情不再 POST、直连失败也没消耗，60 秒限流撞不上）
+  if (live && tid) {
+    const wu = await jxWorkerUrl(detailUrl, '', live, tid);
+    if (wu) return attach({ parse: 0, url: wu, header: { 'User-Agent': UA } });
   }
-  if (line && line.url) {
-    const isM3u8 = /\.m3u8(\?|$)/i.test(line.url);
-    const referer = /tapecontent\.net|streamtape\.com/i.test(line.url)
-      ? 'https://streamtape.com/' : 'https://video.javxxx.me/';
-    // 2026-12-05 首点转圈修：详情刚解析过（90 秒内缓存）且令牌是手机直铸的，
-    // 线路是新鲜的，直接回本地代理、不再探活。探活要连取主播单+变体+首分片三跳
-    // （手机到 maxstream 约 6-12 秒），首点必超 App 点播超时、一直转圈；
-    // 第二点能播正是因为缓存热了。探活只留给缓存过期/令牌非手机铸的情况。
-    // 2026-12-05 首点转圈修（续）：上一版只认 postPlayApi 的出口（mintVia），
-    // 但 m3u8 的 token 绑的是取嵌页那次请求的出口（fetchIframeHtml 的 via）。
-    // POST 直连、嵌页走 Vercel 时，token 绑 Vercel IP，手机直取必 403——上一版
-    // 却因 mintVia='direct' 跳过探活、直接回本地代理，全部转圈；只有主嵌页
-    // 本身直连的 JUFE-526 能播。修法：线路自带 via，两边都直连才算手机绑定，
-    // 否则跳过探活直奔 Worker（Worker 自己现铸现取，同出口必通）。
-    const hit = JX_CACHE.get(detailUrl);
-    const fresh = !!(hit && hit.resolved && Date.now() - hit.ts < 90000);
-    const via = (hit && hit.mintVia) || jxLastMintVia || '';
-    const lineVia = line.via || '';
-    const phoneBound = via === 'direct' && lineVia === 'direct';
-    const vercelBound = via === 'vercel' || lineVia === 'vercel';
-    if (fresh && phoneBound) {
-      const pu = jxProxyUrl(reqIn, isM3u8 ? 'm3u8' : 'mp4', line.url, referer);
-      if (pu) return attach({ parse: 0, url: pu, header: { 'User-Agent': UA } });
+  // ③ 兜底：完整解析（含 Vercel 回落）+ 本地代理；再不行走 Vercel relay
+  try {
+    const resolved = html ? await jxResolveCached(detailUrl, html, true) : null;
+    const lines = (resolved && resolved.lines) || [];
+    const ln = lines.find((l) => (l.ep || 1) === wantEp && (l.idx || 0) === wantIdx) || lines[wantIdx] || lines[0];
+    if (ln && ln.url && ln.name !== '站内播放') {
+      const r = toProxy(ln.url);
+      if (r) return attach(r);
     }
-    // 2026-12-05 用户再报仍不能播：旧顺序是 Worker 先行（25s 超时）再本地探活
-    // （30s×2 次），Worker 在手机上因 HTTP/2 客户端特征被站方拦、慢失败，
-    // 两段加起来远超 App 点播超时，本地代理还没轮到就超时了。
-    // 改顺序：本地快探活优先（8s×1 次）——手机直铸的令牌（手机出口）本地能取，
-    // 通了直接回本地代理、根本不调 Worker；探活不通（Vercel 铸的令牌、手机取不到）
-    // 才调 Worker（10s）。删重铸+二次探活（翻倍耗时、极少改变结果）。
-    // HLS 必须验到分片：播单能取但分片 403 的情况实测存在（maxstream）。
-    // 2026-12-05：Vercel 铸的令牌绑 Vercel IP，手机直取必 403，探活 8 秒必白白浪费、
-    // 还拖过 App 点播超时。跳过探活、直奔 Worker 单出口全链。
-    let ok = false;
-    if (!vercelBound) {
-      const probe = await jxFetchBytes(line.url, referer, isM3u8 ? 'bytes=0-8191' : 'bytes=0-1023', 8000, 1);
-      if (probe && probe.buf.length) {
-        if (isM3u8) ok = await jxProbeHls(probe, line.url, referer);
-        else ok = probe.buf.length > 100 && !probe.buf.toString('utf8', 0, 20).includes('unauthorized');
-      }
-    }
-    if (ok) {
-      const pu = jxProxyUrl(reqIn, isM3u8 ? 'm3u8' : 'mp4', line.url, referer);
-      if (pu) return attach({ parse: 0, url: pu, header: { 'User-Agent': UA } });
-    }
-    // 本地取不到才走 Worker 现铸（live/tid 已在上面取好，走 /resolve2）
-    const wu0 = await jxWorkerUrl(detailUrl, isM3u8 ? '' : 'mp4', live, tid);
-    if (wu0) return attach({ parse: 0, url: wu0, header: { 'User-Agent': UA } });
-  }
-  // 兜底：有解析出的线路就直返本地代理（Worker 已在上面试过）；实在无线路才走 relay
-  if (line && line.url) {
-    const isM3u8 = /\.m3u8(\?|$)/i.test(line.url);
-    const referer = /tapecontent\.net|streamtape\.com/i.test(line.url)
-      ? 'https://streamtape.com/' : 'https://video.javxxx.me/';
-    const pu = jxProxyUrl(reqIn, isM3u8 ? 'm3u8' : 'mp4', line.url, referer);
-    if (pu) return attach({ parse: 0, url: pu, header: { 'User-Agent': UA } });
-  }
+  } catch (e) { /* 落 relay */ }
   // 中转兜底：Vercel 单次调用内铸造+取流
   return attach({
     parse: 0,
