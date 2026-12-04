@@ -1,6 +1,17 @@
 import req from '../../util/req.js';
 import crypto from 'crypto';
 
+// v13（2026-12-05，依据 https://www.javrate.com/ 现行站重写、替换旧版，两边同步；用户令）：
+// ① 分类重排：最新更新 / 無碼破解 / 大屁股 / 巨乳 / 日本A片 / 無碼A片 / 國產AV / 其余热门关键词
+//    （無碼破解·大屁股·巨乳放最新更新后面，用户 06:04 令）；全部 601 个关键词做筛选小卡片
+//    （key 'kw'，挂每个顶级分类下，站方 /keywords/movie 索引实测，见 KW_ALL）。
+// ② 無碼破解改走 /api/hot 搜索（站方关键词页 57 部全是 2018 年有碼老片、内容不对；
+//    搜索只回标题含【無碼破解】的真破解片，实测 5 部）；大屁股站方无此关键词，
+//    改为 美臀+巨尻 合并（同页号两页并行取、交错合并、去重）。
+// ③ 详情/搜索主路加 /api/hot（凭番号拿全量元数据+裸清单；/api/hot 直连 POST 先行、
+//    全局 fetch 与 Vercel jpost 回落，Worker POST 现可用 v3.4 但不依赖）；
+//    播放链保留远端 2026-12-03 的 /api/token/generate 现铸（extractPlayerCfg + mintTokenApi，
+//    需播放页 config，见 mintMaster/jrProxy），bunnytoken 已 404 只作回落。
 // JavRate https://www.javrate.com/ —— 鑑黃師（站方自称 Javrate；标题“正妹AV,日本A片,國產AV,免費在綫看 - Javrate”）
 // *** 2026-11-04 用户点名先写这 8 个，故本源已导入（原协调员 HELD 意见被用户指令取代）。
 // 播放仍受限：见下文播放链路说明——列表/分类/详情/搜索/封面/字幕均实测可用，
@@ -799,11 +810,12 @@ function subWarm(durl) {
 // 用户点名的 無碼流出 / 减码 / 减少马赛克 在站方索引里无完全对应名，未硬凑（最接近为 無碼破解 +
 // 無碼A片菜单，见 NOTES.md）；大屁股无完全对应名，站方自有近义项为 美臀 / 巨尻，已列出。
 const CATS = [
+  { id: 'kw_wumapojie', name: '無碼破解', kind: 'hot', path: '無碼破解' },
+  { id: 'kw_dapigu', name: '大屁股', kind: 'merge', path: '大屁股', parts: ['美臀', '巨尻'] },
+  { id: 'kw_juru', name: '巨乳', kind: 'kw', path: '巨乳' },
   { id: 'menu_censored', name: '日本A片', kind: 'menu', path: 'censored' },
   { id: 'menu_uncensored', name: '無碼A片', kind: 'menu', path: 'uncensored' },
   { id: 'menu_chinese', name: '國產AV', kind: 'menu', path: 'chinese' },
-  { id: 'kw_wumapojie', name: '無碼破解', kind: 'kw', path: '無碼破解' },
-  { id: 'kw_juru', name: '巨乳', kind: 'kw', path: '巨乳' },
   { id: 'kw_meitun', name: '美臀', kind: 'kw', path: '美臀' },
   { id: 'kw_juqiao', name: '巨尻', kind: 'kw', path: '巨尻' },
   { id: 'kw_meiru', name: '美乳', kind: 'kw', path: '美乳' },
@@ -816,6 +828,613 @@ const CATS = [
   { id: 'kw_hushi', name: '護士', kind: 'kw', path: '護士' },
   { id: 'kw_kongjie', name: '空姐', kind: 'kw', path: '空姐' },
   { id: 'kw_ol', name: 'OL', kind: 'kw', path: 'ol' },
+];
+// 关键词全表（2026-12-05 实测站方 /keywords/movie 索引，共 601 条）：
+// 全部挂进 home() 的筛选卡片（key 'kw'），点卡即进该关键词页。
+// [path, name]：path 为 URL 里的关键词（原样），name 为显示名（31 条大小写/符号与 path 不同）。
+// 站方没有“大屁股”关键词（只有 美臀/巨尻/臀控），大屁股分类见 CATS 的 merge（美臀+巨尻合并）。
+const KW_ALL = [
+  ["2泊3日", "2泊3日"],
+  ["3p・4p", "3P・4P"],
+  ["4k", "4K"],
+  ["4小時以上作品", "4小時以上作品"],
+  ["69", "69"],
+  ["8小時以上作品", "8小時以上作品"],
+  ["9頭身", "9頭身"],
+  ["ai 重製版", "AI 重製版"],
+  ["ai女優", "AI女優"],
+  ["ai女友", "AI女友"],
+  ["ai生成作品", "AI生成作品"],
+  ["asmr顱內高潮", "ASMR顱內高潮"],
+  ["av拍攝現場", "AV拍攝現場"],
+  ["cosplay服飾", "COSPLAY服飾"],
+  ["coser", "Coser"],
+  ["cosplay", "Cosplay"],
+  ["jk校服", "JK校服"],
+  ["joi", "JOI"],
+  ["j系", "J系"],
+  ["ktv夜總會", "KTV夜總會"],
+  ["m男・m女", "M男・M女"],
+  ["ntr", "NTR"],
+  ["ntr・寢取", "NTR・寢取"],
+  ["office", "OFFICE"],
+  ["ol", "OL"],
+  ["ol・職場", "OL・職場"],
+  ["ol套裝", "OL套裝"],
+  ["sm", "SM"],
+  ["showgirl", "ShowGirl"],
+  ["s女", "S女"],
+  ["一日戀人", "一日戀人"],
+  ["一泊兩日", "一泊兩日"],
+  ["一男多女", "一男多女"],
+  ["丁字褲", "丁字褲"],
+  ["三十路", "三十路"],
+  ["上司女友・妻子", "上司女友・妻子"],
+  ["上門家訪", "上門家訪"],
+  ["上門推銷", "上門推銷"],
+  ["上門福利", "上門福利"],
+  ["上門輔導", "上門輔導"],
+  ["下屬女友・妻子", "下屬女友・妻子"],
+  ["不倫", "不倫"],
+  ["不露臉", "不露臉"],
+  ["中出", "中出"],
+  ["中國服裝", "中國服裝"],
+  ["中性", "中性"],
+  ["中文字幕", "中文字幕"],
+  ["中日合作", "中日合作"],
+  ["主觀視角", "主觀視角"],
+  ["乳交", "乳交"],
+  ["乳液・精油", "乳液・精油"],
+  ["乳釘、穿孔、乳環", "乳釘、穿孔、乳環"],
+  ["亂交 • 群p", "亂交 • 群P"],
+  ["亂倫", "亂倫"],
+  ["二次元", "二次元"],
+  ["二穴同入", "二穴同入"],
+  ["五十路", "五十路"],
+  ["人妻", "人妻"],
+  ["人氣女優", "人氣女優"],
+  ["仙人跳", "仙人跳"],
+  ["企畫", "企畫"],
+  ["作業服", "作業服"],
+  ["便利商店", "便利商店"],
+  ["保健室", "保健室"],
+  ["倉庫", "倉庫"],
+  ["健身房", "健身房"],
+  ["偶像", "偶像"],
+  ["偷拍・盜撮", "偷拍・盜撮"],
+  ["偷窺", "偷窺"],
+  ["催眠", "催眠"],
+  ["傲嬌", "傲嬌"],
+  ["元氣系", "元氣系"],
+  ["兔女郎", "兔女郎"],
+  ["入室侵犯", "入室侵犯"],
+  ["內向", "內向"],
+  ["內衣", "內衣"],
+  ["兩女一男", "兩女一男"],
+  ["兩男一女", "兩男一女"],
+  ["兩男兩女", "兩男兩女"],
+  ["公主", "公主"],
+  ["公公・媳婦", "公公・媳婦"],
+  ["公共場所", "公共場所"],
+  ["公園", "公園"],
+  ["公車癡漢", "公車癡漢"],
+  ["公關禮服", "公關禮服"],
+  ["共演作品", "共演作品"],
+  ["其他職業", "其他職業"],
+  ["凌辱", "凌辱"],
+  ["出差", "出差"],
+  ["出軌", "出軌"],
+  ["出道作", "出道作"],
+  ["出道作品", "出道作品"],
+  ["刑具", "刑具"],
+  ["制服", "制服"],
+  ["制服控", "制服控"],
+  ["刺青紋身", "刺青紋身"],
+  ["剃毛", "剃毛"],
+  ["前女友", "前女友"],
+  ["剛毛", "剛毛"],
+  ["加班", "加班"],
+  ["勾引・誘惑", "勾引・誘惑"],
+  ["包臀裙・緊身裙", "包臀裙・緊身裙"],
+  ["即尺", "即尺"],
+  ["即時插入", "即時插入"],
+  ["原作改編", "原作改編"],
+  ["厠所", "厠所"],
+  ["反差", "反差"],
+  ["叔叔・姪女", "叔叔・姪女"],
+  ["叛逆少女", "叛逆少女"],
+  ["口交", "口交"],
+  ["口爆", "口爆"],
+  ["口球", "口球"],
+  ["口罩", "口罩"],
+  ["古裝", "古裝"],
+  ["古風", "古風"],
+  ["可愛", "可愛"],
+  ["台灣女優", "台灣女優"],
+  ["各種職業", "各種職業"],
+  ["合宿", "合宿"],
+  ["同事女友・妻子", "同事女友・妻子"],
+  ["同學", "同學"],
+  ["同學會", "同學會"],
+  ["名媛・貴婦", "名媛・貴婦"],
+  ["吞精", "吞精"],
+  ["和服・浴衣・喪服", "和服・浴衣・喪服"],
+  ["咖啡店", "咖啡店"],
+  ["唯美寫真", "唯美寫真"],
+  ["啦啦隊女孩", "啦啦隊女孩"],
+  ["喝尿", "喝尿"],
+  ["喪夫", "喪夫"],
+  ["喪女", "喪女"],
+  ["單純娘", "單純娘"],
+  ["單親母親", "單親母親"],
+  ["單體作品", "單體作品"],
+  ["嗑嗨", "嗑嗨"],
+  ["四十路", "四十路"],
+  ["回鄉", "回鄉"],
+  ["國產", "國產"],
+  ["國產女優", "國產女優"],
+  ["圖書館", "圖書館"],
+  ["團地妻", "團地妻"],
+  ["在丈夫面前被操", "在丈夫面前被操"],
+  ["地味", "地味"],
+  ["地雷系", "地雷系"],
+  ["坂道系", "坂道系"],
+  ["垃圾屋", "垃圾屋"],
+  ["外送妹", "外送妹"],
+  ["外送茶・援交", "外送茶・援交"],
+  ["多p", "多P"],
+  ["大乳暈", "大乳暈"],
+  ["大亂交", "大亂交"],
+  ["大合輯", "大合輯"],
+  ["大奶頭", "大奶頭"],
+  ["大姐姐", "大姐姐"],
+  ["大姐頭", "大姐頭"],
+  ["大小姐", "大小姐"],
+  ["大潮噴", "大潮噴"],
+  ["大雞巴", "大雞巴"],
+  ["奇幻", "奇幻"],
+  ["奉仕", "奉仕"],
+  ["女上位", "女上位"],
+  ["女上司", "女上司"],
+  ["女主持", "女主持"],
+  ["女僕", "女僕"],
+  ["女僕制服", "女僕制服"],
+  ["女優", "女優"],
+  ["女優訪談", "女優訪談"],
+  ["女優面試", "女優面試"],
+  ["女公關", "女公關"],
+  ["女友・妻子", "女友・妻子"],
+  ["女友妹妹", "女友妹妹"],
+  ["女友姐姐", "女友姐姐"],
+  ["女友閨蜜", "女友閨蜜"],
+  ["女同事", "女同事"],
+  ["女同性戀", "女同性戀"],
+  ["女學生", "女學生"],
+  ["女工", "女工"],
+  ["女性spa", "女性SPA"],
+  ["女性向", "女性向"],
+  ["女扮男裝", "女扮男裝"],
+  ["女搜查官", "女搜查官"],
+  ["女教師", "女教師"],
+  ["女業務", "女業務"],
+  ["女王", "女王"],
+  ["女王裝", "女王裝"],
+  ["女神", "女神"],
+  ["女秘書", "女秘書"],
+  ["女租客", "女租客"],
+  ["女賊", "女賊"],
+  ["女醫", "女醫"],
+  ["妄想奇特", "妄想奇特"],
+  ["姐姐・妹妹", "姐姐・妹妹"],
+  ["婚紗", "婚紗"],
+  ["嫂嫂", "嫂嫂"],
+  ["嬸嬸", "嬸嬸"],
+  ["孕婦", "孕婦"],
+  ["孫女・爺爺", "孫女・爺爺"],
+  ["學園祭", "學園祭"],
+  ["學姐・學妹", "學姐・學妹"],
+  ["學校", "學校"],
+  ["宅男・宅女", "宅男・宅女"],
+  ["完全着衣", "完全着衣"],
+  ["官能", "官能"],
+  ["室友", "室友"],
+  ["家庭主婦", "家庭主婦"],
+  ["家庭教師", "家庭教師"],
+  ["家政婦", "家政婦"],
+  ["寢取", "寢取"],
+  ["實寫化", "實寫化"],
+  ["實習生", "實習生"],
+  ["寫真偶像", "寫真偶像"],
+  ["寸止", "寸止"],
+  ["小三・情人", "小三・情人"],
+  ["小動物系", "小動物系"],
+  ["小姨・姑姑", "小姨・姑姑"],
+  ["小姨子", "小姨子"],
+  ["小惡魔", "小惡魔"],
+  ["小隻馬", "小隻馬"],
+  ["少女", "少女"],
+  ["尾行", "尾行"],
+  ["局部特寫", "局部特寫"],
+  ["居酒屋", "居酒屋"],
+  ["岳母", "岳母"],
+  ["工廠", "工廠"],
+  ["巨乳", "巨乳"],
+  ["巨尻", "巨尻"],
+  ["巫女", "巫女"],
+  ["差旅・相部屋", "差旅・相部屋"],
+  ["巴士", "巴士"],
+  ["帳篷", "帳篷"],
+  ["幼稚園老師", "幼稚園老師"],
+  ["店員", "店員"],
+  ["廚房", "廚房"],
+  ["廢墟", "廢墟"],
+  ["建築工地", "建築工地"],
+  ["引退作品", "引退作品"],
+  ["強姦", "強姦"],
+  ["強姦・輪姦", "強姦・輪姦"],
+  ["形象俱樂部", "形象俱樂部"],
+  ["後入", "後入"],
+  ["後宮系", "後宮系"],
+  ["御姐控", "御姐控"],
+  ["御姐系", "御姐系"],
+  ["復仇", "復仇"],
+  ["復活作", "復活作"],
+  ["心機婊", "心機婊"],
+  ["忍者", "忍者"],
+  ["性愛娃娃", "性愛娃娃"],
+  ["性愛教學", "性愛教學"],
+  ["性感", "性感"],
+  ["性感睡衣", "性感睡衣"],
+  ["性虐癖", "性虐癖"],
+  ["性騷擾", "性騷擾"],
+  ["情趣內衣", "情趣內衣"],
+  ["惡搞", "惡搞"],
+  ["感謝祭", "感謝祭"],
+  ["慾求不滿", "慾求不滿"],
+  ["應召・援交", "應召・援交"],
+  ["懲罰", "懲罰"],
+  ["戀物癖", "戀物癖"],
+  ["成人玩具", "成人玩具"],
+  ["房屋仲介", "房屋仲介"],
+  ["手指插入", "手指插入"],
+  ["打屁股", "打屁股"],
+  ["打手槍", "打手槍"],
+  ["扶他", "扶他"],
+  ["拉拉隊", "拉拉隊"],
+  ["拘束・拷問", "拘束・拷問"],
+  ["拜金女", "拜金女"],
+  ["拳交", "拳交"],
+  ["按摩・回春", "按摩・回春"],
+  ["按摩小姐", "按摩小姐"],
+  ["按摩棒", "按摩棒"],
+  ["挑戰", "挑戰"],
+  ["接吻", "接吻"],
+  ["接待", "接待"],
+  ["換妻", "換妻"],
+  ["搜索官", "搜索官"],
+  ["搞笑・模仿", "搞笑・模仿"],
+  ["搭訕", "搭訕"],
+  ["撿屍", "撿屍"],
+  ["攝影會", "攝影會"],
+  ["放尿", "放尿"],
+  ["政客", "政客"],
+  ["故事集", "故事集"],
+  ["教室", "教室"],
+  ["文系", "文系"],
+  ["文藝女", "文藝女"],
+  ["新娘", "新娘"],
+  ["新婚妻子・幼妻", "新婚妻子・幼妻"],
+  ["新聞播報", "新聞播報"],
+  ["旅行", "旅行"],
+  ["早漏", "早漏"],
+  ["明星臉", "明星臉"],
+  ["昭和系", "昭和系"],
+  ["時間停止", "時間停止"],
+  ["暗黑系", "暗黑系"],
+  ["更衣室", "更衣室"],
+  ["朋友女友・妻子", "朋友女友・妻子"],
+  ["朋友母親", "朋友母親"],
+  ["服務生", "服務生"],
+  ["未亡人・寡婦", "未亡人・寡婦"],
+  ["枕營業", "枕營業"],
+  ["校園生活", "校園生活"],
+  ["校花", "校花"],
+  ["格鬥", "格鬥"],
+  ["業餘", "業餘"],
+  ["極上巨乳", "極上巨乳"],
+  ["極上美人", "極上美人"],
+  ["極品美人", "極品美人"],
+  ["模特", "模特"],
+  ["櫃台小姐", "櫃台小姐"],
+  ["欠債肉償", "欠債肉償"],
+  ["正太", "正太"],
+  ["正太控", "正太控"],
+  ["正統派", "正統派"],
+  ["殘忍畫面", "殘忍畫面"],
+  ["殺手", "殺手"],
+  ["母女", "母女"],
+  ["母子", "母子"],
+  ["母親的朋友", "母親的朋友"],
+  ["比基尼", "比基尼"],
+  ["民國", "民國"],
+  ["治愈系", "治愈系"],
+  ["泡姫", "泡姫"],
+  ["泡泡浴", "泡泡浴"],
+  ["泡泡浴店", "泡泡浴店"],
+  ["泡泡襪", "泡泡襪"],
+  ["泰國女優", "泰國女優"],
+  ["泳池", "泳池"],
+  ["泳裝", "泳裝"],
+  ["洗澡", "洗澡"],
+  ["流汗", "流汗"],
+  ["浴場", "浴場"],
+  ["浴室", "浴室"],
+  ["海灘", "海灘"],
+  ["淫亂", "淫亂"],
+  ["淫蕩・硬核", "淫蕩・硬核"],
+  ["淫語", "淫語"],
+  ["深喉", "深喉"],
+  ["混血", "混血"],
+  ["清楚系", "清楚系"],
+  ["清純", "清純"],
+  ["清純系", "清純系"],
+  ["港區女子", "港區女子"],
+  ["溫柔", "溫柔"],
+  ["溫泉", "溫泉"],
+  ["漫畫改編", "漫畫改編"],
+  ["潛入", "潛入"],
+  ["潮吹", "潮吹"],
+  ["濕身", "濕身"],
+  ["灌腸", "灌腸"],
+  ["無做愛場面", "無做愛場面"],
+  ["無毛", "無毛"],
+  ["無碼破解", "無碼破解"],
+  ["熟女", "熟女"],
+  ["熱褲・超短褲", "熱褲・超短褲"],
+  ["熱點改編", "熱點改編"],
+  ["父女", "父女"],
+  ["父親", "父親"],
+  ["牛仔褲", "牛仔褲"],
+  ["牛頭人", "牛頭人"],
+  ["特效", "特效"],
+  ["猥褻", "猥褻"],
+  ["猥褻穿著", "猥褻穿著"],
+  ["獵豔", "獵豔"],
+  ["瑜珈·健身", "瑜珈·健身"],
+  ["田舍", "田舍"],
+  ["田舍娘", "田舍娘"],
+  ["男女互換", "男女互換"],
+  ["男娘", "男娘"],
+  ["畫室", "畫室"],
+  ["異世界", "異世界"],
+  ["疫情", "疫情"],
+  ["痴漢", "痴漢"],
+  ["瘙癢", "瘙癢"],
+  ["癡女", "癡女"],
+  ["白人女優", "白人女優"],
+  ["白人男優", "白人男優"],
+  ["白眼失神", "白眼失神"],
+  ["白絲", "白絲"],
+  ["皮衣", "皮衣"],
+  ["監獄", "監獄"],
+  ["直播", "直播"],
+  ["相親", "相親"],
+  ["相部屋", "相部屋"],
+  ["看房", "看房"],
+  ["看板娘", "看板娘"],
+  ["看病・住院", "看病・住院"],
+  ["看護", "看護"],
+  ["真人秀", "真人秀"],
+  ["真實拍攝", "真實拍攝"],
+  ["真空", "真空"],
+  ["眼鏡", "眼鏡"],
+  ["睡衣", "睡衣"],
+  ["知性", "知性"],
+  ["短裙・迷你裙", "短裙・迷你裙"],
+  ["短髮", "短髮"],
+  ["社團助理", "社團助理"],
+  ["社工", "社工"],
+  ["神待娘", "神待娘"],
+  ["禁斷", "禁斷"],
+  ["禁欲解除", "禁欲解除"],
+  ["私人教練", "私人教練"],
+  ["科幻", "科幻"],
+  ["移籍作", "移籍作"],
+  ["空姐", "空姐"],
+  ["空姐制服", "空姐制服"],
+  ["穿孔", "穿孔"],
+  ["立場逆轉", "立場逆轉"],
+  ["童顏", "童顏"],
+  ["節日限定", "節日限定"],
+  ["粉絲", "粉絲"],
+  ["粘滑・溼滑", "粘滑・溼滑"],
+  ["精選綜合", "精選綜合"],
+  ["精選輯・合集", "精選輯・合集"],
+  ["精靈・妖怪", "精靈・妖怪"],
+  ["紀念作", "紀念作"],
+  ["紀錄片", "紀錄片"],
+  ["約會", "約會"],
+  ["約炮", "約炮"],
+  ["純愛・戀愛", "純愛・戀愛"],
+  ["純慾系", "純慾系"],
+  ["素人", "素人"],
+  ["素人作品", "素人作品"],
+  ["素股", "素股"],
+  ["絕叫高潮", "絕叫高潮"],
+  ["絕頂高潮", "絕頂高潮"],
+  ["綁架・監禁", "綁架・監禁"],
+  ["綜藝", "綜藝"],
+  ["綠茶婊", "綠茶婊"],
+  ["網襪", "網襪"],
+  ["綺麗御姐", "綺麗御姐"],
+  ["緊縛", "緊縛"],
+  ["緊身衣", "緊身衣"],
+  ["緊身褲", "緊身褲"],
+  ["繪畫", "繪畫"],
+  ["繼姐繼妹", "繼姐繼妹"],
+  ["繼母・繼子", "繼母・繼子"],
+  ["繼父・繼女", "繼父・繼女"],
+  ["罪犯・逃犯", "罪犯・逃犯"],
+  ["美乳", "美乳"],
+  ["美人", "美人"],
+  ["美人妻", "美人妻"],
+  ["美容院・按摩店", "美容院・按摩店"],
+  ["美少女", "美少女"],
+  ["美少女戰士", "美少女戰士"],
+  ["美少女電影", "美少女電影"],
+  ["美脚・美腿", "美脚・美腿"],
+  ["美腳", "美腳"],
+  ["美臀", "美臀"],
+  ["羞恥", "羞恥"],
+  ["羞澀", "羞澀"],
+  ["老太婆", "老太婆"],
+  ["老師・學生", "老師・學生"],
+  ["老闆娘", "老闆娘"],
+  ["老頭子", "老頭子"],
+  ["聖誕裝", "聖誕裝"],
+  ["聚會・party", "聚會・PARTY"],
+  ["聯動作品", "聯動作品"],
+  ["職場", "職場"],
+  ["肉便器", "肉便器"],
+  ["肉感", "肉感"],
+  ["肉絲", "肉絲"],
+  ["肉食系", "肉食系"],
+  ["肌肉", "肌肉"],
+  ["肛交", "肛交"],
+  ["背德", "背德"],
+  ["胎尼", "胎尼"],
+  ["胖女人", "胖女人"],
+  ["胸控・戀乳癖", "胸控・戀乳癖"],
+  ["脅迫", "脅迫"],
+  ["脱糞", "脱糞"],
+  ["膚黑", "膚黑"],
+  ["臀控", "臀控"],
+  ["自宅", "自宅"],
+  ["自慰", "自慰"],
+  ["自拍性愛", "自拍性愛"],
+  ["臺日合作", "臺日合作"],
+  ["舔腳", "舔腳"],
+  ["舔舐", "舔舐"],
+  ["舔陰", "舔陰"],
+  ["舞娘", "舞娘"],
+  ["舞蹈老師", "舞蹈老師"],
+  ["色白", "色白"],
+  ["色誘", "色誘"],
+  ["苗條", "苗條"],
+  ["若妻", "若妻"],
+  ["草食系", "草食系"],
+  ["荷官", "荷官"],
+  ["蒙面・面罩", "蒙面・面罩"],
+  ["蕩婦", "蕩婦"],
+  ["藝人", "藝人"],
+  ["蘿莉", "蘿莉"],
+  ["蘿莉控", "蘿莉控"],
+  ["處女", "處女"],
+  ["處男", "處男"],
+  ["蠟燭", "蠟燭"],
+  ["蠻橫嬌羞", "蠻橫嬌羞"],
+  ["街頭福利", "街頭福利"],
+  ["表姐・表妹", "表姐・表妹"],
+  ["裸體圍裙", "裸體圍裙"],
+  ["角色扮演風俗店", "角色扮演風俗店"],
+  ["解禁作", "解禁作"],
+  ["計程車", "計程車"],
+  ["記者", "記者"],
+  ["誘騙女性", "誘騙女性"],
+  ["調教", "調教"],
+  ["謝罪", "謝罪"],
+  ["警察制服", "警察制服"],
+  ["護士", "護士"],
+  ["護士制服", "護士制服"],
+  ["護理", "護理"],
+  ["變態", "變態"],
+  ["豔遇", "豔遇"],
+  ["豪放女", "豪放女"],
+  ["貓耳裝飾", "貓耳裝飾"],
+  ["貧乳", "貧乳"],
+  ["買春", "買春"],
+  ["賭博", "賭博"],
+  ["賭場", "賭場"],
+  ["賽車女郎", "賽車女郎"],
+  ["走光", "走光"],
+  ["超爆乳", "超爆乳"],
+  ["超辣", "超辣"],
+  ["超騷", "超騷"],
+  ["超高顏值", "超高顏值"],
+  ["足交", "足交"],
+  ["足控・戀足癖", "足控・戀足癖"],
+  ["跳舞", "跳舞"],
+  ["跳蛋", "跳蛋"],
+  ["身體塗鴉", "身體塗鴉"],
+  ["車震", "車震"],
+  ["輕熟女", "輕熟女"],
+  ["輪姦", "輪姦"],
+  ["辣妹-gal系", "辣妹-GAL系"],
+  ["辱罵", "辱罵"],
+  ["迷姦・睡姦", "迷姦・睡姦"],
+  ["逆推", "逆推"],
+  ["遊泳教練", "遊泳教練"],
+  ["遊覽車導遊", "遊覽車導遊"],
+  ["運動", "運動"],
+  ["運動員", "運動員"],
+  ["運動服裝", "運動服裝"],
+  ["過膝襪・小腿襪", "過膝襪・小腿襪"],
+  ["鄰居", "鄰居"],
+  ["酒吧", "酒吧"],
+  ["醉酒", "醉酒"],
+  ["醫生製服", "醫生製服"],
+  ["醫院・診所", "醫院・診所"],
+  ["重口味", "重口味"],
+  ["野外露天", "野外露天"],
+  ["野性", "野性"],
+  ["野戰", "野戰"],
+  ["金主包養", "金主包養"],
+  ["金髮", "金髮"],
+  ["長身", "長身"],
+  ["阿姨・侄子", "阿姨・侄子"],
+  ["陰角系", "陰角系"],
+  ["集體顏射", "集體顏射"],
+  ["雙胞胎姐妹", "雙胞胎姐妹"],
+  ["雙飛", "雙飛"],
+  ["雙馬尾", "雙馬尾"],
+  ["電子菸", "電子菸"],
+  ["電影院", "電影院"],
+  ["電車", "電車"],
+  ["露出", "露出"],
+  ["露營", "露營"],
+  ["靈媒師・魔女", "靈媒師・魔女"],
+  ["青梅竹馬", "青梅竹馬"],
+  ["面試", "面試"],
+  ["靴子", "靴子"],
+  ["鞭打", "鞭打"],
+  ["韓國女優", "韓國女優"],
+  ["順從", "順從"],
+  ["顏射", "顏射"],
+  ["顏控", "顏控"],
+  ["顏面騎乘", "顏面騎乘"],
+  ["風俗娘", "風俗娘"],
+  ["風俗店", "風俗店"],
+  ["飛機上", "飛機上"],
+  ["飯店", "飯店"],
+  ["養女", "養女"],
+  ["餐廳", "餐廳"],
+  ["香港女優", "香港女優"],
+  ["騎乗位", "騎乗位"],
+  ["驚悚片", "驚悚片"],
+  ["體操服", "體操服"],
+  ["體育系", "體育系"],
+  ["體育館", "體育館"],
+  ["高利貸", "高利貸"],
+  ["高跟鞋", "高跟鞋"],
+  ["高顏值", "高顏值"],
+  ["鬼畜・sm", "鬼畜・SM"],
+  ["鬼畜片", "鬼畜片"],
+  ["魔鬼系", "魔鬼系"],
+  ["麻将", "麻将"],
+  ["黑人男優", "黑人男優"],
+  ["黑幫", "黑幫"],
+  ["黑絲", "黑絲"],
+  ["黑絲・肉絲", "黑絲・肉絲"]
 ];
 const CAT_MAP = {};
 for (const c of CATS) CAT_MAP[c.id] = c;
@@ -834,24 +1453,69 @@ function catUrl(cat, page) {
 async function home() {
   const classes = [{ type_id: 'new', type_name: '最新更新' }];
   for (const c of CATS) classes.push({ type_id: c.id, type_name: c.name });
+  // v13：全部关键词做筛选小卡片（KW_ALL 601 条），挂在每个顶级分类下；
+  // App 点卡后 category() 从 body.extend.kw（或 body.filters.kw）取 path 进关键词页。
+  const kwOpts = KW_ALL.map(function (p) { return { n: p[1], v: p[0] }; });
+  const filters = {};
+  for (const c of classes) filters[c.type_id] = [{ key: 'kw', name: '关键词', value: kwOpts }];
   let list = [];
   try {
     const html = await getHtml('/');
     list = (lastFetch.kind === 'md' ? parseCardsMd(html, HOST) : parseCards(html, HOST)).slice(0, 30);
   } catch (e) { list = []; }
-  return { class: classes, filters: {}, list };
+  return { class: classes, filters, list };
 }
 
 async function category(reqIn) {
   const body = reqIn?.body || {};
   const tid = String(Array.isArray(body.id) ? body.id[0] : body.id || body.tid || '');
   const page = Math.max(1, parseInt(body.page, 10) || 1);
+  // v13：筛选卡片选中的关键词（App 传 body.extend.kw 或 body.filters.kw，值为关键词 path）；
+  // 选中即进该关键词页（与当前顶级分类无关，关键词页本身即内容）。
+  const selKw = String((body.extend && body.extend.kw) || (body.filters && body.filters.kw) || '').trim();
+  if (selKw) {
+    const cat = { kind: 'kw', path: selKw };
+    const html = await getHtml(catUrl(cat, page));
+    const list = lastFetch.kind === 'md' ? parseCardsMd(html, HOST) : parseCards(html, HOST);
+    let pagecount = list.length > 0 ? page + 1 : page;
+    if (lastFetch.kind === 'md') {
+      const tot = mdPageTotal(html);
+      if (tot && tot.total > 0 && list.length > 0) pagecount = Math.ceil(tot.total / list.length);
+    }
+    return { page, pagecount, list };
+  }
   if (!tid || tid === 'new') {
     const html = await getHtml('/movie/new');
     return { page: 1, pagecount: 1, list: lastFetch.kind === 'md' ? parseCardsMd(html, HOST) : parseCards(html, HOST) };
   }
   const cat = CAT_MAP[tid];
   if (!cat) return { page, pagecount: page, list: [] };
+  // v13：無碼破解改走 /api/hot 搜索（站方关键词页 57 部全是 2018 年有碼老片，内容不对；
+  // 搜索“無碼破解”只回标题含【無碼破解】的真破解片，实测 5 部，第 1 页即全部，pagecount=1）。
+  if (cat.kind === 'hot') {
+    const list = await apiHotList(cat.path);
+    return { page: 1, pagecount: 1, list };
+  }
+  // v13：大屁股 = 美臀 + 巨尻合并（站方无“大屁股”关键词）；同页号两页并行取、交错合并、按 URL 去重。
+  if (cat.kind === 'merge') {
+    const parts = Array.isArray(cat.parts) ? cat.parts : [];
+    const jobs = parts.map((p) => (async () => {
+      const h = await getHtml(catUrl({ kind: 'kw', path: p }, page));
+      return lastFetch.kind === 'md' ? parseCardsMd(h, HOST) : parseCards(h, HOST);
+    })());
+    const settled = await Promise.all(jobs.map((j) => j.catch(() => [])));
+    const seen = new Set();
+    const out = [];
+    let maxLen = 0;
+    for (const arr of settled) maxLen = Math.max(maxLen, arr.length);
+    for (let i = 0; i < maxLen; i++) {
+      for (const arr of settled) {
+        const it = arr[i];
+        if (it && it.vod_id && !seen.has(it.vod_id)) { seen.add(it.vod_id); out.push(it); }
+      }
+    }
+    return { page, pagecount: out.length > 0 ? page + 1 : page, list: out };
+  }
   const html = await getHtml(catUrl(cat, page));
   const list = lastFetch.kind === 'md' ? parseCardsMd(html, HOST) : parseCards(html, HOST);
   // jina 腿：总数从 Title 行取（“第X頁 共Y部”），pagecount 直接算出；HTML 腿沿用 v1 口径
@@ -867,6 +1531,13 @@ async function search(reqIn) {
   const body = reqIn?.body || {};
   const kw = String(body.wd || '').trim();
   if (!kw) return { list: [] };
+  // v13：搜索主路 /api/hot（按标题/番号搜片，返回全量影片对象；不认 uuid，q=uuid 回 0 条）。
+  // 搜不到或失败时回落站方 /search/ 页。
+  try {
+    const j = await postApiJson(HOST + '/api/hot?q=' + encodeURIComponent(kw), 8000);
+    const movies = (j && j.data && Array.isArray(j.data.movies)) ? j.data.movies : [];
+    if (movies.length) return { page: 1, pagecount: 1, list: hotMoviesToList(movies) };
+  } catch (e) { /* 回落 */ }
   const html = await getHtml('/search/' + encodeURIComponent(kw));
   return { page: 1, pagecount: 1, list: lastFetch.kind === 'md' ? parseCardsMd(html, HOST) : parseCards(html, HOST) };
 }
@@ -886,11 +1557,27 @@ async function detail(reqIn) {
   const rawId = String(Array.isArray(body.id) ? body.id[0] : body.id || '');
   if (!rawId) return { list: [] };
   const durl = rawId.startsWith('http') ? rawId : HOST + rawId;
+  // v13：详情主路改为 /api/hot（jina 取番号 → apiHotMovie 全量建详情，含裸清单三集；
+  // 不依赖 CF 拦死的详情 HTML）。HTML 腿只作回落（拿 payload 走 /player/v2 + token/generate 现铸）。
+  const md0 = await getMdOnly(rawId);
+  if (md0) {
+    const base0 = parseDetailMd(md0, rawId, durl);
+    const it0 = base0 && base0.list && base0.list[0];
+    if (it0) {
+      const hotCode = subExtractCode(it0.vod_name) || subExtractCode(it0.vod_remarks) || subExtractCode(durl);
+      if (hotCode) {
+        try {
+          const mv = await apiHotMovie(hotCode);
+          if (mv) return detailFromHot(mv, rawId, durl);
+        } catch (e) { /* 落 HTML 腿 */ }
+      }
+    }
+  }
   // v6 P0：HTML 腿先行（getHtmlOnly 15s 在竞速之前，追补预算 = 腿超时，修掉 v5
   // “6s 追补 < 腿 8s 超时”的必败）；jina 只留作展示兜底，永不作为 payload 来源。
   const htmlFirst = await withTimeout(getHtmlOnly(rawId, 15000), 15000, '');
   if (htmlFirst) { lastFetch.kind = 'html'; lastFetch.via = 'html-first'; return detailHtml(htmlFirst, rawId, durl); }
-  const md = await getMdOnly(rawId);
+  const md = md0 || (await getMdOnly(rawId));
   if (!md) {
     // v5：全腿落败也回一集懒解析，详情永不空手（play() 内重取详情 HTML 提 payload
     // 与 contentUrl；提不到回诊断、不转圈）。无 HTML 时无标题/封面，集名即“正片”。
@@ -917,7 +1604,7 @@ async function detail(reqIn) {
         const bare = await apiHotBare(hotCode);
         if (bare) {
           const bareSeg = '@@' + bare;
-          it.vod_play_url = '1080p$' + durl + '@@' + '' + '@@1080p' + bareSeg + '#720p$' + durl + '@@' + '' + '@@720p' + bareSeg;
+          it.vod_play_url = '1080p$' + durl + '@@' + '' + '@@1080p' + bareSeg + '#720p$' + durl + '@@' + '' + '@@720p' + bareSeg + '#自适应$' + durl + '@@' + '' + '@@auto' + bareSeg;
         }
       }
     }
@@ -1059,40 +1746,147 @@ function jrCacheKey(payload, bare) {
 //   每部片只 1 条 cloudPlayList（isDefault=1），不分 1080p/720p——分档由铸 token 后的 master 清单解析。
 //   v8：Worker 先行（实测 1.3 秒回，稳定）；直连在手机上常挂住 6 秒，白白拖慢详情。
 //   用途：详情 HTML 腿死时（无 payload、无 contentUrl），凭番号直接拿 bare，走 mintBunny 主路。
+// v13：POST /api/ 取数原语——req（axios，手机主用）与全局 fetch（VM 走代理才通）双通道并行竞速，
+// 再加 Vercel jpost 作第三腿。原因：VM 里 req 直连 javrate.com 会 ECONNRESET
+// （仓库 req.js 自定义 Agent 不走出口代理，站方掐连接；全局 fetch 走代理 200 通）；
+// App 内无全局 fetch，故 fetch 腿只在 typeof fetch === 'function' 时发。任一回 200 JSON 即赢。
+// 回 JSON 对象（解析失败回 null）。
+async function postApiJson(url, ms) {
+  const hdrs = { 'User-Agent': UA, 'Referer': HOST + '/', 'Content-Type': 'application/json', 'Accept': 'application/json' };
+  const jobs = [];
+  jobs.push((async () => {
+    try {
+      const r = await withTimeout(req({
+        method: 'POST', url,
+        data: '',
+        headers: hdrs,
+        timeout: ms, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true, maxRedirects: 5,
+      }), ms + 1000, null);
+      if (!r) return null;
+      const raw = typeof r.data === 'string' ? r.data : (r.data ? JSON.stringify(r.data) : '');
+      if (!raw) return null;
+      try { return JSON.parse(raw); } catch (e) { return null; }
+    } catch (e) { return null; }
+  })());
+  if (typeof fetch === 'function') {
+    jobs.push((async () => {
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => { try { ctrl.abort(); } catch (e) { /* ignore */ } }, ms);
+        let r;
+        try { r = await fetch(url, { method: 'POST', headers: hdrs, body: '', signal: ctrl.signal }); } finally { clearTimeout(timer); }
+        if (!r || r.status !== 200) return null;
+        const raw = await withTimeout(r.text(), ms, '');
+        if (!raw) return null;
+        try { return JSON.parse(raw); } catch (e) { return null; }
+      } catch (e) { return null; }
+    })());
+  }
+  const jpostUrl = 'https://f4-sess-acme-a76e1.vercel.app/api/jpost?u=' + encodeURIComponent(url);
+  jobs.push((async () => {
+    try {
+      const r = await withTimeout(req({
+        method: 'POST', url: jpostUrl,
+        data: '',
+        headers: hdrs,
+        timeout: ms + 4000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true, maxRedirects: 5,
+      }), ms + 5000, null);
+      if (!r) return null;
+      const raw = typeof r.data === 'string' ? r.data : (r.data ? JSON.stringify(r.data) : '');
+      if (!raw) return null;
+      try { return JSON.parse(raw); } catch (e) { return null; }
+    } catch (e) { return null; }
+  })());
+  const won = await firstSuccess(jobs, ms + 6000);
+  return won || null;
+}
+
+function hotPick(movies, kw) {
+  const upKw = String(kw || '').toUpperCase();
+  return (movies || []).find((mv) => String(mv.code || '').toUpperCase() === upKw)
+    || (movies || []).find((mv) => String(mv.id || '') === kw)
+    || (movies || [])[0] || null;
+}
+
+async function apiHotMovie(keyword) {
+  const kw = String(keyword || '').trim();
+  if (!kw) return null;
+  const j = await postApiJson(HOST + '/api/hot?q=' + encodeURIComponent(kw), 8000);
+  const movies = (j && j.data && Array.isArray(j.data.movies)) ? j.data.movies : [];
+  if (!movies.length) return null;
+  return hotPick(movies, kw);
+}
+
+// v13：/api/hot 搜出的影片转卡片列表（無碼破解分类用）。
+function hotMoviesToList(movies) {
+  const out = [];
+  for (const mv of (movies || [])) {
+    if (!mv || !mv.id) continue;
+    out.push({
+      vod_id: '/movie/detail/' + mv.id + '.html',
+      vod_name: String(mv.title || mv.code || '精彩视频'),
+      vod_pic: String(mv.coverUrl || mv.coverUrl_Medium || mv.coverUrl_Thumb || ''),
+      vod_remarks: String(mv.code || ''),
+    });
+  }
+  return out;
+}
+
+// v13：無碼破解分类取数——/api/hot?q=無碼破解（只回 5 部真破解片，无翻页）。
+async function apiHotList(keyword) {
+  const kw = String(keyword || '').trim();
+  if (!kw) return [];
+  const j = await postApiJson(HOST + '/api/hot?q=' + encodeURIComponent(kw), 8000);
+  const movies = (j && j.data && Array.isArray(j.data.movies)) ? j.data.movies : [];
+  return hotMoviesToList(movies);
+}
+
 async function apiHotBare(keyword) {
   const kw = String(keyword || '').trim();
   if (!kw) return '';
-  const q = encodeURIComponent(kw);
-  const legs = [
-    { name: 'worker', url: RELAY + '/api/hot?q=' + q, ms: 8000 },
-    { name: 'direct', url: HOST + '/api/hot?q=' + q, ms: 6000 },
-  ];
-  for (const leg of legs) {
-    try {
-      const r = await withTimeout(req({
-        method: 'POST', url: leg.url,
-        data: '',
-        headers: { 'User-Agent': UA, 'Referer': HOST + '/', 'Content-Type': 'application/json', 'Accept': 'application/json' },
-        timeout: leg.ms, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true, maxRedirects: 5,
-      }), leg.ms + 1000, null);
-      if (!r) continue;
-      const raw = typeof r.data === 'string' ? r.data : (r.data ? JSON.stringify(r.data) : '');
-      let j = null;
-      try { j = JSON.parse(raw); } catch (e) { j = null; }
-      const movies = (j && j.data && Array.isArray(j.data.movies)) ? j.data.movies : [];
-      if (!movies.length) continue;
-      const upKw = kw.toUpperCase();
-      const hit = movies.find((mv) => String(mv.code || '').toUpperCase() === upKw)
-        || movies.find((mv) => String(mv.id || '') === kw)
-        || movies[0];
-      if (!hit) continue;
-      const cps = Array.isArray(hit.cloudPlayList) ? hit.cloudPlayList : [];
-      const cp = cps.find((c) => c && c.m3U8Url) || cps[0];
-      const bare = (cp && cp.m3U8Url) || hit.m3U8Url || '';
-      if (bare && String(bare).indexOf('.m3u8') >= 0) return String(bare);
-    } catch (e) { /* 下一条腿 */ }
-  }
-  return '';
+  const j = await postApiJson(HOST + '/api/hot?q=' + encodeURIComponent(kw), 8000);
+  const movies = (j && j.data && Array.isArray(j.data.movies)) ? j.data.movies : [];
+  if (!movies.length) return '';
+  const hit = hotPick(movies, kw);
+  if (!hit) return '';
+  const cps = Array.isArray(hit.cloudPlayList) ? hit.cloudPlayList : [];
+  const cp = cps.find((c) => c && c.m3U8Url) || cps[0];
+  const bare = (cp && cp.m3U8Url) || hit.m3U8Url || '';
+  return (bare && String(bare).indexOf('.m3u8') >= 0) ? String(bare) : '';
+}
+
+// v13：凭 /api/hot 的完整影片对象建详情（不依赖 CF 拦死的详情 HTML）。
+// 含标题/番号/封面/海报/剧情/演员/关键词/字幕链接/裸清单；有 bare 即出 1080p/720p/自适应三集。
+function detailFromHot(mv, rawId, durl) {
+  const title = String(mv.title || mv.code || '精彩视频');
+  const code = String(mv.code || '');
+  subCacheName(durl, title);
+  const pic = String(mv.coverUrl || mv.coverUrl_Medium || mv.coverUrl_Thumb || '');
+  const cps = Array.isArray(mv.cloudPlayList) ? mv.cloudPlayList : [];
+  const cp = cps.find((c) => c && c.m3U8Url) || cps[0];
+  const bare = (cp && cp.m3U8Url) || mv.m3U8Url || '';
+  const actors = Array.isArray(mv.actors) ? mv.actors.map((a) => String(a.displayName || a.name || '')).filter(Boolean) : [];
+  const kws = Array.isArray(mv.keywords) ? mv.keywords.map((k) => String(k.keywordName || k.webName || '')).filter(Boolean) : [];
+  let desc = String(mv.description || '');
+  if (actors.length) desc = (desc ? desc + '\n' : '') + '出演：' + actors.join('、');
+  if (kws.length) desc = (desc ? desc + '\n' : '') + '标签：' + kws.slice(0, 20).join('、');
+  const dur = mv.duration ? (Math.floor(mv.duration / 60) + ':' + String(mv.duration % 60).padStart(2, '0')) : '';
+  const remarks = [code, mv.adultTypeStr || '', dur].filter(Boolean).join(' · ') || 'HD';
+  const bareSeg = bare ? '@@' + bare : '';
+  const playUrl = bare
+    ? ('1080p$' + durl + '@@' + '@@1080p' + bareSeg + '#720p$' + durl + '@@' + '@@720p' + bareSeg + '#自适应$' + durl + '@@' + '@@auto' + bareSeg)
+    : ('正片$' + durl);
+  return {
+    list: [{
+      vod_id: rawId,
+      vod_name: title,
+      vod_pic: pic,
+      vod_remarks: remarks,
+      vod_content: desc || 'JavRate',
+      vod_play_from: 'JavRate',
+      vod_play_url: playUrl,
+    }],
+  };
 }
 
 // v8：铸 token 改 Worker 先行——Worker v2 的 POST /api/bunnytoken/generate 实测 1.4 秒
