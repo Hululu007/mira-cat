@@ -1116,7 +1116,7 @@ async function jxWorkerUrl(detailUrl, want, live, tid) {
     const path = (live && tid && live.length >= 20)
       ? '/resolve2?u=' + encodeURIComponent(detailUrl) + '&live=' + encodeURIComponent(live) + '&tid=' + encodeURIComponent(tid) + q
       : '/resolve?u=' + encodeURIComponent(detailUrl) + q;
-    const r = await req.get(JX_FETCH + path, { headers: { 'User-Agent': UA }, timeout: 10000, maxRedirects: 3, validateStatus: () => true });
+    const r = await req.get(JX_FETCH + path, { headers: { 'User-Agent': UA }, timeout: 25000, maxRedirects: 3, validateStatus: () => true });
     const t = typeof r.data === 'string' ? r.data : (r.data ? JSON.stringify(r.data) : '');
     const d = t ? JSON.parse(t) : null;
     if (d && d.ok && d.url) return d.url;
@@ -1208,7 +1208,12 @@ async function play(reqIn) {
   try { html = await jxGetDetailHtml(detailUrl); } catch (e) { /* ignore */ }
   const lt = jxLiveTid(html);
   const live = lt.live || '', tid = lt.tid || '';
-  // ① 直连现解（directOnly：POST 与嵌页都只试直连，不走 Vercel）。
+  // ① Worker 现铸优先（令牌首次 POST 给 Worker，服务端同出口铸造+取流，VM 实测 JUFE-526/DLDSS-583 resolve2 与 /h 播单均 200）
+  if (live && tid) {
+    const wu = await jxWorkerUrl(detailUrl, '', live, tid);
+    if (wu) return attach({ parse: 0, url: wu, header: { 'User-Agent': UA } });
+  }
+  // ② 直连现解（Worker 失败才试：直连 POST 一旦成功就消耗令牌，嵌页再失败则 Worker 路被 60 秒限流堵死——2026-12-05 真机全灭根因）（directOnly：POST 与嵌页都只试直连，不走 Vercel）。
   //    直连通即手机绑定，走本地代理最快；直连不通则令牌没被消耗，留给 Worker。
   if (live && tid) {
     try {
@@ -1224,11 +1229,6 @@ async function play(reqIn) {
         }
       }
     } catch (e) { /* 落 Worker */ }
-  }
-  // ② Worker 现铸（令牌是首次 POST——详情不再 POST、直连失败也没消耗，60 秒限流撞不上）
-  if (live && tid) {
-    const wu = await jxWorkerUrl(detailUrl, '', live, tid);
-    if (wu) return attach({ parse: 0, url: wu, header: { 'User-Agent': UA } });
   }
   // ③ 兜底：完整解析（含 Vercel 回落）+ 本地代理；再不行走 Vercel relay
   try {
