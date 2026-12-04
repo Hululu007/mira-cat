@@ -11,6 +11,7 @@ const UA =
 const PAGE_SIZE = 20;
 // 封面为 AES-128-CBC 加密存储（与 818/八卦同一套密钥），需走用户自建解密 Worker
 const IMG_PROXY = 'https://bagua-img-proxy.li768435813.workers.dev';
+const HG_COVER = 'https://huangguo-cover.li768435813.workers.dev';
 // 2026-11-10：取页/API 中转 Worker（Cloudflare 边缘代取 91 站页面与接口）。
 // 站方走 Cloudflare，设备侧（VPN 出口）直连会被拦/返回空页，表现为“暂无数据”
 // 与“载入失败：网络…”；Worker 先行、失败回落直连。Worker 需用户部署
@@ -28,7 +29,11 @@ function t(v) {
 function proxyCover(url) {
   const u = t(url);
   if (!u || !u.startsWith('http')) return u;
-  // Worker 需在白名单中放行 pic.drleao.cn 才能解密出图
+  // 2026-12-05 用户报封面不出：站方封面已全迁 pic.elcvgx.com（AES-128-CBC 加密，
+  // 与黄果同 key/IV，实测 huangguo-cover Worker 解出真 JPEG）；bagua-img-proxy
+  // 白名单没有 elcvgx、回 400 Invalid URL。故 elcvgx 走 huangguo-cover Worker，
+  // 其余仍走 bagua-img-proxy。
+  if (u.indexOf('pic.elcvgx.com') !== -1) return `${HG_COVER}/img?url=${encodeURIComponent(u)}`;
   return `${IMG_PROXY}/img?url=${encodeURIComponent(u)}`;
 }
 
