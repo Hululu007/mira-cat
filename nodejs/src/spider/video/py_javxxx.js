@@ -1082,7 +1082,11 @@ async function play(reqIn) {
     const isM3u8 = /\.m3u8(\?|$)/i.test(line.url);
     const referer = /tapecontent\.net|streamtape\.com/i.test(line.url)
       ? 'https://streamtape.com/' : 'https://video.javxxx.me/';
-    // 本地验活：同出口取首字节，通了才给本地代理（不通改中转）
+    // 先走 Worker 现铸（8s，服务端已验过能下片）；Worker 通了直接回，不做本地探活
+    // （本地探活对直连取不到的 MP4/HLS 必失败，白白拖 60 秒以上致 App 超时）
+    const wu0 = await jxWorkerUrl(detailUrl, isM3u8 ? '' : 'mp4');
+    if (wu0) return attach({ parse: 0, url: wu0, header: { 'User-Agent': UA } });
+    // Worker 不通才走本地探活 + 本地代理
     // HLS 必须验到分片：播单能取但分片 403 的情况实测存在（maxstream）
     const probe = await jxFetchBytes(line.url, referer, isM3u8 ? 'bytes=0-8191' : 'bytes=0-1023');
     let ok = false;
@@ -1091,9 +1095,6 @@ async function play(reqIn) {
       else ok = probe.buf.length > 100 && !probe.buf.toString('utf8', 0, 20).includes('unauthorized');
     }
     if (ok) {
-      // MP4/HLS 都先走 Worker 现铸（令牌绑 Worker 出口，同出口取流；手机直解的令牌常因出口不对 403）
-      const wu = await jxWorkerUrl(detailUrl, isM3u8 ? '' : 'mp4');
-      if (wu) return attach({ parse: 0, url: wu, header: { 'User-Agent': UA } });
       const pu = jxProxyUrl(reqIn, isM3u8 ? 'm3u8' : 'mp4', line.url, referer);
       if (pu) return attach({ parse: 0, url: pu, header: { 'User-Agent': UA } });
     } else {
@@ -1115,13 +1116,11 @@ async function play(reqIn) {
       }
     }
   }
-  // 兜底：有解析出的线路先试 Worker（MP4 用 want=mp4，HLS 默认）；Worker 不通才走本地代理；实在无线路才走 relay
+  // 兜底：有解析出的线路就直返本地代理（Worker 已在上面试过）；实在无线路才走 relay
   if (line && line.url) {
     const isM3u8 = /\.m3u8(\?|$)/i.test(line.url);
     const referer = /tapecontent\.net|streamtape\.com/i.test(line.url)
       ? 'https://streamtape.com/' : 'https://video.javxxx.me/';
-    const wu = await jxWorkerUrl(detailUrl, isM3u8 ? '' : 'mp4');
-    if (wu) return attach({ parse: 0, url: wu, header: { 'User-Agent': UA } });
     const pu = jxProxyUrl(reqIn, isM3u8 ? 'm3u8' : 'mp4', line.url, referer);
     if (pu) return attach({ parse: 0, url: pu, header: { 'User-Agent': UA } });
   }
