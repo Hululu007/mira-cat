@@ -1524,7 +1524,98 @@ const ag = {
   }
 };
 
-const PLATS = { chengguo: cg, jiuyi: jy, huangguo: hg, jinguo: jg, yeguo: yg, huanggua: hgu, aiguo: ag };
+/* ================= 黑桃短剧（heitaodj.com，MacCMS） ================= */
+// 播放器页 /index.php/vod/player/id/{id}/nid/{n}/sid/1.html 带年龄 cookie
+// heitao_age_confirmed=1 后回 player_aaaa JSON，url 字段即 play.djqiepian.app 的 m3u8。
+// 会员剧播放器页不回 player_aaaa（只有年龄门），play 回空，列表/详情仍可加。
+// m3u8 为 AES-128 加密（key.key 相对路径），播放器直接播 m3u8 即可。
+const HT_SITE = 'https://heitaodj.com';
+const HT_HEADERS = { 'Referer': HT_SITE + '/', 'User-Agent': UA, 'Cookie': 'heitao_age_confirmed=1' };
+function htT(v) { return String(v == null ? '' : v).trim(); }
+function htListFrom(html) {
+  const out = [];
+  const seen = {};
+  const re = /<a class="thumb" href="\/index\.php\/vod\/detail\/id\/(\d+)\.html" title="([^"]+)"[^>]*>\s*<img[^>]+src="([^"]+)"/g;
+  let m;
+  while ((m = re.exec(html)) !== null) {
+    const id = m[1];
+    if (seen[id]) continue;
+    seen[id] = 1;
+    out.push({ vod_id: 'heitao:' + id, vod_name: htT(m[2]), vod_pic: htT(m[3]), vod_remarks: '' });
+  }
+  return out;
+}
+const HT_CATS = [
+  { type_id: 'free', type_name: '免费专区' },
+  { type_id: '1', type_name: '现代都市' },
+  { type_id: '2', type_name: '古装传奇' },
+  { type_id: '3', type_name: '仙侠玄幻' },
+  { type_id: '4', type_name: '科幻脑洞' },
+  { type_id: '5', type_name: '灵异悬疑' },
+  { type_id: '6', type_name: '其他短剧' },
+];
+const ht = {
+  cats: HT_CATS,
+  list: async function (cat, page) {
+    const id = cat || 'free';
+    page = Math.max(1, parseInt(page, 10) || 1);
+    // 免费专区走 /index.php/vod/free.html（站方免费剧都在这里，其余分类多为会员剧）。
+    let url;
+    if (id === 'free') {
+      url = page <= 1 ? HT_SITE + '/index.php/vod/free.html' : HT_SITE + '/index.php/vod/free/page/' + page + '.html';
+    } else {
+      url = page <= 1
+        ? HT_SITE + '/index.php/vod/type/id/' + id + '.html'
+        : HT_SITE + '/index.php/vod/type/id/' + id + '/page/' + page + '.html';
+    }
+    const html = await httpGet(url, HT_HEADERS);
+    const list = htListFrom(html || '');
+    return { list, hasMore: list.length >= 20, pagecount: list.length ? page + 1 : page };
+  },
+  search: async function (wd) {
+    const html = await httpGet(HT_SITE + '/index.php/vod/search.html?wd=' + encodeURIComponent(wd || ''), HT_HEADERS);
+    return htListFrom(html || '').slice(0, 20);
+  },
+  detail: async function (vid) {
+    const id = String(vid || '').trim().split(':').pop();
+    if (!id) return null;
+    const html = await httpGet(HT_SITE + '/index.php/vod/detail/id/' + id + '.html', HT_HEADERS);
+    if (!html) return null;
+    let title = '';
+    const tm = html.match(/<title>([^<]*)<\/title>/i);
+    if (tm) title = htT(tm[1]).replace(/\s*-\s*黑桃短剧\s*$/i, '').split(' - ')[0];
+    if (!title) title = id;
+    let cover = '';
+    const cm = html.match(/og:image[^>]+content="([^"]+)"/i);
+    if (cm) cover = htT(cm[1]);
+    const seen = {};
+    const epItems = [];
+    const re = /\/index\.php\/vod\/play\/id\/(\d+)\/sid\/(\d+)\/nid\/(\d+)\.html/g;
+    let m;
+    while ((m = re.exec(html)) !== null) {
+      const nid = parseInt(m[3], 10) || 0;
+      if (nid < 1 || seen[nid]) continue;
+      seen[nid] = 1;
+      epItems.push({ n: nid, sid: m[2] });
+    }
+    epItems.sort((a, b) => a.n - b.n);
+    if (!epItems.length) return null;
+    return { name: title, pic: cover, desc: '', eps: epItems.map(e => ({ no: e.n, name: '第' + e.n + '集', url: 'heitao://' + id + '/' + e.n })) };
+  },
+  play: async function (vid, no, clarity) {
+    const id = String(vid || '').trim().split(':').pop();
+    const nid = Math.max(1, parseInt(no, 10) || 1);
+    if (!id) return '';
+    const html = await httpGet(HT_SITE + '/index.php/vod/player/id/' + id + '/nid/' + nid + '/sid/1.html', HT_HEADERS);
+    if (!html) return '';
+    // player_aaaa 里的 URL 是 JSON 转义过的 https:\/\/play.djqiepian.app\/...，须先去转义。
+    const m = html.match(/"url"\s*:\s*"(https?:[^"]+)"/);
+    if (!m) return '';
+    return htT(m[1]).replace(/\\\//g, '/');
+  }
+};
+
+const PLATS = { chengguo: cg, jiuyi: jy, huangguo: hg, jinguo: jg, yeguo: yg, huanggua: hgu, aiguo: ag, heitao: ht };
 const PLAT_LIST = [
   { key: 'chengguo', name: '橙果' },
   { key: 'jiuyi', name: '91成人短剧' },
@@ -1533,6 +1624,7 @@ const PLAT_LIST = [
   { key: 'yeguo', name: '野果短剧' },
   { key: 'huanggua', name: '黄瓜短剧' },
   { key: 'aiguo', name: '爱果短剧' },
+  { key: 'heitao', name: '黑桃短剧' },
 ];
 function platCats(key) { return PLATS[key].cats.map(c => ({ type_id: c.type_id, type_name: c.type_name })); }
 function splitId(id) {
@@ -1571,6 +1663,7 @@ const PLAY_UA_HEADERS = {
   yeguo: { 'Referer': YG_SITE + '/', 'User-Agent': UA },
   huanggua: { 'Referer': HGU_SITE + '/', 'User-Agent': UA },
   aiguo: { 'Referer': AG_SITE + '/', 'User-Agent': UA },
+  heitao: { 'Referer': HT_SITE + '/', 'User-Agent': UA },
 };
 
 /* ================= 接口 ================= */
@@ -1658,7 +1751,7 @@ async function search(reqIn) {
   if (!wd) return { page: 1, pagecount: 1, limit: 0, total: 0, list: [] };
   const out = [];
   const seen = new Set();
-  const jobs = ['chengguo', 'jiuyi', 'huangguo', 'jinguo', 'yeguo', 'huanggua', 'aiguo'].map(async (k) => {
+  const jobs = ['chengguo', 'jiuyi', 'huangguo', 'jinguo', 'yeguo', 'huanggua', 'aiguo', 'heitao'].map(async (k) => {
     try {
       const r = await PLATS[k].search(wd);
       return (r || []).slice(0, 10);
