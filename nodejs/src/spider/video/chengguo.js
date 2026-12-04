@@ -75,25 +75,30 @@ function apiDecrypt(b64) {
 }
 
 async function apiPost(path) {
+  const h = {
+    'User-Agent': UA,
+    'Accept': 'application/json',
+    'Content-Type': 'application/json',
+    'Referer': SITE + '/',
+  };
+  let j = null;
   try {
-    const r = await req.post(API2 + path, '{}', {
-      headers: {
-        'User-Agent': UA,
-        'Accept': 'application/json',
-        'Content-Type': 'application/json',
-        'Referer': SITE + '/',
-      },
-      timeout: 15000,
-    });
-    if (!r || r.status !== 200) return null;
-    const j = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
-    if (!j || j.errcode !== 0 || typeof j.data !== 'string') return null;
-    const inner = apiDecrypt(j.data);
-    if (!inner || inner.success !== true) return null;
-    return inner.data || null;
-  } catch (e) {
-    return null;
+    const r = await req.post(API2 + path, '{}', { headers: h, timeout: 15000 });
+    if (r && r.status === 200) j = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
+  } catch (e) {}
+  if (!j) {
+    try {
+      const ctl = new AbortController();
+      const t = setTimeout(() => ctl.abort(), 15000);
+      const r = await fetch(API2 + path, { method: 'POST', headers: h, body: '{}', signal: ctl.signal });
+      clearTimeout(t);
+      if (r.ok) j = await r.json();
+    } catch (e) {}
   }
+  if (!j || j.errcode !== 0 || typeof j.data !== 'string') return null;
+  const inner = apiDecrypt(j.data);
+  if (!inner || inner.success !== true) return null;
+  return inner.data || null;
 }
 
 function apiItemsToList(items) {
@@ -122,16 +127,24 @@ function apiItemsToList(items) {
 }
 
 async function fetchHtml(url) {
-  const { data } = await req.get(url, {
-    headers: {
-      'User-Agent': UA,
-      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-      'Accept-Language': 'zh-CN,zh;q=0.9',
-      'Referer': SITE + '/',
-    },
-    timeout: 20000,
-  });
-  return String(data || '');
+  const h = {
+    'User-Agent': UA,
+    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'Accept-Language': 'zh-CN,zh;q=0.9',
+    'Referer': SITE + '/',
+  };
+  try {
+    const { data } = await req.get(url, { headers: h, timeout: 20000 });
+    if (data !== undefined && data !== null && data !== '') return String(data);
+  } catch (e) {}
+  try {
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), 20000);
+    const r = await fetch(url, { headers: h, signal: ctl.signal });
+    clearTimeout(t);
+    if (r.ok) return await r.text();
+  } catch (e) {}
+  return '';
 }
 
 function parseNuxtArr(html) {
