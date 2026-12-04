@@ -477,7 +477,7 @@ async function fetchIframeHtml(iframeAbs, detailUrl) {
       timeout: 30000,
     });
     const t = typeof r.data === 'string' ? r.data : '';
-    if (t && t.includes('data-config')) return t;
+    if (t && t.includes('data-config')) return { html: t, via: 'direct' };
   } catch (e) { /* fallthrough */ }
   try {
     const r2 = await req.get('https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=' + encodeURIComponent(iframeAbs), {
@@ -485,9 +485,9 @@ async function fetchIframeHtml(iframeAbs, detailUrl) {
       timeout: 30000,
     });
     const t2 = typeof r2.data === 'string' ? r2.data : '';
-    if (t2 && t2.includes('data-config')) return t2;
+    if (t2 && t2.includes('data-config')) return { html: t2, via: 'vercel' };
   } catch (e) { /* no relay */ }
-  return '';
+  return { html: '', via: '' };
 }
 
 // Streamtape get_video 是 IP 绑定签名链：跟跳到最终 tapecontent mp4 再出（最终链不绑 IP）。
@@ -511,7 +511,9 @@ async function linesFromEmbed(detailUrl, iframeAbs) {
     const isH = /\.m3u8(\?|$)/i.test(iframeAbs);
     return [{ name: isH ? 'HLS' : 'MP4', url: iframeAbs, type: isH ? 'hls' : 'mp4' }];
   }
-  const iframeHtml = await fetchIframeHtml(iframeAbs, detailUrl);
+  const got = await fetchIframeHtml(iframeAbs, detailUrl);
+  const iframeHtml = got.html || '';
+  const via = got.via || '';
   const blob = (iframeHtml.match(/data-config="([^"]+)"/) || [])[1] || '';
   if (blob) {
     const cfg = configDecrypt(blob, iframeAbs);
@@ -525,7 +527,7 @@ async function linesFromEmbed(detailUrl, iframeAbs) {
           const label = String(srcItem.label || '').trim();
           const type = String(srcItem.type || '').trim().toLowerCase();
           const isHls = type === 'hls' || /\.m3u8(\?|$)/i.test(file);
-          lines.push({ name: label && label !== 'auto' ? label : (isHls ? 'HLS' : 'MP4'), url: file, type: isHls ? 'hls' : 'mp4' });
+          lines.push({ name: label && label !== 'auto' ? label : (isHls ? 'HLS' : 'MP4'), url: file, type: isHls ? 'hls' : 'mp4', via });
         }
         if (lines.length) return lines;
       } catch (e) { /* fallthrough */ }
@@ -535,9 +537,9 @@ async function linesFromEmbed(detailUrl, iframeAbs) {
   if (media.length) {
     const m3u8 = media.filter((u) => /\.m3u8(\?|$)/i.test(u));
     const pick = m3u8.length ? m3u8[0] : media[0];
-    return [{ name: m3u8.length ? 'HLS' : 'MP4', url: pick, type: m3u8.length ? 'hls' : 'mp4' }];
+    return [{ name: m3u8.length ? 'HLS' : 'MP4', url: pick, type: m3u8.length ? 'hls' : 'mp4', via }];
   }
-  return [{ name: '站内播放', url: iframeAbs, type: 'mp4' }];
+  return [{ name: '站内播放', url: iframeAbs, type: 'mp4', via }];
 }
 
 // 2026-12-05 根因修（用户报超 9 成片只出 MP4 线、播不了）：
@@ -1189,10 +1191,19 @@ async function play(reqIn) {
     // 线路是新鲜的，直接回本地代理、不再探活。探活要连取主播单+变体+首分片三跳
     // （手机到 maxstream 约 6-12 秒），首点必超 App 点播超时、一直转圈；
     // 第二点能播正是因为缓存热了。探活只留给缓存过期/令牌非手机铸的情况。
+    // 2026-12-05 首点转圈修（续）：上一版只认 postPlayApi 的出口（mintVia），
+    // 但 m3u8 的 token 绑的是取嵌页那次请求的出口（fetchIframeHtml 的 via）。
+    // POST 直连、嵌页走 Vercel 时，token 绑 Vercel IP，手机直取必 403——上一版
+    // 却因 mintVia='direct' 跳过探活、直接回本地代理，全部转圈；只有主嵌页
+    // 本身直连的 JUFE-526 能播。修法：线路自带 via，两边都直连才算手机绑定，
+    // 否则跳过探活直奔 Worker（Worker 自己现铸现取，同出口必通）。
     const hit = JX_CACHE.get(detailUrl);
     const fresh = !!(hit && hit.resolved && Date.now() - hit.ts < 90000);
     const via = (hit && hit.mintVia) || jxLastMintVia || '';
-    if (fresh && via === 'direct') {
+    const lineVia = line.via || '';
+    const phoneBound = via === 'direct' && lineVia === 'direct';
+    const vercelBound = via === 'vercel' || lineVia === 'vercel';
+    if (fresh && phoneBound) {
       const pu = jxProxyUrl(reqIn, isM3u8 ? 'm3u8' : 'mp4', line.url, referer);
       if (pu) return attach({ parse: 0, url: pu, header: { 'User-Agent': UA } });
     }
@@ -1206,7 +1217,7 @@ async function play(reqIn) {
     // 2026-12-05：Vercel 铸的令牌绑 Vercel IP，手机直取必 403，探活 8 秒必白白浪费、
     // 还拖过 App 点播超时。跳过探活、直奔 Worker 单出口全链。
     let ok = false;
-    if (via !== 'vercel') {
+    if (!vercelBound) {
       const probe = await jxFetchBytes(line.url, referer, isM3u8 ? 'bytes=0-8191' : 'bytes=0-1023', 8000, 1);
       if (probe && probe.buf.length) {
         if (isM3u8) ok = await jxProbeHls(probe, line.url, referer);
