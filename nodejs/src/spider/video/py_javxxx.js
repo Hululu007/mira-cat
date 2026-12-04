@@ -862,9 +862,9 @@ async function jxFetchBytes(url, referer, range) {
   const hd = { 'User-Agent': UA, 'Referer': referer || '', 'Accept': '*/*' };
   if (rorg) hd['Origin'] = rorg;
   if (range) hd['Range'] = range;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 1; attempt++) {
     try {
-      const r = await req.get(url, { headers: hd, timeout: 30000, responseType: 'arraybuffer', maxRedirects: 5, validateStatus: () => true });
+      const r = await req.get(url, { headers: hd, timeout: 8000, responseType: 'arraybuffer', maxRedirects: 5, validateStatus: () => true });
       if (r.status >= 200 && r.status < 300 && r.data) {
         return { buf: Buffer.from(r.data), status: r.status, headers: r.headers || {}, finalUrl: (r.request && r.request.res && r.request.res.responseUrl) || url };
       }
@@ -1098,22 +1098,7 @@ async function play(reqIn) {
       const pu = jxProxyUrl(reqIn, isM3u8 ? 'm3u8' : 'mp4', line.url, referer);
       if (pu) return attach({ parse: 0, url: pu, header: { 'User-Agent': UA } });
     } else {
-      const line2 = await mintLine(true);
-      if (line2 && line2.url && line2.url !== line.url) {
-        const isM3u82 = /\.m3u8(\?|$)/i.test(line2.url);
-        const referer2 = /tapecontent\.net|streamtape\.com/i.test(line2.url)
-          ? 'https://streamtape.com/' : 'https://video.javxxx.me/';
-        const probe2 = await jxFetchBytes(line2.url, referer2, isM3u82 ? 'bytes=0-8191' : 'bytes=0-1023');
-        let ok2 = false;
-        if (probe2 && probe2.buf.length) {
-          if (isM3u82) ok2 = await jxProbeHls(probe2, line2.url, referer2);
-          else ok2 = probe2.buf.length > 100 && !probe2.buf.toString('utf8', 0, 20).includes('unauthorized');
-        }
-        if (ok2) {
-          const pu2 = jxProxyUrl(reqIn, isM3u82 ? 'm3u8' : 'mp4', line2.url, referer2);
-          if (pu2) return attach({ parse: 0, url: pu2, header: { 'User-Agent': UA } });
-        }
-      }
+      // 探活失败不再重铸（重铸慢且多半还是同一条线）；直接落到下面兜底给代理地址，让播放器自己试
     }
   }
   // 兜底：有解析出的线路就直返（HLS 先试 Worker /resolve；不要走 jxrelay，
