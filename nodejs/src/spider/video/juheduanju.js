@@ -1284,13 +1284,255 @@ const yg = {
 };
 
 /* ================= 路由 ================= */
-const PLATS = { chengguo: cg, jiuyi: jy, huangguo: hg, jinguo: jg, yeguo: yg };
+
+/* ================= 黄瓜短剧（hguadj.com，Nuxt + c-api） ================= */
+const HGU_API = 'https://www.hguadj.com/c-api';
+const HGU_SITE = 'https://www.hguadj.com';
+function hguT(v) { return String(v == null ? '' : v).trim(); }
+async function hguGet(path) {
+  const d = await httpGetJson(HGU_API + path, { 'Accept': 'application/json', 'Referer': HGU_SITE + '/', 'User-Agent': UA });
+  if (!d || d.code !== 0) throw new Error('黄瓜接口失败: ' + path + ' code=' + (d && d.code));
+  return d.data;
+}
+async function hguPost(path, body) {
+  const d = await httpPostJson(HGU_API + path, body || {}, { 'Accept': 'application/json', 'Referer': HGU_SITE + '/', 'User-Agent': UA });
+  if (!d || d.code !== 0) throw new Error('黄瓜接口失败: ' + path + ' code=' + (d && d.code));
+  return d.data;
+}
+function hguCover(u) {
+  u = hguT(u);
+  if (!u) return '';
+  if (u.startsWith('/')) return HGU_SITE + u;
+  return u;
+}
+function hguToVod(it) {
+  if (!it) return null;
+  const card = it.card || it;
+  const id = card.contentId != null ? String(card.contentId) : String(it.contentId || '');
+  if (!id || !/^\d+$/.test(id)) return null;
+  const title = hguT(card.title);
+  if (!title) return null;
+  const ep = card.episodeCount || '';
+  const remark = ep ? '更新至' + ep + '集' : hguT(card.updateStatus || '');
+  return { vod_id: 'huanggua:' + id, vod_name: title, vod_pic: hguCover(hguT(card.coverUrl || '')), vod_remarks: remark };
+}
+function hguListFrom(items) {
+  const out = [];
+  const seen = {};
+  for (const it of (items || [])) {
+    const v = hguToVod(it);
+    if (!v || seen[v.vod_id]) continue;
+    seen[v.vod_id] = 1;
+    out.push(v);
+  }
+  return out;
+}
+const HGU_CATS = [
+  { type_id: 'home', type_name: '首页推荐' },
+  { type_id: 'yuanchuang', type_name: '黄瓜原创' },
+  { type_id: 'ai-duanju', type_name: 'AI成人短剧' },
+  { type_id: 'ai-manju', type_name: 'AI成人漫剧' },
+  { type_id: 'mogai', type_name: '魔改短剧' },
+  { type_id: 'jingxuan', type_name: '精选好剧' },
+  { type_id: 'zhichang', type_name: '职场潜规则' },
+  { type_id: 'gufeng', type_name: '古风情事' },
+  { type_id: 'dushi', type_name: '都市深夜' },
+  { type_id: 'heidao', type_name: '黑道风云' },
+  { type_id: 'jinji', type_name: '禁忌之恋' },
+  { type_id: 'xiaoyuan', type_name: '校园青春' },
+  { type_id: 'chongsheng', type_name: '重生归来' },
+  { type_id: 'badong', type_name: '霸道总裁' },
+  { type_id: 'jinji-youxi', type_name: '禁忌游戏' },
+  { type_id: 'moshi', type_name: '末世降临' },
+  { type_id: 'luma', type_name: '绿帽NTR' },
+  { type_id: 'naodong', type_name: '脑洞魔改' },
+  { type_id: 'qianren', type_name: '前任来袭' },
+  { type_id: 'youmo', type_name: '幽默搞笑' },
+  { type_id: 'aiqing', type_name: '爱情三角恋' },
+  { type_id: 'xiuxian', type_name: '成人修仙' },
+  { type_id: 'jiedi', type_name: '姐弟恋情' },
+  { type_id: 'rengui', type_name: '人鬼情缘' },
+];
+const HGU_COLLS = {
+  yuanchuang: [50, 286], 'ai-duanju': [44, 348], 'ai-manju': [45, 349], mogai: [48, 321],
+  jingxuan: [41, 173], zhichang: [41, 251], gufeng: [41, 318], dushi: [41, 319],
+  heidao: [41, 320], jinji: [41, 333], xiaoyuan: [41, 334], chongsheng: [41, 335],
+  badong: [41, 336], 'jinji-youxi': [41, 337], moshi: [41, 338], luma: [41, 340],
+  naodong: [41, 341], qianren: [41, 342], youmo: [41, 343], aiqing: [41, 344],
+  xiuxian: [41, 345], jiedi: [41, 346], rengui: [41, 347],
+};
+const hgu = {
+  cats: HGU_CATS,
+  list: async function (cat, page) {
+    const id = cat || 'home';
+    page = Math.max(1, parseInt(page, 10) || 1);
+    if (id === 'home') {
+      const d = await hguPost('/home/category', { category_id: 'all', page: page, page_size: 24 });
+      const list = hguListFrom(d.items || []);
+      return { list, hasMore: d.hasMore === true, pagecount: list.length ? page + 1 : page };
+    }
+    const coll = HGU_COLLS[id];
+    if (!coll) return { list: [], hasMore: false, pagecount: page };
+    if (page > 1) return { list: [], hasMore: false, pagecount: page };
+    const d = await hguPost('/v1/page-config/list', { pageKey: 'home', menuId: coll[0], collectionId: coll[1], sort: 'hot', cursor: '', pageSize: 24 });
+    const list = hguListFrom(d.items || []);
+    return { list, hasMore: false, pagecount: 1 };
+  },
+  search: async function (wd) {
+    // 站方无公开搜索 API，聚合搜索不含黄瓜。
+    return [];
+  },
+  detail: async function (vid) {
+    const id = String(vid || '').trim().split(':').pop().split('||')[0].split(':')[0];
+    if (!id || !/^\d+$/.test(id)) return null;
+    const d = await hguGet('/v1/videos/' + id);
+    const detail = d.detail || {};
+    const title = hguT(detail.title || id);
+    const cover = hguCover(hguT(detail.coverUrl || ''));
+    const eps = Array.isArray(d.episodes) ? d.episodes : [];
+    const seen = {};
+    const epItems = [];
+    for (const ep of eps) {
+      if (!ep) continue;
+      const eid = hguT(ep.episodeId || '');
+      const n = Number(ep.index || 0) || 0;
+      if (!eid || !/^\d+$/.test(eid) || n < 1 || seen[eid]) continue;
+      seen[eid] = 1;
+      epItems.push({ n, eid, title: hguT(ep.title || ('第' + n + '集')) });
+    }
+    epItems.sort((a, b) => a.n - b.n);
+    if (!epItems.length) return null;
+    return { name: title, pic: cover, desc: hguT(detail.description || ''), eps: epItems.map(e => ({ no: e.n, name: e.title, url: 'huanggua://' + id + '/' + e.n + '@' + e.eid })) };
+  },
+  play: async function (vid, no, clarity) {
+    let episodeId = hguT(clarity);
+    if (!episodeId) {
+      const d = await hguGet('/v1/videos/' + vid);
+      const eps = Array.isArray(d.episodes) ? d.episodes : [];
+      for (const ep of eps) {
+        if (Number(ep.index || 0) === Number(no)) { episodeId = hguT(ep.episodeId || ''); break; }
+      }
+      if (!episodeId && eps.length) episodeId = hguT(eps[0].episodeId || '');
+    }
+    if (!episodeId) return '';
+    const d2 = await hguGet('/v1/videos/' + vid + '/play?episodeId=' + episodeId);
+    const url = hguT(d2.playUrl || d2.url || '');
+    return url;
+  }
+};
+
+
+/* ================= 爱果短剧（aigo.me，Next.js + /api/ui） ================= */
+// 列表/详情/集全通（VM 实测）；播放 POST /api/ui/episodes/{id}/playback 在 VM 回 400，
+// 但云浏览器实测第 1 集可播（2 分钟试看，未登录）。完整集数须登录，见 play 注释。
+const AG_API = 'https://aigo.me/api/ui';
+const AG_SITE = 'https://aigo.me';
+function agT(v) { return String(v == null ? '' : v).trim(); }
+async function agGet(path) {
+  const d = await httpGetJson(AG_API + path, { 'Accept': 'application/json', 'Referer': AG_SITE + '/', 'User-Agent': UA });
+  return d;
+}
+async function agPost(path, body) {
+  const d = await httpPostJson(AG_API + path, body || {}, { 'Accept': 'application/json', 'Referer': AG_SITE + '/', 'User-Agent': UA });
+  return d;
+}
+function agToVod(it) {
+  if (!it) return null;
+  const id = agT(it.id || '');
+  if (!id) return null;
+  const title = agT(it.title);
+  if (!title) return null;
+  const ep = it.episodeCount || it.publishedEpisodeCount || '';
+  const remark = ep ? '更新至' + ep + '集' : '';
+  return { vod_id: 'aiguo:' + id, vod_name: title, vod_pic: agT(it.coverUrl || it.coverThumbUrl || ''), vod_remarks: remark };
+}
+function agListFrom(items) {
+  const out = [];
+  const seen = {};
+  for (const it of (items || [])) {
+    const v = agToVod(it);
+    if (!v || seen[v.vod_id]) continue;
+    seen[v.vod_id] = 1;
+    out.push(v);
+  }
+  return out;
+}
+const AG_CATS = [
+  { type_id: 'all', type_name: '全部' },
+  { type_id: '2fabdc14-040d-4521-a384-01ff6739f263', type_name: '黄果短剧' },
+  { type_id: '550d33e8-fc22-4d3e-9548-80426fa68718', type_name: '爱果原创' },
+  { type_id: '6d650047-4b52-4099-8f32-3edac58526ee', type_name: '魔改短剧' },
+];
+const ag = {
+  cats: AG_CATS,
+  list: async function (cat, page) {
+    const id = cat || 'all';
+    page = Math.max(1, parseInt(page, 10) || 1);
+    const q = id === 'all' ? '' : '&categoryId=' + encodeURIComponent(id);
+    const d = await agGet('/catalog/dramas?page=' + page + '&limit=24' + q);
+    const items = Array.isArray(d) ? d : (d && Array.isArray(d.data) ? d.data : []);
+    const list = agListFrom(items);
+    return { list, hasMore: list.length >= 24, pagecount: list.length ? page + 1 : page };
+  },
+  search: async function (wd) {
+    // 站方搜索走 /catalog/dramas?keyword=，VM 实测未验，先用列表接口兜底。
+    const d = await agGet('/catalog/dramas?page=1&limit=24&keyword=' + encodeURIComponent(wd || ''));
+    const items = Array.isArray(d) ? d : (d && Array.isArray(d.data) ? d.data : []);
+    return agListFrom(items).slice(0, 20);
+  },
+  detail: async function (vid) {
+    const id = String(vid || '').trim().split(':').pop();
+    if (!id) return null;
+    const d = await agGet('/catalog/dramas/' + encodeURIComponent(id));
+    const info = (d && d.data) || d || {};
+    const title = agT(info.title || id);
+    const cover = agT(info.coverUrl || info.coverThumbUrl || '');
+    const eps = await agGet('/catalog/dramas/' + encodeURIComponent(id) + '/episodes');
+    const epList = Array.isArray(eps) ? eps : (eps && Array.isArray(eps.data) ? eps.data : []);
+    const seen = {};
+    const epItems = [];
+    for (const ep of epList) {
+      if (!ep) continue;
+      const eid = agT(ep.id || '');
+      const n = Number(ep.episodeNumber || 0) || 0;
+      if (!eid || n < 1 || seen[eid]) continue;
+      seen[eid] = 1;
+      epItems.push({ n, eid, title: agT(ep.title || ('第' + n + '集')) });
+    }
+    epItems.sort((a, b) => a.n - b.n);
+    if (!epItems.length) return null;
+    return { name: title, pic: cover, desc: agT(info.description || ''), eps: epItems.map(e => ({ no: e.n, name: e.title, url: 'aiguo://' + id + '/' + e.n + '@' + e.eid })) };
+  },
+  play: async function (vid, no, clarity) {
+    let episodeId = agT(clarity);
+    if (!episodeId) {
+      const eps = await agGet('/catalog/dramas/' + encodeURIComponent(vid) + '/episodes');
+      const epList = Array.isArray(eps) ? eps : (eps && Array.isArray(eps.data) ? eps.data : []);
+      for (const ep of epList) {
+        if (Number(ep.episodeNumber || 0) === Number(no)) { episodeId = agT(ep.id || ''); break; }
+      }
+      if (!episodeId && epList.length) episodeId = agT(epList[0].id || '');
+    }
+    if (!episodeId) return '';
+    // 未登录仅 2 分钟试看；完整集数须登录（用户 cookie 待接）。
+    const key = 'ag-' + Date.now() + '-' + Math.floor(Math.random() * 100000);
+    const d = await httpPostJson(AG_API + '/episodes/' + encodeURIComponent(episodeId) + '/playback', {}, { 'Accept': 'application/json', 'Content-Type': 'application/json', 'Referer': AG_SITE + '/', 'User-Agent': UA, 'Idempotency-Key': key });
+    const info = (d && d.data) || d || {};
+    // 播放会话回包形态：playUrl / url / playbackUrl，取其一。
+    const url = agT(info.playUrl || info.url || info.playbackUrl || info.videoUrl || '');
+    return url;
+  }
+};
+
+const PLATS = { chengguo: cg, jiuyi: jy, huangguo: hg, jinguo: jg, yeguo: yg, huanggua: hgu, aiguo: ag };
 const PLAT_LIST = [
   { key: 'chengguo', name: '橙果' },
   { key: 'jiuyi', name: '91成人短剧' },
   { key: 'huangguo', name: '黄果短剧' },
   { key: 'jinguo', name: '禁果短剧' },
   { key: 'yeguo', name: '野果短剧' },
+  { key: 'huanggua', name: '黄瓜短剧' },
+  { key: 'aiguo', name: '爱果短剧' },
 ];
 function platCats(key) { return PLATS[key].cats.map(c => ({ type_id: c.type_id, type_name: c.type_name })); }
 function splitId(id) {
@@ -1327,6 +1569,8 @@ const PLAY_UA_HEADERS = {
   huangguo: { 'Referer': HG_HOST + '/', 'User-Agent': UA },
   jinguo: { 'Referer': JG_API + '/', 'User-Agent': JG_UA },
   yeguo: { 'Referer': YG_SITE + '/', 'User-Agent': UA },
+  huanggua: { 'Referer': HGU_SITE + '/', 'User-Agent': UA },
+  aiguo: { 'Referer': AG_SITE + '/', 'User-Agent': UA },
 };
 
 /* ================= 接口 ================= */
@@ -1414,7 +1658,7 @@ async function search(reqIn) {
   if (!wd) return { page: 1, pagecount: 1, limit: 0, total: 0, list: [] };
   const out = [];
   const seen = new Set();
-  const jobs = ['chengguo', 'jiuyi', 'huangguo', 'jinguo', 'yeguo'].map(async (k) => {
+  const jobs = ['chengguo', 'jiuyi', 'huangguo', 'jinguo', 'yeguo', 'huanggua', 'aiguo'].map(async (k) => {
     try {
       const r = await PLATS[k].search(wd);
       return (r || []).slice(0, 10);
