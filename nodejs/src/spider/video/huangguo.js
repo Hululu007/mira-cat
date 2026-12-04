@@ -276,9 +276,23 @@ async function category(reqIn) {
   if (page <= 0) page = 1;
   try {
     if (tid === 'home') {
-      const html = await getHtml(HOST + '/');
-      const list = parseCards(html, true);
-      return { page: 1, pagecount: 1, limit: list.length || 30, total: list.length, list };
+      // 2026-12-05 用户报：首页往下翻不出更多内容。根因：首页写死 pagecount:1 且
+      // 忽略 page 参数，第 2 页仍回同一批 42 条，App 认为只有 1 页、永不翻页。
+      // 修法：第 1 页回首页 HTML 卡片（42 条）；第 2 页起走 AI成人短剧分类接口
+      // （站方主内容流，1957 部/98 页），首页第 N 页 = 短剧第 N-1 页，往下翻持续出片。
+      if (page === 1) {
+        const html = await getHtml(HOST + '/');
+        const list = parseCards(html, true);
+        return { page: 1, pagecount: 99, limit: list.length || 30, total: 99999, list };
+      }
+      const hj = await getJson(`${HOST}/api/videos/category/ai-duanju?page=${page - 1}`);
+      if (hj && hj.data && Array.isArray(hj.data.items)) {
+        const list = hj.data.items.map(d => parseApiItem(d)).filter(Boolean);
+        const pages = parseInt(hj.data.pagination && hj.data.pagination.pages, 10);
+        const pagecount = pages > 0 ? pages + 1 : (list.length ? page + 1 : page);
+        return { page, pagecount, limit: list.length || 30, total: 99999, list };
+      }
+      return { page, pagecount: page, limit: 30, total: 0, list: [] };
     }
     if (tid.indexOf('rank') !== -1) {
       const html = await getHtml(`${HOST}/${tid}/`);
