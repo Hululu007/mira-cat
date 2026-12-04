@@ -1001,8 +1001,10 @@ async function jxProxy(request, reply) {
 // Worker /resolve：入参详情页 URL，回 {ok, url}，url 即 Worker /h 播单地址（服务端现铸令牌、
 // 同出口取流，播放器只连 Worker 地址）。HLS 必须走它，直给 m3u8 的变体不带 token 必 403。
 async function jxWorkerHlsUrl(detailUrl) {
+  // 直取 Worker /resolve，不走 getText（getText 会为 JSON 再试 jina/jfetch，拖几十秒堵死 play）
   try {
-    const t = await getText(JX_FETCH + '/resolve?u=' + encodeURIComponent(detailUrl), JX_FETCH + '/');
+    const r = await req.get(JX_FETCH + '/resolve?u=' + encodeURIComponent(detailUrl), { headers: { 'User-Agent': UA }, timeout: 8000, maxRedirects: 3, validateStatus: () => true });
+    const t = typeof r.data === 'string' ? r.data : (r.data ? JSON.stringify(r.data) : '');
     const d = t ? JSON.parse(t) : null;
     if (d && d.ok && d.url) return d.url;
   } catch (e) { /* 回落本地代理 */ }
