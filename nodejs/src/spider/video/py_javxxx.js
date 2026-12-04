@@ -28,7 +28,6 @@ const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/6
 const CLASSES = [
   { type_id: 'uncensored-leaked', type_name: '无码流出' },
   { type_id: 'decensored', type_name: 'LTX' },
-  { type_id: 'uncensored-cracked', type_name: '无码破解' },
   { type_id: 'tag-huge-butt', type_name: '巨尻' },
   { type_id: 'tag-nice-butt', type_name: '巨臀' },
   { type_id: 'tag-big-ass', type_name: '大屁股' },
@@ -753,15 +752,6 @@ async function category(reqIn) {
   // 已删分类（减码 rm）：不再走通用分类取数，直接回空，避免落到 /category/rm/ 误出内容
   if (slug === 'rm' || slug === 'rm2') {
     return { page, pagecount: 1, limit: 0, total: 0, list: [] };
-  }
-  if (slug === 'uncensored-cracked') {
-    // 无码破解：站方 ALL Uncensored（v9）实测全是 FC2（第 1/2/3/10/100/500 页均为 24/24 FC2，
-    // 0 番号），用户要番号内容，故改取无码流出（v12，实测 24/24 番号）
-    const curl = HOST + '/v12/category/uncensored-leaked/' + (page > 1 ? 'page/' + page + '/' : '');
-    const chtml = await getText(curl, HOST + '/');
-    const clist = parseCards(chtml, HOST);
-    const cpc = clist.length ? parsePagecount(chtml, page) : page;
-    return { page, pagecount: cpc, limit: clist.length || 12, total: cpc * 12, list: clist };
   }
   // 先用 V_DEFAULT（已验正确），不先取首页——取首页要多一次 jina 调用，
   // 与分类页连发会撞 jina 限流。若列表为空再重解析首页取新 v 号重试。
