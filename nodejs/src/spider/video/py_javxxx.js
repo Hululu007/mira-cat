@@ -750,9 +750,14 @@ async function category(reqIn) {
     const tpc = tlist.length ? parsePagecount(thtml, page) : page;
     return { page, pagecount: tpc, limit: tlist.length || 12, total: tpc * 12, list: tlist };
   }
+  // 已删分类（减码 rm）：不再走通用分类取数，直接回空，避免落到 /category/rm/ 误出内容
+  if (slug === 'rm' || slug === 'rm2') {
+    return { page, pagecount: 1, limit: 0, total: 0, list: [] };
+  }
   if (slug === 'uncensored-cracked') {
-    // 无码破解：站方无同名分类，取站方 ALL Uncensored（v9）内容
-    const curl = HOST + '/v9/category/uncensored/' + (page > 1 ? 'page/' + page + '/' : '');
+    // 无码破解：站方 ALL Uncensored（v9）实测全是 FC2（第 1/2/3/10/100/500 页均为 24/24 FC2，
+    // 0 番号），用户要番号内容，故改取无码流出（v12，实测 24/24 番号）
+    const curl = HOST + '/v12/category/uncensored-leaked/' + (page > 1 ? 'page/' + page + '/' : '');
     const chtml = await getText(curl, HOST + '/');
     const clist = parseCards(chtml, HOST);
     const cpc = clist.length ? parsePagecount(chtml, page) : page;
@@ -885,6 +890,19 @@ function jxStripPngPrefix(buf) {
   }
   return buf;
 }
+// 相对分片/变体解析：new URL(相对路径, 播单地址) 会丢掉播单地址上的 query
+// （maxstream 的 token 就在 query 里：?t=&s=&e=&f=&i=），分片没 token 直接 403。
+// 这里解析后若新地址没 query，就把播单地址的 query 补上。
+function jxResolveKeepQuery(rel, base) {
+  try {
+    const abs = new URL(rel, base);
+    if (!abs.search && base) {
+      const bq = String(base).split('?')[1] || '';
+      if (bq) abs.search = bq.split('#')[0];
+    }
+    return abs.toString();
+  } catch (e) { return rel; }
+}
 function jxRewriteM3u8(raw, playlistUrl, selfBase, referer) {
   const isMaster = String(raw).includes('#EXT-X-STREAM-INF');
   const lines = String(raw).split(/\r?\n/);
@@ -895,7 +913,7 @@ function jxRewriteM3u8(raw, playlistUrl, selfBase, referer) {
       if (s2.includes('URI="')) {
         return line.replace(/URI="([^"]+)"/g, (m, uri) => {
           try {
-            const abs = new URL(uri, playlistUrl).toString();
+            const abs = jxResolveKeepQuery(uri, playlistUrl);
             return `URI="${selfBase}/proxy/m3u8?u=${jxB64url(abs)}&r=${jxB64url(referer || '')}"`;
           } catch (e) { return m; }
         });
@@ -903,7 +921,7 @@ function jxRewriteM3u8(raw, playlistUrl, selfBase, referer) {
       return line;
     }
     try {
-      const abs = new URL(s2, playlistUrl).toString();
+      const abs = jxResolveKeepQuery(s2, playlistUrl);
       if (isMaster) return `${selfBase}/proxy/m3u8?u=${jxB64url(abs)}&r=${jxB64url(referer || '')}`;
       return `${selfBase}/proxy/${jxB64url(abs)}/${jxB64url(referer || '-')}.ts`;
     } catch (e) { return line; }
@@ -1003,13 +1021,13 @@ async function jxProbeHls(probe, url, referer) {
     };
     const l1 = firstLine(ptxt);
     if (!l1) return false;
-    let segUrl = new URL(l1, probe.finalUrl || url).toString();
+    let segUrl = jxResolveKeepQuery(l1, probe.finalUrl || url);
     if (ptxt.includes('#EXT-X-STREAM-INF')) {
       const vp = await jxFetchBytes(segUrl, referer, '');
       if (!vp || !vp.buf.length || !vp.buf.toString('utf8').includes('#EXTM3U')) return false;
       const l2 = firstLine(vp.buf.toString('utf8'));
       if (!l2) return false;
-      segUrl = new URL(l2, vp.finalUrl || segUrl).toString();
+      segUrl = jxResolveKeepQuery(l2, vp.finalUrl || segUrl);
     }
     const sp = await jxFetchBytes(segUrl, referer, 'bytes=0-1023');
     return !!(sp && sp.buf.length && jxStripPngPrefix(sp.buf)[0] === 0x47);
