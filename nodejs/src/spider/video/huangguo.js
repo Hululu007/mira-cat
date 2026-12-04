@@ -33,18 +33,19 @@ const CLASSES = [
   { type_id: 'topic:oumei-duanju', type_name: '欧美精选AI短剧' },
 ];
 
-// 封面 (2026-12-05 实测)：站方图床已换成 pic.elcvgx.com，裸取即 200、是明文 JPEG，
-// 去掉 ?auth_key 也 200——无需解密、直接出图。旧的 bagua-img-proxy 对 elcvgx 回 400
-// Invalid URL（不在其白名单），是封面加载不出的根源；故 elcvgx 直出并去掉 auth_key
-// （auth_key 带过期时间，去掉可免过期失效）。其余 pic.*.cn（旧加密图）仍走代理。
-const IMG_PROXY = 'https://bagua-img-proxy.li768435813.workers.dev/img?url=';
+// 封面 (2026-12-05 01:51 用户真机确认：直出仍无封面)——elcvgx 的图是 AES-128-CBC
+// 加密存储（裸取回的 199632 字节前 3 字节是 09 3d e3，不是 JPEG 的 ff d8 ff），
+// 直出等于给 App 一堆密文，显示空白是必然。须走用户已部署的专用 huangguo-cover
+// Worker 解密：本地已验同 key/IV（f5d965df75336270 / 97b60394abc2fbe1）解出真 JPEG
+// （ffd8ff）。Worker v3 已加 pic.elcvgx.com 进白名单并部署，实测解图 200/image/jpeg。
+// 故全部 pic.*.cn 封面走 huangguo-cover Worker；auth_key 保留（Worker 透传上游，实测带 key 也 200）。
+const IMG_PROXY = 'https://huangguo-cover.li768435813.workers.dev/img?url=';
 
 function proxyCover(u) {
   const abs = absUrl(u);
   if (!abs) return '';
   if (/workers\.dev/i.test(abs)) return abs;
-  if (/pic\.elcvgx\.com/i.test(abs)) return abs.replace(/[?&]auth_key=[^&]*/i, '').replace(/\?$/, '');
-  if (/pic\.[a-z0-9]+\.cn/i.test(abs)) return IMG_PROXY + encodeURIComponent(abs);
+  if (/pic\.[a-z0-9]+\.(cn|com)/i.test(abs)) return IMG_PROXY + encodeURIComponent(abs);
   return abs;
 }
 
