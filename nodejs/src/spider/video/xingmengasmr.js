@@ -118,6 +118,16 @@ async function home() {
   return { class: CATEGORIES, filters: {}, list: [] };
 }
 
+async function homeVod() {
+  // 首页是 AJAX 空壳（0 个 joe_list__item），直接取中国分类第 1 页作首页内容。
+  try {
+    const html = await httpGet(`${BASE_URL}/category/cn/`);
+    if (!html) return { list: [] };
+    const list = parseList(html);
+    return { list: list.slice(0, 12) };
+  } catch (e) { return { list: [] }; }
+}
+
 async function category(inReq) {
   const tid = t(inReq.body?.id) || 'cn';
   let pg = parseInt(inReq.body?.page, 10) || 1;
@@ -218,6 +228,7 @@ export default {
   api: async (fastify) => {
     fastify.post('/init', async () => ({}));
     fastify.post('/home', home);
+    fastify.post('/homeVod', homeVod);
     fastify.post('/category', category);
     fastify.post('/detail', detail);
     fastify.post('/play', play);
