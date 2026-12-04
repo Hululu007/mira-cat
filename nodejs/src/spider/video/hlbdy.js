@@ -249,28 +249,52 @@ async function detail(reqIn) {
       vod_id: raw,
       vod_name: hm ? stripTags(hm[1]) : '黑料不打烊',
       vod_pic: ogm ? proxyCover(ogm[1]) : '',
-      // V2 双集: 中转组只包 .m3u8, 直连组全直链; 假线路 (无视频) 保持单源原样。
-      vod_play_from: vu ? '黑料不打烊·中转$$$黑料不打烊·直连' : '黑料不打烊',
-      vod_play_url: vu ? (('视频$' + (/\.m3u8/i.test(vu) ? RELAY_M3U8 + encodeURIComponent(vu) : vu)) + '$$$' + ('视频$' + vu)) : ('未找到视频源$' + url),
+      // 2026-12-05 用户令：中转与直连合成一条线，不出两条线路。detail 只给直连地址，
+      // play() 里先探直连（5s），通了直接回直连，不通才走中转（仅 .m3u8 包中转，mp4 无中转）。
+      vod_play_from: '黑料不打烊',
+      vod_play_url: vu ? ('视频$' + vu) : ('未找到视频源$' + url),
     });
   }
   return { list };
 }
 
-// 2026-11-01 流中转 V2 (双集 + 按域名分流): 清单域名在用户手机上被拦, 但 2026-11-01 18:12
-// 实测 oolrvd 分片/密钥直连可通, 故中转只改写非直连 host 的分片/密钥 (省额度), 其余直连。
-// detail 给双集 (中转集 + 直连集), play 对两者原样返回 (包壳已移到 detail 的中转集里, 不再双重包壳)。
-// 只用免费额度、绝不付费升级; 中转集失效时手动切直连集保底。
+// 2026-11-01 流中转 V2：清单域名在用户手机上被拦，但 2026-11-01 18:12
+// 实测 oolrvd 分片/密钥直连可通，故中转只改写非直连 host 的分片/密钥（省额度），其余直连。
+// 2026-12-05 用户令双集并单线：detail 只给直连，play() 探直连、失败才回中转。
+// 只用免费额度、绝不付费升级。
 const RELAY_M3U8 = 'https://javsb-relay.li768435813.workers.dev/m3u8?u=';
+
+// 直连探活：轻量 Range 取前 1KB，5s 超时；通（200/206）即直连可用。
+async function probeDirect(url) {
+  try {
+    const r = await req.get(url, {
+      headers: { 'User-Agent': UA, 'Referer': ACTIVE_HOST || HOSTS[0], 'Range': 'bytes=0-1023' },
+      timeout: 5000,
+      validateStatus: () => true,
+    });
+    return r && (r.status === 200 || r.status === 206);
+  } catch (e) {
+    return false;
+  }
+}
 
 async function play(reqIn) {
   let id = String(reqIn?.body?.id || '').trim();
   if (id.includes('$')) id = id.split('$').pop().trim();
   const isVideo = /\.(m3u8|mp4)/i.test(id);
+  if (!isVideo) {
+    return { parse: 1, url: id, header: H(ACTIVE_HOST || HOSTS[0]) };
+  }
+  // 2026-12-05 单线：先直连，直连不通才走中转（仅 .m3u8；mp4 无中转、直连不通也只回直连）。
+  const isM3u8 = /\.m3u8/i.test(id);
+  if (!isM3u8) {
+    return { parse: 0, url: id, header: H(ACTIVE_HOST || HOSTS[0]) };
+  }
+  const ok = await probeDirect(id);
+  const url = ok ? id : (RELAY_M3U8 + encodeURIComponent(id));
   return {
-    parse: isVideo ? 0 : 1,
-    // V2 双线: 中转集/直连集地址原样返回 (不再包壳); 假线路 parse:1 原样。
-    url: id,
+    parse: 0,
+    url,
     header: H(ACTIVE_HOST || HOSTS[0]),
   };
 }
