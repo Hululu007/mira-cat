@@ -59,6 +59,7 @@ import dycg66 from './spider/video/dycg66.js';
 import cg91 from './spider/video/cg91.js';
 import njav from './spider/video/py_njav.js';
 import njavtv from './spider/video/py_njavtv.js';
+import japanwhores from './spider/video/py_japanwhores.js';
 import noodle from './spider/video/noodle.js';
 import ultra from './spider/video/ultra.js';
 import asian from './spider/video/asian.js';
@@ -218,6 +219,7 @@ const spiders = [
     mogu,
     njav,
     njavtv,
+    japanwhores,
     noodle,
     one,
     openload,
