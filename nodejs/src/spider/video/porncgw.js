@@ -24,6 +24,9 @@ const RELAY = 'https://porncgw.li768435813.workers.dev';
 const RELAY_PG = RELAY; // 2026-11-05: 视频中转与取数共用同一 Worker（v2 部署后 /p/ 生效；推包前必先核 v2 已部署）。
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 const IMG_PROXY = 'https://bagua-img-proxy.li768435813.workers.dev/img?url=';
+// 2026-12-05：封面已全迁 pic.elcvgx.com（AES-128-CBC 加密，与黄果/91 同 key/IV），bagua 白名单无 elcvgx 回 400；
+// elcvgx 封面改走 huangguo-cover Worker 解密。
+const HGC_PROXY = 'https://huangguo-cover.li768435813.workers.dev/img?url=';
 const TIMEOUT = 30000;
 
 // 站内导航 21 个分类 (路径已逐个复核); /archives/ 为图文文章不收。
@@ -123,6 +126,11 @@ function proxyCover(imgUrl) {
   imgUrl = absUrl(decodeHtml(imgUrl));
   if (!imgUrl) return '';
   if (imgUrl.indexOf('bagua-img-proxy') >= 0) return imgUrl;
+  if (imgUrl.indexOf('huangguo-cover') >= 0) return imgUrl;
+  try {
+    const h = new URL(imgUrl).hostname.toLowerCase();
+    if (h === 'pic.elcvgx.com' || h.endsWith('.elcvgx.com')) return HGC_PROXY + encodeURIComponent(imgUrl);
+  } catch (e) { /* ignore */ }
   return IMG_PROXY + encodeURIComponent(imgUrl);
 }
 
@@ -133,7 +141,7 @@ function fallbackCover(ogImage) {
   try {
     const parsed = new URL(u);
     if (/eisees\.com$/i.test(parsed.hostname)) {
-      return proxyCover('https://pic.drleao.cn' + parsed.pathname);
+      return proxyCover('https://pic.elcvgx.com' + parsed.pathname);
     }
   } catch (e) { /* ignore */ }
   return proxyCover(u);
