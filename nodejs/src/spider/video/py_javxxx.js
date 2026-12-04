@@ -27,8 +27,8 @@ const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/6
 // 顶级分类（type_id = slug，不含 v 号）
 const CLASSES = [
   { type_id: 'uncensored-leaked', type_name: '无码流出' },
-  { type_id: 'rm', type_name: '减码' },
   { type_id: 'decensored', type_name: 'LTX' },
+  { type_id: 'uncensored-cracked', type_name: '无码破解' },
   { type_id: 'tag-huge-butt', type_name: '巨尻' },
   { type_id: 'tag-nice-butt', type_name: '巨臀' },
   { type_id: 'tag-big-ass', type_name: '大屁股' },
@@ -422,42 +422,35 @@ function configDecrypt(blob, iframeAbs) {
 
 async function postPlayApi(detailUrl, body) {
   const apiUrl = HOST + '/api/play/';
-  // 直连与中转并行竞速，先到先用（串行等直连超时太慢）
-  const legDirect = (async () => {
-    try {
-      const r = await req.post(apiUrl, body, {
-        headers: {
-          'User-Agent': UA,
-          'Referer': detailUrl,
-          'Origin': HOST,
-          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-          'Accept': 'application/json, text/javascript, */*; q=0.01',
-          'X-Requested-With': 'XMLHttpRequest',
-        },
-        timeout: 20000,
-      });
-      const t = typeof r.data === 'string' ? r.data : JSON.stringify(r.data || '');
-      const resp = JSON.parse(t);
-      return resp && resp.status === true && resp.data ? resp : null;
-    } catch (e) { return null; }
-  })();
-  const legRelay = (async () => {
-    try {
-      const r2 = await req.post('https://f4-sess-acme-a76e1.vercel.app/api/jpost?u=' + encodeURIComponent(apiUrl), body, {
-        headers: { 'User-Agent': UA, 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'x-ref': detailUrl },
-        timeout: 30000,
-      });
-      const t2 = typeof r2.data === 'string' ? r2.data : JSON.stringify(r2.data || '');
-      const resp2 = JSON.parse(t2);
-      return resp2 && resp2.status === true && resp2.data ? resp2 : null;
-    } catch (e) { return null; }
-  })();
-  return await new Promise((resolve) => {
-    let done = false;
-    let pending = 2;
-    const fin = (v) => { if (!done) { done = true; resolve(v); } };
-    [legDirect, legRelay].forEach((p) => p.then((v) => { if (v) fin(v); else if (--pending === 0) fin(null); }).catch(() => { if (--pending === 0) fin(null); }));
-  });
+  // 令牌绑铸造 IP：m3u8 的 token 只认铸出它的那个出口 IP。并行竞速会先取到
+  // 中转（Vercel 出口）铸的令牌，手机再拿它去播就 403。故改串行直连优先：
+  // 先试直连 8 秒（手机出口铸令牌，播时同一出口必通）；直连不通才走中转。
+  try {
+    const r = await req.post(apiUrl, body, {
+      headers: {
+        'User-Agent': UA,
+        'Referer': detailUrl,
+        'Origin': HOST,
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        'Accept': 'application/json, text/javascript, */*; q=0.01',
+        'X-Requested-With': 'XMLHttpRequest',
+      },
+      timeout: 8000,
+    });
+    const t = typeof r.data === 'string' ? r.data : JSON.stringify(r.data || '');
+    const resp = JSON.parse(t);
+    if (resp && resp.status === true && resp.data) return resp;
+  } catch (e) { /* 落中转 */ }
+  try {
+    const r2 = await req.post('https://f4-sess-acme-a76e1.vercel.app/api/jpost?u=' + encodeURIComponent(apiUrl), body, {
+      headers: { 'User-Agent': UA, 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'x-ref': detailUrl },
+      timeout: 30000,
+    });
+    const t2 = typeof r2.data === 'string' ? r2.data : JSON.stringify(r2.data || '');
+    const resp2 = JSON.parse(t2);
+    if (resp2 && resp2.status === true && resp2.data) return resp2;
+  } catch (e) { /* 无中转 */ }
+  return null;
 }
 
 async function fetchIframeHtml(iframeAbs, detailUrl) {
@@ -748,7 +741,7 @@ async function category(reqIn) {
     const mg = await jxMergeTags(TAG_MERGE[slug], page);
     return { page, pagecount: mg.pagecount, limit: mg.list.length || 12, total: mg.pagecount * 12, list: mg.list };
   }
-  // 标签类（大屁股/巨乳）走 /tag/；减码走站内搜索 Reducing Mosaic
+  // 标签类（大屁股/巨乳）走 /tag/
   if (slug.startsWith('tag-')) {
     const tslug = slug.slice(4);
     const turl = HOST + '/tag/' + tslug + '/' + (page > 1 ? 'page/' + page + '/' : '');
@@ -757,14 +750,13 @@ async function category(reqIn) {
     const tpc = tlist.length ? parsePagecount(thtml, page) : page;
     return { page, pagecount: tpc, limit: tlist.length || 12, total: tpc * 12, list: tlist };
   }
-  if (slug === 'rm' || slug === 'rm2') {
-    // 站方搜索不支持 paged 翻页（第 2 页与第 1 页完全相同），只给第 1 页；
-    // 同片多 slug（oned-772 / oned-772-decensored / oned00772）按归一化番号去重
-    if (page > 1) return { page, pagecount: 1, limit: 0, total: 0, list: [] };
-    const surl = HOST + '/?s=reducing+mosaic';
-    const shtml = await getText(surl, HOST + '/');
-    const slist = jxDedupeByCode(parseCards(shtml, HOST));
-    return { page, pagecount: 1, limit: slist.length || 12, total: slist.length, list: slist };
+  if (slug === 'uncensored-cracked') {
+    // 无码破解：站方无同名分类，取站方 ALL Uncensored（v9）内容
+    const curl = HOST + '/v9/category/uncensored/' + (page > 1 ? 'page/' + page + '/' : '');
+    const chtml = await getText(curl, HOST + '/');
+    const clist = parseCards(chtml, HOST);
+    const cpc = clist.length ? parsePagecount(chtml, page) : page;
+    return { page, pagecount: cpc, limit: clist.length || 12, total: cpc * 12, list: clist };
   }
   // 先用 V_DEFAULT（已验正确），不先取首页——取首页要多一次 jina 调用，
   // 与分类页连发会撞 jina 限流。若列表为空再重解析首页取新 v 号重试。
