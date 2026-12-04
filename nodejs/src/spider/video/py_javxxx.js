@@ -1000,6 +1000,17 @@ async function jxProxy(request, reply) {
 // HLS 验活：播单 -> (变体) -> 首分片须为真 TS
 // Worker /resolve：入参详情页 URL，回 {ok, url}，url 即 Worker /h 播单地址（服务端现铸令牌、
 // 同出口取流，播放器只连 Worker 地址）。HLS 必须走它，直给 m3u8 的变体不带 token 必 403。
+async function jxWorkerUrl(detailUrl, want) {
+  // 直取 Worker /resolve（want=mp4 只取 MP4，默认优先 HLS）；不用 getText（会为 JSON 再试 jina/jfetch，拖几十秒）
+  try {
+    const q = want ? '&want=' + encodeURIComponent(want) : '';
+    const r = await req.get(JX_FETCH + '/resolve?u=' + encodeURIComponent(detailUrl) + q, { headers: { 'User-Agent': UA }, timeout: 8000, maxRedirects: 3, validateStatus: () => true });
+    const t = typeof r.data === 'string' ? r.data : (r.data ? JSON.stringify(r.data) : '');
+    const d = t ? JSON.parse(t) : null;
+    if (d && d.ok && d.url) return d.url;
+  } catch (e) { /* 回落本地代理 */ }
+  return '';
+}
 async function jxProbeHls(probe, url, referer) {
   try {
     const ptxt = probe.buf.toString('utf8');
@@ -1026,6 +1037,7 @@ async function jxProbeHls(probe, url, referer) {
   } catch (e) { return false; }
 }
 const JX_RELAY = 'https://f4-sess-acme-a76e1.vercel.app/api/jxrelay';
+const JX_FETCH = 'https://javxxx-fetch.li768435813.workers.dev'; // javxxx-fetch Worker v6.2（want=mp4）：MP4/HLS 服务端现铸现取
 async function play(reqIn) {
   const body = reqIn?.body || {};
   let id = String(Array.isArray(body.id) ? body.id[0] : body.id || '').trim();
@@ -1079,6 +1091,9 @@ async function play(reqIn) {
       else ok = probe.buf.length > 100 && !probe.buf.toString('utf8', 0, 20).includes('unauthorized');
     }
     if (ok) {
+      // MP4/HLS 都先走 Worker 现铸（令牌绑 Worker 出口，同出口取流；手机直解的令牌常因出口不对 403）
+      const wu = await jxWorkerUrl(detailUrl, isM3u8 ? '' : 'mp4');
+      if (wu) return attach({ parse: 0, url: wu, header: { 'User-Agent': UA } });
       const pu = jxProxyUrl(reqIn, isM3u8 ? 'm3u8' : 'mp4', line.url, referer);
       if (pu) return attach({ parse: 0, url: pu, header: { 'User-Agent': UA } });
     } else {
@@ -1100,11 +1115,13 @@ async function play(reqIn) {
       }
     }
   }
-  // 兜底：有解析出的线路就直返；实在无线路才走 relay
+  // 兜底：有解析出的线路先试 Worker（MP4 用 want=mp4，HLS 默认）；Worker 不通才走本地代理；实在无线路才走 relay
   if (line && line.url) {
     const isM3u8 = /\.m3u8(\?|$)/i.test(line.url);
     const referer = /tapecontent\.net|streamtape\.com/i.test(line.url)
       ? 'https://streamtape.com/' : 'https://video.javxxx.me/';
+    const wu = await jxWorkerUrl(detailUrl, isM3u8 ? '' : 'mp4');
+    if (wu) return attach({ parse: 0, url: wu, header: { 'User-Agent': UA } });
     const pu = jxProxyUrl(reqIn, isM3u8 ? 'm3u8' : 'mp4', line.url, referer);
     if (pu) return attach({ parse: 0, url: pu, header: { 'User-Agent': UA } });
   }
