@@ -438,7 +438,7 @@ async function postPlayApi(detailUrl, body) {
     });
     const t = typeof r.data === 'string' ? r.data : JSON.stringify(r.data || '');
     const resp = JSON.parse(t);
-    if (resp && resp.status === true && resp.data) return resp;
+    if (resp && resp.status === true && resp.data) { jxLastMintVia = 'direct'; return resp; }
   } catch (e) { /* 落中转 */ }
   try {
     const r2 = await req.post('https://f4-sess-acme-a76e1.vercel.app/api/jpost?u=' + encodeURIComponent(apiUrl), body, {
@@ -447,7 +447,7 @@ async function postPlayApi(detailUrl, body) {
     });
     const t2 = typeof r2.data === 'string' ? r2.data : JSON.stringify(r2.data || '');
     const resp2 = JSON.parse(t2);
-    if (resp2 && resp2.status === true && resp2.data) return resp2;
+    if (resp2 && resp2.status === true && resp2.data) { jxLastMintVia = 'vercel'; return resp2; }
   } catch (e) { /* 无中转 */ }
   return null;
 }
@@ -839,6 +839,9 @@ async function detail(reqIn) {
   return { list: [vod] };
 }
 
+// 最近一次 /api/play/ 铸令牌的出口：'direct'（手机直连，令牌绑手机 IP，本地探活/播放可通）
+// 或 'vercel'（Vercel 中转铸的，令牌绑 Vercel IP，手机直取必 403，探活必失败、应跳过直奔 Worker）。
+let jxLastMintVia = '';
 // ---- 本地代理（24jav 先例式）----
 // 站方令牌全链绑铸造出口 IP：播放时手机侧现铸 + 本地代理同出口取流，
 // 播放器只连本地地址。本地验不过（直连被墙等）时回落 Vercel 中转（单次调用内铸造+取流）。
@@ -1028,6 +1031,10 @@ function jxLiveTid(html) {
     return { live, tid };
   } catch (e) { return { live: '', tid: '' }; }
 }
+// 2026-12-05 根因修：maxstream 的 HLS 是 AES-128 加密（变体播单含 EXT-X-KEY），
+// 分片首字节是密文、不是 TS 同步字节 0x47，旧探活恒判 false，HLS 线永远走不到
+// 本地代理。修法：变体含 EXT-X-KEY 时分片取到非空即算通（只验可达性、不验 0x47）；
+// 无加密时仍验 0x47（防 403 错误页/空播单）。
 async function jxProbeHls(probe, url, referer) {
   try {
     const ptxt = probe.buf.toString('utf8');
@@ -1042,15 +1049,20 @@ async function jxProbeHls(probe, url, referer) {
     const l1 = firstLine(ptxt);
     if (!l1) return false;
     let segUrl = jxResolveKeepQuery(l1, probe.finalUrl || url);
+    let encrypted = /#EXT-X-KEY/i.test(ptxt);
     if (ptxt.includes('#EXT-X-STREAM-INF')) {
       const vp = await jxFetchBytes(segUrl, referer, '');
       if (!vp || !vp.buf.length || !vp.buf.toString('utf8').includes('#EXTM3U')) return false;
-      const l2 = firstLine(vp.buf.toString('utf8'));
+      const vtxt = vp.buf.toString('utf8');
+      if (/#EXT-X-KEY/i.test(vtxt)) encrypted = true;
+      const l2 = firstLine(vtxt);
       if (!l2) return false;
       segUrl = jxResolveKeepQuery(l2, vp.finalUrl || segUrl);
     }
     const sp = await jxFetchBytes(segUrl, referer, 'bytes=0-1023');
-    return !!(sp && sp.buf.length && jxStripPngPrefix(sp.buf)[0] === 0x47);
+    if (!sp || !sp.buf.length) return false;
+    if (encrypted) return sp.buf.length > 100;
+    return jxStripPngPrefix(sp.buf)[0] === 0x47;
   } catch (e) { return false; }
 }
 const JX_RELAY = 'https://f4-sess-acme-a76e1.vercel.app/api/jxrelay';
@@ -1117,11 +1129,15 @@ async function play(reqIn) {
     // 通了直接回本地代理、根本不调 Worker；探活不通（Vercel 铸的令牌、手机取不到）
     // 才调 Worker（10s）。删重铸+二次探活（翻倍耗时、极少改变结果）。
     // HLS 必须验到分片：播单能取但分片 403 的情况实测存在（maxstream）。
-    const probe = await jxFetchBytes(line.url, referer, isM3u8 ? 'bytes=0-8191' : 'bytes=0-1023', 8000, 1);
+    // 2026-12-05：Vercel 铸的令牌绑 Vercel IP，手机直取必 403，探活 8 秒必白白浪费、
+    // 还拖过 App 点播超时。跳过探活、直奔 Worker 单出口全链。
     let ok = false;
-    if (probe && probe.buf.length) {
-      if (isM3u8) ok = await jxProbeHls(probe, line.url, referer);
-      else ok = probe.buf.length > 100 && !probe.buf.toString('utf8', 0, 20).includes('unauthorized');
+    if (jxLastMintVia !== 'vercel') {
+      const probe = await jxFetchBytes(line.url, referer, isM3u8 ? 'bytes=0-8191' : 'bytes=0-1023', 8000, 1);
+      if (probe && probe.buf.length) {
+        if (isM3u8) ok = await jxProbeHls(probe, line.url, referer);
+        else ok = probe.buf.length > 100 && !probe.buf.toString('utf8', 0, 20).includes('unauthorized');
+      }
     }
     if (ok) {
       const pu = jxProxyUrl(reqIn, isM3u8 ? 'm3u8' : 'mp4', line.url, referer);
