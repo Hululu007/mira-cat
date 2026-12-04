@@ -434,7 +434,7 @@ async function postPlayApi(detailUrl, body) {
           'Accept': 'application/json, text/javascript, */*; q=0.01',
           'X-Requested-With': 'XMLHttpRequest',
         },
-        timeout: 12000,
+        timeout: 20000,
       });
       const t = typeof r.data === 'string' ? r.data : JSON.stringify(r.data || '');
       const resp = JSON.parse(t);
@@ -445,7 +445,7 @@ async function postPlayApi(detailUrl, body) {
     try {
       const r2 = await req.post('https://f4-sess-acme-a76e1.vercel.app/api/jpost?u=' + encodeURIComponent(apiUrl), body, {
         headers: { 'User-Agent': UA, 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'x-ref': detailUrl },
-        timeout: 15000,
+        timeout: 30000,
       });
       const t2 = typeof r2.data === 'string' ? r2.data : JSON.stringify(r2.data || '');
       const resp2 = JSON.parse(t2);
@@ -464,7 +464,7 @@ async function fetchIframeHtml(iframeAbs, detailUrl) {
   try {
     const r = await req.get(iframeAbs, {
       headers: { 'User-Agent': UA, 'Referer': detailUrl, 'Accept': 'text/html,application/xhtml+xml,*/*;q=0.8' },
-      timeout: 20000,
+      timeout: 30000,
     });
     const t = typeof r.data === 'string' ? r.data : '';
     if (t && t.includes('data-config')) return t;
@@ -472,7 +472,7 @@ async function fetchIframeHtml(iframeAbs, detailUrl) {
   try {
     const r2 = await req.get('https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=' + encodeURIComponent(iframeAbs), {
       headers: { 'User-Agent': UA },
-      timeout: 20000,
+      timeout: 30000,
     });
     const t2 = typeof r2.data === 'string' ? r2.data : '';
     if (t2 && t2.includes('data-config')) return t2;
@@ -494,7 +494,7 @@ async function resolveStreamtape(file) {
   return file;
 }
 
-async function resolveEp(detailUrl, tsId, token, ep) {
+async function resolveEpOnce(detailUrl, tsId, token, ep) {
   const body = 'sources=' + encodeURIComponent(token) + '&ep=' + ep + '&ver=2';
   const resp = await postPlayApi(detailUrl, body);
   if (!resp) return [];
@@ -529,6 +529,18 @@ async function resolveEp(detailUrl, tsId, token, ep) {
     return [{ name: '正片', url: m3u8.length ? m3u8[0] : media[0] }];
   }
   return [{ name: '站内播放', url: iframeAbs }];
+}
+
+// 解析失败多是手机侧一次性网络抖动：POST 或 iframe 取数失败即回落到播不了的
+// 「站内播放」。这里先完整重来一次（重新 POST 取新 iframe 再解 config），
+// 两次都拿不到源才认「站内播放」。
+async function resolveEp(detailUrl, tsId, token, ep) {
+  const first = await resolveEpOnce(detailUrl, tsId, token, ep);
+  const fellBack = !first.length || (first.length === 1 && first[0].name === '站内播放');
+  if (!fellBack) return first;
+  const second = await resolveEpOnce(detailUrl, tsId, token, ep);
+  if (second.length && !(second.length === 1 && second[0].name === '站内播放')) return second;
+  return first.length ? first : second;
 }
 
 async function resolvePlay(detailUrl, detailHtml) {
