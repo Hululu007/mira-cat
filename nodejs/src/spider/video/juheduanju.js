@@ -342,135 +342,10 @@ const cg = {
   },
 };
 
-/* ================= 平台: 狂飙 ================= */
-const KB_SITE = 'https://ai.dramarush.tv';
-const KB_UA = 'Mozilla/5.0 (Linux; Android 12; Mobile) AppleWebKit/537.36 Chrome/131.0 Safari/537.36';
-const KB_PLAY_PREFIX = 'https://raw.shorttv.online/uploads/direct/';
-const KB_CATS = [
-  { type_id: 't-5jxcit', type_name: '短剧', q: { categorySlug: 't-5jxcit' }, mode: 'all', rounds: 1 },
-  { type_id: 'normal_short', type_name: '正规短剧', q: { contentKind: 'SHORT_DRAMA' }, mode: 'normal', rounds: 6 },
-  { type_id: 'adult_short', type_name: '成人短剧', q: { tagSlug: 'adult' }, mode: 'adult', rounds: 6 },
-];
-const KB_PAGE = 12, KB_MAX_EP = 80;
-function kbH() { return { 'User-Agent': KB_UA, 'Referer': KB_SITE + '/zh/', 'Accept': 'application/json, text/plain, */*' }; }
-async function kbTrpc(name, payload) {
-  let target = KB_SITE + '/api/trpc/' + name;
-  if (payload) target += '?input=' + encodeURIComponent(JSON.stringify({ json: payload })).replace(/%20/g, '+');
-  const j = await httpGetJson(target, kbH());
-  const out = j && j.result && j.result.data && j.result.data.json;
-  return (out && typeof out === 'object') ? out : {};
-}
-function kbDrama(item) { return (item && item.drama && typeof item.drama === 'object') ? item.drama : (item || {}); }
-function kbIsAdult(item) {
-  const drama = kbDrama(item);
-  const tags = Array.isArray(drama.tags) ? drama.tags : [];
-  return tags.some(t => { const n = String((t && t.name) || ''); return n.startsWith('adult-') || n.includes('不伦') || n.includes('偷情'); });
-}
-function kbCover(drama) {
-  for (const k of ['cover', 'poster']) {
-    let raw = String(drama[k] || '');
-    if (!raw || raw.includes('dc/img/828ed491f008e85d9caef01a.jpg')) continue;
-    raw = raw.replace('https://cdn.shorttv.online/lsj/', 'https://raw.shorttv.online/lsj/');
-    if (raw.includes('_minimize.')) return raw;
-    const qi = raw.indexOf('?');
-    let path = raw, q = '';
-    if (qi >= 0) { path = raw.slice(0, qi); q = raw.slice(qi); }
-    if (path.lastIndexOf('.') > path.lastIndexOf('/')) raw = path.slice(0, path.lastIndexOf('.')) + '_minimize.webp' + q;
-    return raw;
-  }
-  return '';
-}
-function kbCard(item, catName) {
-  const drama = kbDrama(item);
-  const vid = String(drama.id || '').trim();
-  const name = clean(drama.title);
-  if (!vid || !name) return null;
-  const total = parseInt(drama.totalEpisodes, 10) || 0;
-  return {
-    vod_id: 'kuangbiao:' + vid, vod_name: name, vod_pic: kbCover(drama),
-    vod_remarks: total > 0 ? (total + '集') : '', vod_class: catName,
-    vod_content: clean(drama.description).slice(0, 200),
-  };
-}
-async function kbBrowsePage(spec, page) {
-  let cursor = '', target = [], targetNext = '';
-  for (let i = 1; i <= page; i++) {
-    const data = { limit: KB_PAGE, ...spec.q };
-    if (cursor) data.cursor = cursor;
-    let out = [], seen = new Set(), next = '';
-    for (let r = 0; r < spec.rounds; r++) {
-      if (cursor) data.cursor = cursor;
-      const body = await kbTrpc('feed.browse', data);
-      if (!body) break;
-      for (const raw of (Array.isArray(body.items) ? body.items : [])) {
-        if (spec.mode === 'adult' && !kbIsAdult(raw)) continue;
-        if (spec.mode === 'normal' && kbIsAdult(raw)) continue;
-        const drama = kbDrama(raw);
-        const k = String(drama.id || '').trim() || clean(drama.title);
-        if (!k || seen.has(k)) continue;
-        seen.add(k);
-        out.push(raw);
-      }
-      next = String(body.nextCursor || '').trim();
-      if (out.length >= KB_PAGE || !next) break;
-      cursor = next;
-    }
-    if (i === page) { target = out; targetNext = next; }
-    cursor = next;
-    if (!next) break;
-  }
-  return { items: target, hasMore: !!targetNext };
-}
-async function kbEpTable(dramaId, no) {
-  const body = await kbTrpc('episode.watch', { dramaId, episodeNumber: no });
-  const table = {};
-  for (const ep of (Array.isArray(body.episodes) ? body.episodes : [])) {
-    const idx = parseInt(ep && ep.index, 10);
-    const id = String((ep && ep.id) || '').trim();
-    if (idx > 0 && id) table[idx] = id;
-  }
-  return { body, table };
-}
-const kuangbiao = {
-  cats: KB_CATS,
-  async list(cat, page) {
-    const spec = KB_CATS.find(x => x.type_id === String(cat)) || KB_CATS[0];
-    const { items, hasMore } = await kbBrowsePage(spec, page);
-    const list = items.map(it => kbCard(it, spec.type_name)).filter(Boolean);
-    return { list, hasMore: list.length > 0 && hasMore };
-  },
-  async search(wd) {
-    const items = await kbBrowsePage(KB_CATS[0], 1);
-    return items.map(it => kbCard(it, '搜索')).filter(Boolean).filter(c => c.vod_name.includes(wd)).slice(0, 20);
-  },
-  async detail(vid) {
-    const { body, table } = await kbEpTable(vid, 1);
-    const drama = (body && body.drama && typeof body.drama === 'object') ? body.drama : {};
-    let total = parseInt(drama.totalEpisodes, 10) || 0;
-    if (total < Object.keys(table).length) total = Object.keys(table).length;
-    if (total < 1) total = 1;
-    if (total > KB_MAX_EP) total = KB_MAX_EP;
-    const eps = [];
-    for (let i = 1; i <= total; i++) eps.push({ no: i, name: '第' + i + '集', url: 'kuangbiao://' + vid + '/' + i });
-    return { name: clean(drama.title) || vid, pic: kbCover(drama), desc: clean(drama.description).slice(0, 400), eps };
-  },
-  async play(vid, no) {
-    const { table } = await kbEpTable(vid, no);
-    const epId = table[no];
-    if (epId) return KB_PLAY_PREFIX + epId + '/video.mp4';
-    // 兜底: 抓 watch 页面
-    const url = KB_SITE + '/zh/watch/' + encodeURIComponent(vid) + '/' + no;
-    const html = await httpGet(url, { 'User-Agent': KB_UA, 'Referer': url });
-    const m = html && html.match(/https?:\/\/[^\s"'\\]+\.(?:m3u8|mp4)[^\s"'\\]*/i);
-    return m ? m[0] : '';
-  },
-};
-
 /* ================= 路由 ================= */
-const PLATS = { chengguo: cg, kuangbiao };
+const PLATS = { chengguo: cg };
 const PLAT_LIST = [
   { key: 'chengguo', name: '橙果' },
-  { key: 'kuangbiao', name: '狂飙' },
 ];
 function platCats(key) { return PLATS[key].cats.map(c => ({ type_id: c.type_id, type_name: c.type_name })); }
 function splitId(id) {
@@ -480,7 +355,7 @@ function splitId(id) {
   return ['chengguo', s];
 }
 function parseEpToken(tok) {
-  // 形如 chengguo://<slug>/1 或 kuangbiao://<vid>/3
+  // 形如 chengguo://<slug>/1
   const m = String(tok || '').match(/^([a-z0-9_]+):\/\/(.+)$/);
   if (!m || !PLATS[m[1]]) return null;
   const rest = m[2];
@@ -496,7 +371,6 @@ function parseEpToken(tok) {
 }
 const PLAY_UA_HEADERS = {
   chengguo: { 'Referer': CG_SITE + '/', 'User-Agent': UA },
-  kuangbiao: { 'User-Agent': KB_UA, 'Referer': KB_SITE + '/zh/' },
 };
 
 /* ================= 接口 ================= */
@@ -584,7 +458,7 @@ async function search(reqIn) {
   if (!wd) return { page: 1, pagecount: 1, limit: 0, total: 0, list: [] };
   const out = [];
   const seen = new Set();
-  const jobs = ['chengguo', 'kuangbiao'].map(async (k) => {
+  const jobs = ['chengguo'].map(async (k) => {
     try {
       const r = await PLATS[k].search(wd);
       return (r || []).slice(0, 10);
