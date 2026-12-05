@@ -1229,9 +1229,30 @@ async function play(reqIn) {
   };
   // 详情页 HTML 只 GET、不 POST（令牌不消耗），拿 live/tid 备用。
   // 2026-12-05 根因：详情时 POST 消耗令牌 + play() 再调 Worker 撞 60 秒限流。
-  const live = '', tid = '';
-  // ① Worker /resolve 现铸拿 /h 直达地址（2026-12-05 真机否决 /play 302 版：
-  //    播放器不跟 302。改蜘蛛先调 /resolve 拿最终 /h 地址再交给播放器）
+  // ① 恢复旧路（2026-12-04 前 MP4 线真机可播）：手机本机现铸现解，
+  //    地址绑手机出口，走本地代理播放；Worker 现铸的地址绑 Worker 出口，手机播不了。
+  try {
+    const html = await getText(detailUrl, HOST + '/');
+    const $d = cheerio.load(html || '');
+    const tid = $d('#player-wrapper').attr('data-ts-id') || '';
+    const live = $d('#player-wrapper').attr('data-ts-live') || '';
+    if (tid && live) {
+      const token = fme(tid, live, true);
+      if (token) {
+        const lines = await resolveEp(detailUrl, tid, token, wantEp, false);
+        const real = (lines || []).filter((l) => l && l.url && l.name !== '站内播放');
+        const pick = wantIdx === 1
+          ? (real.find((l) => l.type === 'mp4') || real[0])
+          : (real.find((l) => l.type === 'hls') || real[0]);
+        if (pick) {
+          const r = toProxy(pick.url);
+          if (r) return attach(r);
+          return attach({ parse: 0, url: pick.url, header: { 'User-Agent': UA, 'Referer': refFor(pick.url) } });
+        }
+      }
+    }
+  } catch (e) {}
+  // ② Worker /resolve 兜底
   try {
     const wu = await jxWorkerUrl(detailUrl, wantIdx === 1 ? 'mp4' : '', '', '');
     if (wu) return attach({ parse: 0, url: wu, header: { 'User-Agent': UA } });
