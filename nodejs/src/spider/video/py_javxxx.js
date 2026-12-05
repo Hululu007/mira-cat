@@ -1247,6 +1247,12 @@ async function play(reqIn) {
     const tid = $d('#player-wrapper').attr('data-ts-id') || '';
     const live = $d('#player-wrapper').attr('data-ts-live') || '';
     if (tid && live) {
+      // 主路：Worker 用同一 live 现铸+中转（/resolve2），铸造与取流同出口；
+      // 手机拿 Worker 取的 live 自己 POST，令牌与出口对不上是部分片播不了的根因。
+      try {
+        const wu = await jxWorkerUrl(detailUrl, wantIdx === 1 ? 'mp4' : '', live, tid);
+        if (wu) return attach({ parse: 0, url: wu, header: { 'User-Agent': UA } });
+      } catch (e) {}
       const token = fme(tid, live, true);
       if (token) {
         const lines = await resolveEp(detailUrl, tid, token, wantEp, false);
@@ -1296,11 +1302,6 @@ async function play(reqIn) {
           } catch (e) {}
         }
         if (pick) {
-          // maxstream 类：手机本地取分片被拦，改走 Worker /h 中转播单
-          if (/maxstream/i.test(pick.url)) {
-            const wu = JX_FETCH + '/h?u=' + Buffer.from(pick.url, 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-            return attach({ parse: 0, url: wu, header: { 'User-Agent': UA } });
-          }
           const r = toProxy(pick.url);
           if (r) return attach(r);
           return attach({ parse: 0, url: pick.url, header: { 'User-Agent': UA, 'Referer': refFor(pick.url) } });
