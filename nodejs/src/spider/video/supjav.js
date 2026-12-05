@@ -62,23 +62,28 @@ async function getText(url, timeout = 60000, headers) {
 // 手机 Safari 能过验证（用户真机确认：有验证、过后能进），App 的 req
 // （无 JS 引擎）过不了。WebView 嗅探开首页（真浏览器过验证），嗅到的
 // 请求头里若带 cf_clearance 就存下来供直连通道用。通行证约 2 小时有效，
-// 过期重拿；嗅探 10 分钟内只试一次（一次最长 25 秒，别反复堵列表）。
+// 过期重拿；嗅探 10 分钟内只试一次。
+// 2026-12-06 再改：验证要手动点，后台 WebView 点不了——改由用户在 App
+// 内置浏览器里手动过一次（列表里的“点我去过验证”入口），通行证进了
+// App 的共享存取后，嗅探再捡（两个 WebView 是否共用存取待真机验）。
 let cfCookie = '';
 let cfCookieAt = 0;
 let cfSniffAt = 0;
+let cfJustVerified = 0; // 用户刚点过“去过验证”的时间：回来重进时先嗅探、别等通道全败
 async function sniffClearance(reqIn) {
   if (!reqIn || !reqIn.server || !reqIn.server.messageToDart) return '';
   try {
     const sn = await reqIn.server.messageToDart({
-      // 2026-12-06：用户确认验证要自己点——后台 WebView 点不了，25 秒纯等；
-      // 改 10 秒，只抓偶尔自动放行的那次。
       action: 'sniff',
-      opt: { url: HOST + '/', timeout: 10000, rule: 'img\\.supjav\\.com' },
+      // 只认封面图请求：真首页才加载 img.supjav.com，验证页不会——
+      // 嗅到即页面已过验证；15 秒给渲染留余量。
+      opt: { url: HOST + '/', timeout: 15000, rule: 'img\\.supjav\\.com' },
     });
     const h = (sn && sn.headers) || {};
     const ck = String(h['cookie'] || h['Cookie'] || '');
     const parts = ck.split(/;\s*/).filter((p) => /^(cf_clearance|cf_bm)/i.test(p));
-    if (parts.length) return parts.join('; ');
+    // 必须有 cf_clearance 才算通行证（只有 cf_bm 过不了，别存废证误导直连）
+    if (parts.some((p) => /^cf_clearance/i.test(p))) return parts.join('; ');
   } catch (e) { /* 无通行证 */ }
   return '';
 }
@@ -137,6 +142,11 @@ async function fetchPage(url, bypassCooldown = false, reqIn) {
   const hit = pageCache.get(url);
   if (hit && Date.now() - hit.at < 180000) { lastFetchStarted = 0; lastFetchFromCache = true; return hit.html; }
   lastFetchFromCache = false;
+  // 用户刚在 App 浏览器里过完验证：别等五通道全败，先嗅探捡通行证直连
+  if (cfJustVerified && Date.now() - cfJustVerified < 5 * 60 * 1000) {
+    const b = await tryBootstrap(url, reqIn);
+    if (b) { cfJustVerified = 0; return b; }
+  }
   const live = PAGE_CHANNELS.filter((ch) => bypassCooldown || (chanDeadUntil[ch.name] || 0) <= Date.now());
   lastFetchStarted = live.length;
   // 全通道在熔断期内：不直接回空——通行证（已存或嗅探现拿）可能让直连直接通
@@ -224,9 +234,24 @@ async function home() {
   return { class: classes, filters };
 }
 
+// 没内容时的验证入口（2026-12-06）：站方验证要手动点，后台过不了——
+// 列表给一项“点我去过验证”，点开在 App 浏览器里打开 supjav.com，
+// 用户点过验证后回来重进，蜘蛛嗅探捡通行证（见 cfJustVerified）。
+const VERIFY_ID = 'cfverify';
+function verifyItem() {
+  return {
+    vod_id: VERIFY_ID,
+    vod_name: '点我去过验证',
+    vod_pic: '',
+    vod_remarks: '过完回来重进 SupJav',
+  };
+}
+
 async function homeVod(reqIn) {
   const html = await fetchPage(HOST + '/', false, reqIn);
-  return { list: parseCards(html) };
+  const items = parseCards(html);
+  if (!items.length) return { list: [verifyItem()] };
+  return { list: items };
 }
 
 async function category(reqIn) {
@@ -256,12 +281,26 @@ async function category(reqIn) {
     html = await fetchPage(url, true, reqIn);
     items = parseCards(html);
   }
+  if (!items.length && page === 1) return { page, pagecount: page, limit: 1, total: 1, list: [verifyItem()] };
   return { page, pagecount: pagecount(html, page), limit: items.length || 24, total: items.length, list: items };
 }
 
 async function detail(reqIn) {
   const ids = Array.isArray(reqIn?.body?.id) ? reqIn.body.id : [reqIn?.body?.id];
   let vid = String(ids[0] || '');
+  if (vid === VERIFY_ID || vid.indexOf(VERIFY_ID) >= 0) {
+    return {
+      list: [{
+        vod_id: VERIFY_ID,
+        vod_name: '点我去过验证',
+        vod_pic: '',
+        vod_remarks: '过完回来重进 SupJav',
+        vod_content: '点开下面这一集，会在 App 浏览器里打开 supjav.com。把验证点过去（打勾或点按钮），看到首页后返回，再重新进 SupJav，列表就会出来。通行证约 2 小时有效，过期再过一次。若过完回来还是没有列表，告诉我一声。',
+        vod_play_from: 'SupJav',
+        vod_play_url: '打开 supjav.com 过验证$' + VERIFY_ID,
+      }],
+    };
+  }
   vid = (vid.split('/').pop().replace('.html', '').replace(/\D/g, '')) || vid;
   const durl = `${HOST}/${vid}.html`;
   const html = await fetchPage(durl, false, reqIn);
@@ -885,6 +924,13 @@ async function probeWrap(gateUrl) {
 async function play(reqIn) {
   const body = reqIn?.body || {};
   const id = String(body.id || '');
+  // 验证入口：在 App 浏览器里打开 supjav.com，用户手动点过验证；
+  // 清嗅探冷却并标记刚过验证，他回来重进时 fetchPage 先嗅探捡通行证。
+  if (id === VERIFY_ID || id.indexOf(VERIFY_ID) >= 0) {
+    cfSniffAt = 0;
+    cfJustVerified = Date.now();
+    return { parse: 1, jx: 0, url: HOST + '/', header: { 'User-Agent': UA_IOS } };
+  }
   // id 格式: vid|hex_link 或 vid|hex_link|高度（分辨率集）
   const parts = id.split('|');
   const vid = parts[0] || '';
