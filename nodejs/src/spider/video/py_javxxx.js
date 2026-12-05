@@ -1208,8 +1208,12 @@ async function play(reqIn) {
   try { html = await jxGetDetailHtml(detailUrl); } catch (e) { /* ignore */ }
   const lt = jxLiveTid(html);
   const live = lt.live || '', tid = lt.tid || '';
-  // ① Worker /play 直达（v6.6：播放器请求时服务端现铸 302 到 /h，蜘蛛不等待、
-  //    不消耗令牌；2026-12-05 真机否决 resolve2 等待版后改此路）
+  // ① Worker /resolve 现铸拿 /h 直达地址（2026-12-05 真机否决 /play 302 版：
+  //    播放器不跟 302。改蜘蛛先调 /resolve 拿最终 /h 地址再交给播放器）
+  try {
+    const wu = await jxWorkerUrl(detailUrl, '', '', '');
+    if (wu) return attach({ parse: 0, url: wu, header: { 'User-Agent': UA } });
+  } catch (e) {}
   return attach({ parse: 0, url: JX_FETCH + '/play?u=' + encodeURIComponent(detailUrl), header: { 'User-Agent': UA } });
   // ② 直连现解（Worker 失败才试：直连 POST 一旦成功就消耗令牌，嵌页再失败则 Worker 路被 60 秒限流堵死——2026-12-05 真机全灭根因）（directOnly：POST 与嵌页都只试直连，不走 Vercel）。
   //    直连通即手机绑定，走本地代理最快；直连不通则令牌没被消耗，留给 Worker。
