@@ -79,7 +79,6 @@ import ero from './spider/video/py_ero.js';
 import javcc from './spider/video/py_javcc.js';
 import javfeed from './spider/video/py_javfeed.js';
 import qimao from './spider/video/py_7mao.js';
-import animesex from './spider/video/py_animesex.js';
 import mogu from './spider/video/py_mogu.js';
 import lissav from './spider/video/py_lissav.js';
 import siguaspw from './spider/video/py_siguaspw.js';
@@ -108,7 +107,6 @@ import asmrhoney from './spider/video/py_asmrhoney.js';
 import javheo from './spider/video/py_javheo.js';
 import javmove from './spider/video/py_javmove.js';
 import av77 from './spider/video/py_av77.js';
-import anysex from './spider/video/py_anysex.js';
 import baoyu from './spider/video/baoyu.js';
 import beeg from './spider/video/py_beeg.js';
 import javday from './spider/video/py_javday.js';
@@ -150,8 +148,6 @@ const spiders = [
     duanju91,
     aiporn91,
     hl818,
-    animesex,
-    anysex,
     asian,
     asmr,
     asmrhoney,
