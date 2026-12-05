@@ -307,7 +307,9 @@ async function play(reqIn) {
   const streams = parseStreams(html);
   const hit = streams.find((s) => s.label === want) || streams[0];
   if (hit && hit.url) {
-    return attach({ parse: 0, url: hit.url, header: { 'User-Agent': UA, 'Referer': detailUrl } });
+    // surrit 直连播放器 403（2026-12-05 真机三线全灭），改走 javxxx-fetch /h 中转改写播单+分片
+    const b64 = Buffer.from(hit.url, 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    return attach({ parse: 0, url: 'https://javxxx-fetch.li768435813.workers.dev/h?u=' + b64, header: { 'User-Agent': UA, 'Referer': detailUrl } });
   }
   return attach({ parse: 1, url: detailUrl, header: { 'User-Agent': UA, 'Referer': HOST + '/' } });
 }
