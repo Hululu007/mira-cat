@@ -27,12 +27,19 @@ const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (
 function H(referer) {
   return { 'User-Agent': UA, 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'en-US,en;q=0.9', 'Referer': referer || HOST };
 }
+let DIAG = '';
 async function getText(url, referer) {
+  const t0 = Date.now();
   try {
     const res = await req.get(url, { headers: H(referer), timeout: 8000, maxRedirects: 10 });
     const data = (res && res.data !== undefined) ? res.data : res;
-    return String(data || '');
-  } catch { return ''; }
+    const txt = String(data || '');
+    DIAG += '直连:' + (res && res.status) + '/' + txt.length + '字/' + parseList(txt).length + '卡/' + (Date.now() - t0) + 'ms ';
+    return txt;
+  } catch (e) {
+    DIAG += '直连:异常' + ((e && e.response && e.response.status) || (e && e.message) || '') + '/' + (Date.now() - t0) + 'ms ';
+    return '';
+  }
 }
 // 2026-10-29：与 javneon 同因——浏览器与本机都能抓、唯独 App 内列表为空，
 // 疑为站方按客户端指纹拦 App 请求；中转 Worker（用户 CF 自建，
@@ -40,11 +47,17 @@ async function getText(url, referer) {
 // 在 CF 边缘替 App 抓一次。策略：直连优先、解析为空才走中转；中转未部署时行为与原来一致。
 const RELAY = 'https://html-relay.li768435813.workers.dev/';
 async function fetchViaRelay(url, referer) {
+  const t0 = Date.now();
   try {
     const res = await req.get(RELAY + '?url=' + encodeURIComponent(url), { headers: H(referer), timeout: 20000, maxRedirects: 10 });
     const data = (res && res.data !== undefined) ? res.data : res;
-    return String(data || '');
-  } catch { return ''; }
+    const txt = String(data || '');
+    DIAG += '中转:' + (res && res.status) + '/' + txt.length + '字/' + parseList(txt).length + '卡/' + (Date.now() - t0) + 'ms ';
+    return txt;
+  } catch (e) {
+    DIAG += '中转:异常' + ((e && e.response && e.response.status) || (e && e.message) || '') + '/' + (Date.now() - t0) + 'ms ';
+    return '';
+  }
 }
 // 2026-12-06：站方上了 Cloudflare 验证，直连回验证页（或挂到超时把 App 预算吃光，
 // 中转轮不到），中转实测 6/6 通（约 1.2s、24 条）。改中转优先：中转→中转重试→直连兜底。
@@ -159,6 +172,7 @@ async function relayPostFull(url, form, cookie, referer) {
   } catch { return ''; }
 }
 async function home() {
+  DIAG = '';
   const { list } = await listSmart(HOST + 'home', HOST);
   return {
     class: [
@@ -180,7 +194,11 @@ async function category(reqIn) {
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   const url = HOST + tid;
   if (page <= 1) {
+    DIAG = '';
     const { list } = await listSmart(url, HOST);
+    if (!list.length) {
+      return { page: 1, pagecount: 1, limit: 24, total: 1, list: [{ vod_id: 'diag', vod_name: '诊断（截图发我）', vod_pic: '', vod_remarks: DIAG }] };
+    }
     // total 必须给一个“远大于已加载”的数：旧代码 total=list.length（24）会让
     // App 认为已加载全部、不再请求第 2 页；limit 改为真实页大小 24。
     return { page: 1, pagecount: 9999, limit: 24, total: list.length ? 999999 : 0, list };
