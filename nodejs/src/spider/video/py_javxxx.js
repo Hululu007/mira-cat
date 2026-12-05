@@ -1296,6 +1296,11 @@ async function play(reqIn) {
           } catch (e) {}
         }
         if (pick) {
+          // maxstream 类：手机本地取分片被拦，改走 Worker /h 中转播单
+          if (/maxstream/i.test(pick.url)) {
+            const wu = JX_FETCH + '/h?u=' + Buffer.from(pick.url, 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+            return attach({ parse: 0, url: wu, header: { 'User-Agent': UA } });
+          }
           const r = toProxy(pick.url);
           if (r) return attach(r);
           return attach({ parse: 0, url: pick.url, header: { 'User-Agent': UA, 'Referer': refFor(pick.url) } });
