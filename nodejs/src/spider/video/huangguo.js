@@ -39,7 +39,7 @@ const CLASSES = [
 // Worker 解密：本地已验同 key/IV（f5d965df75336270 / 97b60394abc2fbe1）解出真 JPEG
 // （ffd8ff）。Worker v3 已加 pic.elcvgx.com 进白名单并部署，实测解图 200/image/jpeg。
 // 故全部 pic.*.cn 封面走 huangguo-cover Worker；auth_key 保留（Worker 透传上游，实测带 key 也 200）。
-const IMG_PROXY = 'https://huangguo-cover.li768435813.workers.dev/img?url=';
+const IMG_PROXY = 'https://51chigua.li768435813.workers.dev/img?url=';
 
 function proxyCover(u) {
   const abs = absUrl(u);
