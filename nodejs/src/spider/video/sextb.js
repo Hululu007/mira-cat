@@ -837,7 +837,7 @@ async function detail(reqIn) {
       vod_id: durl,
       vod_name: code,
       vod_pic: '',
-      vod_remarks: '',
+      vod_remarks: sxPlogStr(),
       vod_content: code,
       vod_play_from: 'SexTB',
       // 线路行保留：点开进站内播放页，在页内选 SW/F4/FL/DD/ST（详情 HTML 被验证墙挡，模块读不到）
@@ -891,7 +891,7 @@ async function detail(reqIn) {
       vod_id: durl,
       vod_name: name || code2,
       vod_pic: fixUrl(pic),
-      vod_remarks: '',
+      vod_remarks: sxPlogStr(),
       vod_content: name || code2,
       vod_play_from: 'SexTB',
       vod_play_url: ['SW', 'F4', 'FL', 'DD', 'ST'].map((n) => n + '$' + durl + '@' + n).join('#'),
@@ -904,7 +904,7 @@ async function detail(reqIn) {
     vod_id: durl,
     vod_name: name || durl,
     vod_pic: fixUrl(pic),
-    vod_remarks: probeRemark,
+    vod_remarks: sxPlogStr(),
     vod_content: name,
     vod_play_from: 'SexTB',
     vod_play_url: playUrl,
@@ -1082,6 +1082,15 @@ function stripPngPrefix(buf) {
   }
   return buf;
 }
+// 代理命中日志（2026-12-06）：播放器实际走到哪一步只在真机可见——
+// play() 开头清零，sxProxy 每步记数，详情备注里现看。播不了时退出详情
+// 再重新点进来，截图备注那行。
+let SX_PLOG = { d: '', m: 0, v: 0, r: 0, s: 0, f: 0 };
+function sxPlogStr() {
+  if (!SX_PLOG.d) return '';
+  const slug = (String(SX_PLOG.d).match(/\/([^/]+)\/?$/) || [])[1] || '';
+  return '代理[' + slug + ']主单×' + SX_PLOG.m + ' 变体×' + SX_PLOG.v + (SX_PLOG.r ? '(' + SX_PLOG.r + '行)' : '') + ' 分片×' + SX_PLOG.s + (SX_PLOG.f ? ' 取数败×' + SX_PLOG.f : '');
+}
 // 改写清单（24jav 先例式）：master 的 variant 行与 URI 行走查询串 /proxy/m3u8?u=&r=；
 // 媒体清单分片行走路径段 /proxy/<b64u>/<b64r>.ts（过 ffmpeg 分片后缀白名单）。
 // 按 isMaster 判定，不看扩展名（StreamHG variant 地址常无 .m3u8 后缀，
@@ -1156,12 +1165,15 @@ async function sxProxy(request, reply) {
   const selfBase = host ? `http://${host}/spider/${KEY}/3` : '';
   try {
     const got = await fetchBytesH(target, embed, 30000, cookie);
-    if (!got || !got.buf.length) { reply.redirect(target); return; }
+    if (!got || !got.buf.length) { SX_PLOG.f++; reply.redirect(target); return; }
     const head = got.buf.subarray(0, Math.min(got.buf.length, 16)).toString('utf8');
     if (head.trimStart().startsWith('#EXTM3U')) {
       reply.header('Content-Type', 'application/vnd.apple.mpegurl');
       reply.header('Cache-Control', 'no-cache');
-      reply.send(rewriteSxM3u8(got.buf.toString('utf8'), got.finalUrl, selfBase, embed, cookie));
+      const out = rewriteSxM3u8(got.buf.toString('utf8'), got.finalUrl, selfBase, embed, cookie);
+      if (got.buf.toString('utf8', 0, 4096).includes('#EXT-X-STREAM-INF')) SX_PLOG.m++;
+      else { SX_PLOG.v++; SX_PLOG.r = (out.match(/\/proxy\/s\//g) || []).length; }
+      reply.send(out);
       return;
     }
     const ts = stripPngPrefix(got.buf);
@@ -1176,10 +1188,12 @@ async function sxProxy(request, reply) {
       if (start <= end) {
         reply.code(206);
         reply.header('Content-Range', 'bytes ' + start + '-' + end + '/' + ts.length);
+        SX_PLOG.s++;
         reply.send(ts.subarray(start, end + 1));
         return;
       }
     }
+    SX_PLOG.s++;
     reply.send(ts);
   } catch (e) {
     try { reply.redirect(target); } catch (e2) { /* 已发送则忽略 */ }
@@ -1338,11 +1352,9 @@ async function crossEmbeds(durl, hint) {
     const found = [];
     const collect = (rs) => { for (const em of rs) if (em && !found.includes(em)) found.push(em); };
     // F4 分波：快站先行（6 秒单次），落空才轮 PubJav，再落空才带重试补一波
-    // 2026-12-06：主波首中即返——四路并行里最慢那路会拖满 6 秒才放行，点播等不起；
-    // 先到的嵌页即够开播，落空才走后面的波。
-    const never = new Promise(() => {});
-    const first = await Promise.race(primary.map((du) => sessEmbedFast(du, 'F4').then((em) => em || never)).concat([new Promise((r) => setTimeout(r, 6000)).then(() => '')]));
-    if (first) found.push(first);
+    // （2026-12-06 首中即返曾试过：先到的嵌页未必是想要的那条，选错即丢 F4；
+    // 回到收齐再按详情序取的稳妥版，主波本就并行，最慢也不过 6 秒。）
+    collect(await Promise.all(primary.map((du) => sessEmbedFast(du, 'F4'))));
     if (!found.length) collect(await Promise.all(secondary.map((du) => sessEmbedFast(du, 'F4'))));
     if (!found.length) collect(await Promise.all(primary.map((du) => sessEmbed(du, 'F4'))));
     if (!found.length) {
@@ -1377,6 +1389,7 @@ async function play(reqIn) {
     return subAttach({ parse: 0, url: id, header: { 'User-Agent': UA } }, subsP);
   }
   const durl = /^https?:\/\//.test(id) ? id : fixUrl(id);
+  SX_PLOG = { d: durl, m: 0, v: 0, r: 0, s: 0, f: 0 };
   const uaHead = { 'User-Agent': UA };
 
   function isF4Host(u) {
