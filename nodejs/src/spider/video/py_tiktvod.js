@@ -40,7 +40,7 @@ function parseCards(html) {
     const $el = $(el);
     const a = $el.find('a[href*="/vodplay/"]').first();
     const href = a.attr('href') || '';
-    const m = href.match(/\/vodplay\/([a-z0-9-]+)/);
+    const m = href.match(/\/vodplay\/([A-Za-z0-9-]+)/);
     if (!m || seen.has(m[1])) return;
     seen.add(m[1]);
     const img = $el.find('img').first();
@@ -64,7 +64,7 @@ async function category(reqIn) {
 }
 
 function slugOf(id) {
-  const m = String(id || '').match(/\/vodplay\/([a-z0-9-]+)/) || String(id || '').match(/^tik:([a-z0-9-]+)/);
+  const m = String(id || '').match(/\/vodplay\/([A-Za-z0-9-]+)/) || String(id || '').match(/^tik:([A-Za-z0-9-]+)/);
   return m ? m[1] : '';
 }
 
