@@ -15,6 +15,10 @@
 //  间歇性 500 数据库错误。主机恢复前无法真机验证播放; 本蜘蛛在主机恢复后可直接播。
 //  m3u8 结构(2026-04-11 存档页实测): /videos/<share_id>/index.m3u8?token=<JWT>,
 //  token 从 share 页 `var token = "..."` 取, m3u8 从 `var m3u8 = '...'` 取。
+//  5. 2026-12-06: madou.club 页面被 Cloudflare 整页缓存 (Cache-Control max-age=43200,
+//     实测 Age 达 34530 秒≈9.6 小时), 分类列表因此不是实时的。getHtml 对 madou.club
+//     页面加 _t 时间戳破缓存 (实测 cf-cache-status 由 HIT 变 MISS, 回源站新页);
+//     dash.madou.club 的 share 取 token 不加。
 import req from '../../util/req.js';
 import * as cheerio from 'cheerio';
 
@@ -30,8 +34,11 @@ function headers(referer) {
 }
 
 async function getHtml(url, referer) {
+  // madou.club 页面被 Cloudflare 整页缓存最长 12 小时, 加 _t 破缓存拿实时页
+  let u = url;
+  if (u.indexOf(HOST) === 0) u += (u.indexOf('?') >= 0 ? '&' : '?') + '_t=' + Date.now();
   try {
-    const { data } = await req.get(url, { headers: headers(referer), timeout: 15000 });
+    const { data } = await req.get(u, { headers: headers(referer), timeout: 15000 });
     return String(data || '');
   } catch (e) { return ''; }
 }
