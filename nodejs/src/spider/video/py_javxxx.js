@@ -597,17 +597,25 @@ async function resolveEpOnce(detailUrl, tsId, token, ep, directOnly) {
     } catch (e) { /* reserve 解不出就只用主 embed */ }
   }
   if (!embeds.length) return [];
-  let mp4Fallback = null;
-  for (let i = 0; i < Math.min(embeds.length, 4); i++) {
+  // 2026-12-05 修：不能遇第一个 HLS 就停——首个 embed 常是低清或死链
+  // （juy-534 低清、dldss-583 播不了），后面的备 embed 才有高清/活链。
+  // 全 embed 收集 HLS+MP4，按标签分辨率高到低排，play() 再逐条探活选。
+  const allHls = [];
+  const allMp4 = [];
+  for (let i = 0; i < Math.min(embeds.length, 7); i++) {
     const iframeAbs = absUrl(embeds[i], HOST);
     let lines = [];
     try { lines = await linesFromEmbed(detailUrl, iframeAbs, directOnly); } catch (e) { lines = []; }
-    if (!lines.length) continue;
-    const hls = lines.filter((l) => l.type === 'hls');
-    if (hls.length) return hls;
-    if (!mp4Fallback) mp4Fallback = lines;
+    for (const l of lines || []) {
+      if (!l || !l.url || l.name === '站内播放') continue;
+      if (l.type === 'hls') { if (!allHls.some((x) => x.url === l.url)) allHls.push(l); }
+      else if (!allMp4.some((x) => x.url === l.url)) allMp4.push(l);
+    }
   }
-  return mp4Fallback || [];
+  const hgt = (l) => { const m = String(l.name || '').match(/(\d{3,4})\s*p/i); return m ? parseInt(m[1], 10) : 0; };
+  allHls.sort((a, b) => hgt(b) - hgt(a));
+  allMp4.sort((a, b) => hgt(b) - hgt(a));
+  return allHls.concat(allMp4);
 }
 
 // 解析失败多是手机侧一次性网络抖动：POST 或 iframe 取数失败即回落到播不了的
@@ -1241,9 +1249,18 @@ async function play(reqIn) {
       if (token) {
         const lines = await resolveEp(detailUrl, tid, token, wantEp, false);
         const real = (lines || []).filter((l) => l && l.url && l.name !== '站内播放');
-        const pick = wantIdx === 1
-          ? (real.find((l) => l.type === 'mp4') || real[0])
-          : (real.find((l) => l.type === 'hls') || real[0]);
+        // 逐条探活：高清优先，死链跳过（探播单/文件头 1KB）
+        const ordered = wantIdx === 1
+          ? real.filter((l) => l.type === 'mp4').concat(real.filter((l) => l.type !== 'mp4'))
+          : real.filter((l) => l.type === 'hls').concat(real.filter((l) => l.type !== 'hls'));
+        let pick = null;
+        for (const cand of ordered.slice(0, 6)) {
+          try {
+            const probe = await jxFetchBytes(cand.url, refFor(cand.url), 'bytes=0-1023', 8000, 1);
+            if (probe && probe.buf && probe.buf.length) { pick = cand; break; }
+          } catch (e) {}
+        }
+        if (!pick) pick = ordered[0];
         if (pick) {
           const r = toProxy(pick.url);
           if (r) return attach(r);
