@@ -217,6 +217,10 @@ async function getPage(path, opts) {
     { via: 'worker', ms: 15000, kind: 'html', u: viaWorker(url), transport: 'req' },
     { via: 'direct', ms: 15000, kind: 'html', u: url, transport: 'req' },
     { via: 'jina-req', ms: 20000, kind: 'md', u: JINA + url, transport: 'req' },
+    // 2026-12-06：jina HTML 模式经 req 通道（猫源无全局 fetch，fetch 腿在手机上
+    // 全部跳过；jina-req 只回 Markdown、无 payload/iframe）。x-respond-with: html
+    // 回完整渲染 HTML（含 /player/v2?payload=），详情终于能拿到 payload。
+    { via: 'jina-html-req', ms: 25000, kind: 'html', u: JINA + url, transport: 'req', jinaHtml: true },
   ];
   // jina 双通道（2026-11-08 VM 实测）：仓库 req.js 是 axios.create 配自定义 https.Agent，
   // 该 Agent 不走 VM 出口代理（NODE_USE_ENV_PROXY 只对 globalAgent 生效），直连 r.jina.ai
@@ -262,7 +266,8 @@ async function getPage(path, opts) {
         } finally { clearTimeout(abortTimer); }
       } else {
         // v6：每条 req 腿包 withTimeout 硬定时器（axios timeout 在 App 内是否生效未经证实）。
-        const r = await withTimeout(req.get(leg.u, { headers, timeout: leg.ms }), leg.ms, null);
+        const legHeaders = leg.jinaHtml ? { 'User-Agent': UA, 'x-respond-with': 'html' } : headers;
+        const r = await withTimeout(req.get(leg.u, { headers: legHeaders, timeout: leg.ms }), leg.ms, null);
         if (!r) return null;
         status = r.status || 0;
         body = (r && r.data != null) ? String(r.data) : '';
@@ -1943,7 +1948,10 @@ async function mintBunny(bareUrl) {
 // 播放页 config 含 sessionId/movieId/guidId/apiSecret/apiSecretIssuedAt，
 // signature = base64(HMAC-SHA256(apiSecret, movieId|timestamp|sessionId))，
 // POST 后回 {tokenPath, token, expires}。token 绑铸造出口 IP——必须在手机侧
-// 直连铸（req 走手机出口），中转铸的 token 分片必 403。直连被墙时回落 jpost 中转。
+// 直连铸（req 走手机出口），中转铸的 token 分片必 403。
+// 2026-12-06：删 jpost 中转回落——Vercel 出口铸的 token 手机分片必 403，
+// 且 mint 成功会堵死 playInner 的 jrrelay 回落（target 非空即不走中转）；
+// 直连铸不出就回 null，让 playInner 走 jrrelay（同出口铸造+取流，已验通）。
 function extractPlayerCfg(html) {
   const get = (k) => {
     // sessionId 是 var 赋值式（var sessionId = '...'），其余是对象冒号式：两种都认。
@@ -1984,18 +1992,7 @@ async function mintTokenApi(cfg, playerUrl) {
     }), 10000, null);
     const tok = parseTok(r);
     if (tok) return tok;
-  } catch (e) { /* 回落中转 */ }
-  try {
-    const r2 = await withTimeout(req({
-      method: 'POST',
-      url: 'https://f4-sess-acme-a76e1.vercel.app/api/jpost?u=' + encodeURIComponent(HOST + '/api/token/generate'),
-      data: body,
-      headers: { 'User-Agent': UA, 'Content-Type': 'application/json', 'x-json': '1', 'x-ref': playerUrl },
-      timeout: 10000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true, maxRedirects: 5,
-    }), 10000, null);
-    const tok2 = parseTok(r2);
-    if (tok2) return tok2;
-  } catch (e) { /* 无中转 */ }
+  } catch (e) { /* 回落：无中转，直连铸不出即回 null 走 jrrelay */ }
   return null;
 }
 
@@ -2198,13 +2195,20 @@ async function jrProxy(request, reply) {
 
 // 播放页取数：直连腿依次先行（fetch 原生栈 → req 直连），中转腿垫底。
 // token 绑铸造出口 IP：竞速让中转腿抢赢会铸出手机播不了的死 token（2026-12-03 实证）。
+// 2026-12-06：取播放页 HTML 本身不铸 token，出口绑定只影响后面的 mintTokenApi，
+// 故 jina 腿可放最前；猫源无全局 fetch，fetch 腿在手机上全部跳过，req 腿才是真腿。
+// 直连/Worker 腿在手机上被墙（req 直连 403、Worker /f 403），串行 15 秒/腿会把
+// mintMaster 的 15 秒预算耗光，jina 腿必须先行。
 async function getPlayerPage(payload) {
   const url = HOST + '/player/v2?payload=' + encodeURIComponent(payload);
   const headers = { 'User-Agent': UA, 'Referer': HOST + '/', 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8' };
-  const legs = [];
+  const legs = [
+    { u: JINA + url, transport: 'req', h: { 'User-Agent': UA, 'x-respond-with': 'html' } },
+    { u: 'https://f4-sess-acme-a76e1.vercel.app/api/jfetch?u=' + encodeURIComponent(url), transport: 'req', h: headers },
+    { u: url, transport: 'req', h: headers },
+    { u: viaWorker(url), transport: 'req', h: headers },
+  ];
   if (typeof fetch === 'function') legs.push({ u: url, transport: 'fetch', h: headers });
-  legs.push({ u: url, transport: 'req', h: headers });
-  legs.push({ u: viaWorker(url), transport: 'req', h: headers });
   if (typeof fetch === 'function') {
     legs.push({ u: JINA + url, transport: 'fetch', h: { 'User-Agent': UA, 'x-respond-with': 'html' } });
     legs.push({ u: 'https://f4-sess-acme-a76e1.vercel.app/api/jfetch?u=' + encodeURIComponent(url), transport: 'fetch', h: headers });
@@ -2262,6 +2266,9 @@ async function resolveSignedMaster(durl, payload) {
       const tp = tpM ? tpM[1] : (tok.tokenPath || '');
       return noq + '?token=' + encodeURIComponent(tok.token) + '&expires=' + tok.expires + (tp ? '&token_path=' + tp : '');
     }
+    // 2026-12-06：铸 token 失败时 found[0] 是取页出口（多半是 jina）绑定的死链，
+    // 直出会堵死 playInner 的 jrrelay 回落（target 非空即不走中转）；回空走中转。
+    return '';
   }
   return found[0];
 }
