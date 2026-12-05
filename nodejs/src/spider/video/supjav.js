@@ -4,6 +4,18 @@ const KEY = 'py_supjav';
 const NAME = 'SupJav';
 const HOST = 'https://supjav.com';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+// 2026-12-06：直连通道改 iPhone Safari UA + 浏览器头——站方 CF 硬封全部机房出口
+// （直连/jina/fzcrym/Worker 五通道全灭已实测），手机是真 iPhone，桌面 Chrome UA
+// 从手机发出来比本机 UA 更像机器人；本机 UA 是目前唯一没试过的直连形态。
+const UA_IOS = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
+const HDR_IOS = {
+  'User-Agent': UA_IOS,
+  'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+  'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+  'Sec-Fetch-Dest': 'document',
+  'Sec-Fetch-Mode': 'navigate',
+  'Sec-Fetch-Site': 'none',
+};
 
 // 走代理过 Cloudflare
 const PROXY_BASE = 'https://py.fzcrym.link:1314';
@@ -31,10 +43,10 @@ const SORTS = [
   { key: 'sort', name: '排序', value: [{ n: '最新', v: '' }, { n: '最多观看', v: 'views' }] },
 ];
 
-async function getText(url, timeout = 60000) {
+async function getText(url, timeout = 60000, headers) {
   try {
     const { data } = await req.get(url, {
-      headers: { 'User-Agent': UA },
+      headers: headers || { 'User-Agent': UA },
       timeout,
     });
     return String(data || '');
@@ -53,13 +65,15 @@ async function getText(url, timeout = 60000) {
 // 通道复活后由后续请求自动探活恢复。校验沿用旧口径（非拦截页且
 // >3000B），并补挡 "Attention Required" 硬封页（4.8KB 会漏过旧校验）。
 const PAGE_CHANNELS = [
-  { name: 'direct', timeout: 20000, build: (u) => u },
+  { name: 'direct', timeout: 10000, headers: HDR_IOS, build: (u) => u },
   { name: 'jina', timeout: 20000, build: (u) => 'https://r.jina.ai/' + u },
   { name: 'fs', timeout: 45000, build: (u) => FS_PAGE_API + encodeURIComponent(u) },
   { name: 'page', timeout: 45000, build: (u) => PAGE_API + encodeURIComponent(u) },
-  { name: 'worker', timeout: 25000, build: (u) => FETCH_WORKER + '/?u=' + encodeURIComponent(u) },
+  // 2026-12-06：Worker 通道 25 秒→12 秒——Worker 回 502“upstream blocked”
+  // 是定论（站方拦 CF 出口），等满 25 秒只是多转 13 秒圈。
+  { name: 'worker', timeout: 12000, build: (u) => FETCH_WORKER + '/?u=' + encodeURIComponent(u) },
 ];
-const PAGE_BUDGET_MS = 120000;
+const PAGE_BUDGET_MS = 60000;
 const CHAN_COOLDOWN_MS = 90 * 1000;
 const chanDeadUntil = {};
 
@@ -86,7 +100,7 @@ async function fetchPage(url, bypassCooldown = false) {
     for (const ch of live) {
       (async () => {
         let html = '';
-        try { html = await getText(ch.build(url), ch.timeout); } catch (e) { html = ''; }
+        try { html = await getText(ch.build(url), ch.timeout, ch.headers); } catch (e) { html = ''; }
         if (done) {
           if (goodPage(html)) delete chanDeadUntil[ch.name];
           else chanDeadUntil[ch.name] = Date.now() + CHAN_COOLDOWN_MS;
