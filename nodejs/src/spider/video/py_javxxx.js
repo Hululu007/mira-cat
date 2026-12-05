@@ -1258,6 +1258,7 @@ async function play(reqIn) {
           ? real.filter((l) => l.type === 'mp4').concat(real.filter((l) => l.type !== 'mp4'))
           : real.filter((l) => l.type === 'hls' && !bad(l)).concat(real.filter((l) => l.type === 'mp4'), real.filter((l) => l.type === 'hls' && bad(l))));
         let pick = null;
+        let pickProbed = false;
         for (const cand of ordered.slice(0, 6)) {
           try {
             const probe = await jxFetchBytes(cand.url, refFor(cand.url), 'bytes=0-8191', 8000, 1);
@@ -1272,7 +1273,7 @@ async function play(reqIn) {
                   if (!sp || !sp.buf || !sp.buf.length) continue;
                 }
               }
-              pick = cand; break;
+              pick = cand; pickProbed = true; break;
             }
           } catch (e) {}
         }
@@ -1298,6 +1299,18 @@ async function play(reqIn) {
           } catch (e) {}
         }
         if (pick) {
+          // 2026-12-06：maxstream 线与探活全败的候选走中转——本地探活只验播单头几 KB，
+          // master 播单验不到变体/分片；分片在手机出口 403（token 查询串已保留仍 403），
+          // 本地代理播不了。jxrelay 同出口铸造+取流，master→变体→分片→密钥整链已验通
+          // （mmkz-168；gvh-456 的 MP4 Range 分片也已验通 206）。
+          const isMaxHls = pick.type === 'hls' && /maxstream/i.test(pick.url || '');
+          if (isMaxHls || !pickProbed) {
+            return attach({
+              parse: 0,
+              url: JX_RELAY + '?slug=' + encodeURIComponent(slug) + '&ep=' + wantEp + '&idx=' + wantIdx,
+              header: { 'User-Agent': UA },
+            });
+          }
           const r = toProxy(pick.url);
           if (r) return attach(r);
           return attach({ parse: 0, url: pick.url, header: { 'User-Agent': UA, 'Referer': refFor(pick.url) } });
