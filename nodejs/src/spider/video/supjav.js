@@ -13,6 +13,7 @@ const CATS = [
   ['latest', '最新', '/'],
   ['popular', '热门', '/popular'],
   ['uncensored-leaked', '无码流出', '/category/uncensored-leaked'],
+  ['big-ass', '屁股', '/search?s=big%20ass'],
   ['english-subtitle', '英文字幕', '/category/english-subtitle'],
   ['chinese-av', '国产AV', '/category/chinese-av'],
   ['censored', '有码', '/category/censored'],
@@ -136,7 +137,8 @@ async function category(reqIn) {
   const tid = t(body.tid || body.id) || 'latest';
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   const cat = CATS.find(c => c[0] === tid) || CATS[0];
-  const url = SITE + cat[2] + (page > 1 ? '?page=' + page : '');
+  const joiner = cat[2].includes('?') ? '&page=' : '?page=';
+  const url = SITE + cat[2] + (page > 1 ? joiner + page : '');
   return buildList(url, page);
 }
 
@@ -178,7 +180,10 @@ async function detail(reqIn) {
     idx++;
     const win = html.slice(dm.index, dm.index + 300);
     const labM = win.match(/>([^<]{1,30})</);
-    const label = labM && clean(labM[1]) ? clean(labM[1]) : ('线路' + idx);
+    // 集名禁用 # 与 $（App 按 # 分集、按 $ 分集名与地址）：站方按钮名「VIP #1」
+    // 含 # 会被 App 拆成「VIP」「1」两条假线路，第一条地址为空转圈。
+    let label = labM && clean(labM[1]) ? clean(labM[1]).replace(/[#\$]/g, ' ').replace(/\s+/g, ' ').trim() : '';
+    if (!label) label = '线路' + idx;
     eps.push(label + '$' + dm[1]);
   }
   if (!eps.length) eps.push('正片$' + durl);
@@ -212,27 +217,59 @@ async function detail(reqIn) {
   return { list: [vod] };
 }
 
-// ---- 播放解析（照 javmobile upload18 路子）----
-async function resolveUpload18(embedUrl) {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const html = await getHtml(embedUrl, SITE + '/');
-    if (!html) continue;
-    const m = html.match(/window\.PLAYER_CONFIG\s*=\s*(\{.*?\});/s);
-    if (m) {
-      try {
-        const cfg = JSON.parse(m[1]);
-        const url = t(cfg.m3u8).replace(/\\\//g, '/');
-        if (/^https?:\/\/[^/]*helvid\.com\/m\//.test(url)) return url;
-        if (/^https?:\/\//.test(url) && url.includes('.m3u8')) return url;
-      } catch (e) { /* ignore */ }
-    }
-    const gm = html.match(/"m3u8"\s*:\s*"([^"]+)"/) || html.match(/file\s*:\s*"([^"]+\.m3u8[^"]*)"/) || html.match(/(https?:\\?\/\\?\/[^\s"']+\.m3u8[^\s"']*)/);
-    if (gm) {
-      const gu = gm[1].replace(/\\\//g, '/');
-      if (/^https?:\/\//.test(gu)) return gu;
-    }
+// ---- 播放解析（照 javmobile upload18 路子 + njav playfree 帧跟进）----
+// 2026-12-06：upload18 改成 iframe 包装（upload18 页 → playfree.cyou 帧页），
+// 包装页无 PLAYER_CONFIG，必须跟进 iframe 帧页再抽（njav 同款、真机已证）。
+// helvid 配方照 njav 真机版：取 master 与播放头只带 iPhone UA、不带 Referer。
+function extractM3u8(html) {
+  const m = String(html || '').match(/window\.PLAYER_CONFIG\s*=\s*(\{.*?\});/s);
+  if (m) {
+    try {
+      const cfg = JSON.parse(m[1]);
+      const url = t(cfg.m3u8).replace(/\\\//g, '/');
+      if (/^https?:\/\/[^/]*helvid\.com\/m\//.test(url)) return url;
+      if (/^https?:\/\//.test(url) && url.includes('.m3u8')) return url;
+    } catch (e) { /* ignore */ }
+  }
+  const gm = String(html || '').match(/"m3u8"\s*:\s*"([^"]+)"/) || String(html || '').match(/file\s*:\s*"([^"]+\.m3u8[^"]*)"/) || String(html || '').match(/(https?:\\?\/\\?\/[^\s"']+\.m3u8[^\s"']*)/);
+  if (gm) {
+    const gu = gm[1].replace(/\\\//g, '/').replace(/&amp;/g, '&');
+    if (/^https?:\/\//.test(gu)) return gu;
   }
   return '';
+}
+let LAST_PLAY_PAGE = '';
+async function resolveUpload18(embedUrl) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let pageUrl = embedUrl;
+    let html = await getHtml(pageUrl, SITE + '/');
+    let found = extractM3u8(html);
+    for (let hop = 0; hop < 3 && !found; hop++) {
+      const im = String(html || '').match(/<iframe[^>]+src=["']([^"']+)["']/i);
+      if (!im) break;
+      let frameUrl = im[1].replace(/&amp;/g, '&');
+      if (frameUrl.startsWith('//')) frameUrl = 'https:' + frameUrl;
+      else if (frameUrl.startsWith('/')) {
+        try { frameUrl = new URL(frameUrl, pageUrl).toString(); } catch (e) { break; }
+      }
+      if (!/^https?:\/\//.test(frameUrl)) break;
+      const frame = await getHtml(frameUrl, pageUrl);
+      if (!frame) break;
+      html = frame;
+      pageUrl = frameUrl;
+      found = extractM3u8(html);
+    }
+    if (found) { LAST_PLAY_PAGE = pageUrl; return found; }
+  }
+  return '';
+}
+async function getMasterText(url) {
+  try {
+    const r = await req.get(url, { headers: { 'User-Agent': UA }, timeout: 20000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+    const text = typeof r.data === 'string' ? r.data : '';
+    if (r.status >= 200 && r.status < 300 && text.includes('#EXTM3U')) return text;
+  } catch (e) { /* 落 getHtml */ }
+  return getHtml(url, 'https://upload18.org/');
 }
 
 function variantsOfMaster(master, baseUrl) {
@@ -266,7 +303,7 @@ function variantsOfMaster(master, baseUrl) {
 
 async function rowsOfMaster(masterUrl, referer) {
   let master = '';
-  try { master = await getHtml(masterUrl, referer); } catch (e) { master = ''; }
+  try { master = await getMasterText(masterUrl); } catch (e) { master = ''; }
   const vars = variantsOfMaster(master, masterUrl);
   if (vars.length > 1) {
     const hi = vars.filter(v => v.h >= 720);
@@ -277,11 +314,24 @@ async function rowsOfMaster(masterUrl, referer) {
   return [{ name: '正片', url: masterUrl }];
 }
 
-function fixM3u8(txt) {
+function fixM3u8(txt, baseUrl) {
   let out = String(txt || '');
   out = out.replace(/^#U18-CANARY:.*$/gm, '');
   out = out.replace(/^#EXT-X-ALLOW-CACHE:.*$/gm, '');
   out = out.replace(/^#EXT-X-MEDIA-SEQUENCE:\s*\d+\s*$/gm, '#EXT-X-MEDIA-SEQUENCE:0');
+  // 相对行补全为绝对地址：播单经本地代理下发，相对行会被播放器按代理地址解析而 400。
+  const abs = (u) => {
+    try { return new URL(u, baseUrl).toString(); } catch (e) { return u; }
+  };
+  out = out.split('\n').map((line) => {
+    const s = line.trim();
+    if (!s) return line;
+    if (s.startsWith('#')) {
+      if (s.includes('URI="')) return line.replace(/URI="([^"]+)"/g, (a, uri) => 'URI="' + abs(uri) + '"');
+      return line;
+    }
+    return abs(s);
+  }).join('\n');
   out = out.replace(/\n{3,}/g, '\n\n');
   return out;
 }
@@ -308,11 +358,12 @@ async function m3u8Proxy(reqIn, reply) {
   const m3u8Url = dec(q.u);
   const referer = dec(q.r);
   if (!m3u8Url) { reply.code(400).send('bad'); return; }
-  const headers = { 'User-Agent': UA, 'Referer': referer || 'https://upload18.org/' };
+  // helvid 配方（njav 真机版）：只带 iPhone UA、不带 Referer。
+  const headers = { 'User-Agent': UA };
   let raw = '';
   try {
-    const r = await req.get(m3u8Url, { headers, timeout: 20000 });
-    if (r && r.data) raw = typeof r.data === 'string' ? r.data : String(r.data);
+    const r = await req.get(m3u8Url, { headers, timeout: 20000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+    if (r && r.status >= 200 && r.status < 300 && r.data) raw = typeof r.data === 'string' ? r.data : String(r.data);
   } catch (e) { /* 换通道2 */ }
   if (!raw) {
     try {
@@ -323,7 +374,7 @@ async function m3u8Proxy(reqIn, reply) {
   if (!raw || !raw.includes('#EXTM3U')) { reply.redirect(m3u8Url); return; }
   reply.header('Content-Type', 'application/vnd.apple.mpegurl');
   reply.header('Cache-Control', 'no-cache');
-  reply.send(fixM3u8(raw));
+  reply.send(fixM3u8(raw, m3u8Url));
 }
 
 async function sniffM3u8(reqIn, pageUrl) {
@@ -345,7 +396,8 @@ async function play(reqIn) {
   const subsP = subSearchAll(id).catch(() => []);
   const pm = id.match(/\/play\/(\d+)\//);
   const durl = pm ? SITE + '/' + pm[1] + '.html' : id;
-  const headers = { 'User-Agent': UA, 'Referer': 'https://upload18.org/' };
+  // helvid 配方（njav 真机版）：播放头只带 iPhone UA、不带 Referer。
+  const headers = { 'User-Agent': UA };
   try {
     let embedUrl = '';
     if (/\/play\/\d+\//.test(id)) {
