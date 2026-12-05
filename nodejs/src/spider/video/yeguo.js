@@ -234,9 +234,9 @@ async function detail(reqIn) {
   }
   epItems.sort((a, b) => a.n - b.n);
   if (epItems.length) {
-    // V2 双集: 中转组 payload 带 via:'relay', 直连组带 via:'direct' (play 靠它分流, 不靠 flag)。
-    playUrls.push(epItems.map(e => e.title + '$' + JSON.stringify({ videoId: id, episodeId: e.eid, ep: String(e.n), via: 'relay' })).join('#'));
-    playUrls.push(epItems.map(e => e.title + '$' + JSON.stringify({ videoId: id, episodeId: e.eid, ep: String(e.n), via: 'direct' })).join('#'));
+    // 2026-12-06 合线（照黑料不打烊）：只出一组集，play 时先探直连、探不过走中转，
+    // 不再手动切线。payload 不带 via。
+    playUrls.push(epItems.map(e => e.title + '$' + JSON.stringify({ videoId: id, episodeId: e.eid, ep: String(e.n) })).join('#'));
   }
   return {
     list: [{
@@ -244,7 +244,7 @@ async function detail(reqIn) {
       vod_name: title,
       vod_pic: cover,
       vod_content: t(info.description || info.intro || ''),
-      vod_play_from: epItems.length ? '野果·中转$$$野果·直连' : '',
+      vod_play_from: epItems.length ? '野果短剧' : '',
       vod_play_url: playUrls.join('$$$'),
     }],
   };
@@ -271,12 +271,20 @@ async function play(reqIn) {
   if (info.video_url == null && info.data) info = info.data;
   const url = t(info.video_url || info.video_url_h265 || '');
   if (!url) return { parse: 0, url: '' };
-  // V2 双线: 中转集 (via=relay) 才包中转地址; 直连集 (含无 via 的旧详情) 原样返回, 不再包壳。
-  return {
-    parse: 0,
-    url: (payload.via === 'relay' && /\.m3u8/i.test(url)) ? RELAY_M3U8 + encodeURIComponent(url) : url,
-    header: { 'User-Agent': UA, 'Referer': SITE + '/', 'Origin': SITE },
-  };
+  const header = { 'User-Agent': UA, 'Referer': SITE + '/', 'Origin': SITE };
+  if (!/\.m3u8/i.test(url)) return { parse: 0, url, header };
+  // 合线（黑料不打烊式）：先探直连清单（Range 前 1KB、5 秒、200/206 且含 #EXTM3U），
+  // 通走直连，不通才走 javsb-relay 中转。旧详情 payload 带 via 时仍按探活结果走。
+  let directOk = false;
+  try {
+    const r = await req.get(url, {
+      headers: { ...header, Range: 'bytes=0-1023' },
+      timeout: 5000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true,
+    });
+    const text = typeof r.data === 'string' ? r.data : '';
+    directOk = (r.status === 200 || r.status === 206) && text.includes('#EXTM3U');
+  } catch (e) { directOk = false; }
+  return { parse: 0, url: directOk ? url : RELAY_M3U8 + encodeURIComponent(url), header };
 }
 
 export default function spider() {
