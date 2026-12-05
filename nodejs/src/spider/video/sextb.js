@@ -128,6 +128,7 @@ const CATS = [
   { type_id: 'uncensored-leaked', type_name: '无码流出', slug: 'uncensored-leaked-8iodxgmu' },
   { type_id: 'reducing-mosaic', type_name: '减码', slug: 'reducing-mosaic-jq0v0jfe' },
   { type_id: 'big-asses', type_name: '大屁股', slug: 'big-asses-5wu4ywmm' },
+  { type_id: 'huge-butt', type_name: '巨尻' },
   { type_id: 'big-tits', type_name: '巨乳', slug: 'big-tits-31o5h91z' },
   { type_id: 'actress', type_name: '演员' },
   { type_id: 'censored', type_name: '有码', slug: 'censored' },
@@ -397,6 +398,29 @@ function catOf(tid) {
   return CATS.find(c => c.type_id === tid) || CATS[0];
 }
 
+// 巨尻分类（2026-12-06 用户令加在大屁股后）：站方 genre slug 带随机后缀、
+// 机房出口取不到分类索引，现取 /genres 自动找（30 分钟缓存）；找不到时
+// 列表回诊断卡，把 butt 相关候选 slug 打出来供坐实。
+let HB_CACHE = { slug: '', ts: 0, cands: [] };
+async function resolveHugeButtSlug() {
+  if (HB_CACHE.slug && Date.now() - HB_CACHE.ts < 30 * 60 * 1000) return HB_CACHE.slug;
+  const html = await getHtml(SITE + '/genres').catch(() => '');
+  const found = [];
+  const re = /<a[^>]*href="\/genre\/([a-z0-9-]+)"[^>]*>([^<]*)/gi;
+  let m;
+  while ((m = re.exec(html)) !== null) found.push([m[1], t(m[2])]);
+  if (!found.length) {
+    const re2 = /\/genre\/([a-z0-9-]+)/gi;
+    while ((m = re2.exec(html)) !== null) found.push([m[1], '']);
+  }
+  HB_CACHE.cands = found.filter(x => /butt|ass/i.test(x[0]) || /butt|ass/i.test(x[1])).map(x => x[0]);
+  let pick = found.find(x => /huge butt|big butt|giant butt|huge ass/i.test(x[1]));
+  if (!pick) pick = found.find(x => /^(huge-butt|big-butt|giant-butt|huge-ass|big-ass)-/.test(x[0]));
+  HB_CACHE.slug = pick ? pick[0] : '';
+  HB_CACHE.ts = Date.now();
+  return HB_CACHE.slug;
+}
+
 function catUrl(cat, page) {
   if (cat.type_id === 'latest') {
     return page > 1 ? `${SITE}/pg-${page}` : SITE + '/';
@@ -450,6 +474,14 @@ async function category(reqIn) {
   const tid = t(body.tid || body.id) || 'latest';
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   const cat = catOf(tid);
+  if (cat.type_id === 'huge-butt') {
+    const slug = await resolveHugeButtSlug();
+    if (!slug) {
+      return { page: 1, pagecount: 1, limit: 30, total: 1, list: [{ vod_id: 'diag', vod_name: '巨尻地址没找到（截图发我）', vod_pic: '', vod_remarks: '候选:' + (HB_CACHE.cands.join(',') || '无') }] };
+    }
+    const base = SITE + '/genre/' + slug;
+    return buildList(page > 1 ? base + '/pg-' + page : base, page, 30);
+  }
   if (cat.type_id === 'actress') {
     // v19：演员分类——默认显示第一位女优，筛选小卡片切女优（点卡片看该女优全部作品）。
     // 注意：category 回包不带 filter 字段，筛选卡片只由 home() 下发（pornhub 同款做法）。
