@@ -2218,15 +2218,17 @@ async function getPlayerPage(payload) {
   const url = HOST + '/player/v2?payload=' + encodeURIComponent(payload);
   const headers = { 'User-Agent': UA, 'Referer': HOST + '/', 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8' };
   const legs = [
-    { u: JINA + url, transport: 'req', h: { 'User-Agent': UA, 'x-respond-with': 'html' } },
+    // 2026-12-06 再修：jfetch 放第一——手机 req 直连 r.jina.ai 未必通，串行腿里
+    // 可疑腿排第一会把 mintMaster 的 8 秒预算耗光，jfetch 腿根本轮不到。
     { u: 'https://f4-sess-acme-a76e1.vercel.app/api/jfetch?u=' + encodeURIComponent(url), transport: 'req', h: headers },
+    { u: JINA + url, transport: 'req', h: { 'User-Agent': UA, 'x-respond-with': 'html' } },
     { u: url, transport: 'req', h: headers },
     { u: viaWorker(url), transport: 'req', h: headers },
   ];
   if (typeof fetch === 'function') legs.push({ u: url, transport: 'fetch', h: headers });
   if (typeof fetch === 'function') {
-    legs.push({ u: JINA + url, transport: 'fetch', h: { 'User-Agent': UA, 'x-respond-with': 'html' } });
     legs.push({ u: 'https://f4-sess-acme-a76e1.vercel.app/api/jfetch?u=' + encodeURIComponent(url), transport: 'fetch', h: headers });
+    legs.push({ u: JINA + url, transport: 'fetch', h: { 'User-Agent': UA, 'x-respond-with': 'html' } });
     legs.push({ u: 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=' + encodeURIComponent(url), transport: 'fetch', h: headers });
   }
   for (const leg of legs) {
@@ -2473,7 +2475,9 @@ async function playInner(reqIn) {
   } catch (e) { target = ''; }
   // v6：铸不出 master 即快败回诊断（parse:1 + 详情页），不再等字幕 race。
   if (!target) if (relayUrl) {
-        const subsR = await subsP;
+        // 2026-12-06 再修：中转返回也不裸等字幕——subSearchAll 最长 6 秒，叠加
+        // 前面的重取 8 秒 + mint 8 秒会撞 20 秒硬预算；同本地路 1.5 秒 race。
+        const subsR = await Promise.race([subsP, sleep(1500).then(() => null)]);
         const rr = { parse: 0, url: relayUrl, header: { 'User-Agent': UA } };
         if (subsR && subsR.length) rr.subs = subsR;
         return rr;
