@@ -203,8 +203,8 @@ async function detail(reqIn) {
   const playUrls = [];
   const playFrom = [];
   if (video && video.url) {
-    // 单线（2026-12-06 用户令：中转+直连合为一条）：集 id 带直连地址，
-    // play() 内先探中转、通走中转，不通落直连，不再手动选线。
+    // 单线（2026-12-06 用户令：中转+直连合为一条，照黑料不打烊单线法）：集 id 带直连地址，
+    // play() 内先探直连（5s）、通走直连，不通才走中转，不再手动选线。
     playFrom.push('每日大赛');
     let urls = '原画$' + video.url;
     if (video.h265) urls += '#H265$' + video.h265;
@@ -223,18 +223,21 @@ async function detail(reqIn) {
 
 // 流中转 V2 (按域名分流): 清单域名在用户手机上被拦, 但分片/密钥直连可通,
 // 故中转只改写非直连 host 的分片/密钥 (省额度), 其余直连。
-// 2026-12-06 用户令中转+直连合为一条线: play() 先探中转主单 (通走中转),
-// 不通再探直连, 两探皆败回中转 (已证实的主路)。只用免费额度、绝不付费升级。
+// 2026-12-06 用户令中转+直连合为一条线 (照黑料不打烊 2026-12-05 的单线法):
+// detail 只给直连地址, play() 先探直连 (5s), 通走直连, 不通才走中转。
+// 只用免费额度、绝不付费升级。
 const RELAY_M3U8 = 'https://javsb-relay.li768435813.workers.dev/m3u8?u=';
 
-async function probeM3u8(u, ms) {
+// 直连探活 (照黑料不打烊 probeDirect): Range 取前 1KB, 5s 超时;
+// 200/206 且首段含 #EXTM3U 即直连可用。
+async function probeDirect(u) {
   try {
     const r = await req.get(u, {
-      headers: { 'User-Agent': UA, 'Referer': BASE + '/' },
-      timeout: ms, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true,
+      headers: { 'User-Agent': UA, 'Referer': BASE + '/', 'Range': 'bytes=0-1023' },
+      timeout: 5000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true,
     });
     const body = typeof r.data === 'string' ? r.data : '';
-    return r.status >= 200 && r.status < 300 && body.indexOf('#EXTM3U') >= 0;
+    return (r.status === 200 || r.status === 206) && body.indexOf('#EXTM3U') >= 0;
   } catch (e) { return false; }
 }
 
@@ -249,10 +252,8 @@ async function play(reqIn) {
   // 旧双线集的中转地址 (javsb-relay 包壳) 原样返回, 不重复包壳
   if (url.indexOf('javsb-relay') >= 0) return { parse: 0, url, header };
   if (!/\.m3u8/i.test(url)) return { parse: 0, url, header };
-  const relayUrl = RELAY_M3U8 + encodeURIComponent(url);
-  if (await probeM3u8(relayUrl, 6000)) return { parse: 0, url: relayUrl, header };
-  if (await probeM3u8(url, 5000)) return { parse: 0, url, header };
-  return { parse: 0, url: relayUrl, header };
+  const ok = await probeDirect(url);
+  return { parse: 0, url: ok ? url : (RELAY_M3U8 + encodeURIComponent(url)), header };
 }
 
 export default function spider() {
