@@ -66,10 +66,15 @@ import req from '../../util/req.js';
 // 详情：__ARCHIVE_PLAYER__.rawPath 组直链（首选 dfdf，备选 sxtmo）；播放直链 parse:0
 // 字幕：详情预热 + 播放带 subs（与 32 个带芯猫源同一套聚合芯：迅雷/迅雷看看/SubtitleCat 三槽，带时长显示与名字+时长去重）
 // 清晰度：站方每片只给一条单码率播单（实测无多档切换机制），故不设假清晰度选单
+// 2026-12-06：站方 CDN 迁至 hkyy0833.com（r45y6uyrt/6hfet45t 两线，分片走
+//   d194uwh9agusk5.cloudfront.net），dfdf/sxtmo 已死；mogu-hls Worker 白名单补
+//   *.hkyy0833.com 并已部署，整链实测通（播单改写 0 上游域、分片 206、密钥 16B）。
+//   封面改走 weserv 缩图（原图约 98KB → 约 20KB）；新增无码流出/无码破解/大屁股/巨乳
+//   四个关键词分类置于分类前列（站内搜索 /search/<词>/ 实测有货且互不相同）。
 const KEY = 'py_mogu';
 const HOST = 'https://moguds.cc';
-const CDN = 'https://dfdf.tjacq.com';
-const ALT_CDN = 'https://mkdscvxr3w34.sxtmo.com'; // 站方 cdn_lines 第二线；d1uy7 cloudfront 分发已死（2026-11-07 实测 TLS 断），不再使用
+const CDN = 'https://r45y6uyrt.hkyy0833.com'; // 2026-12-06 站方 cdn_lines 第一线（dfdf 已死，仅作兜底）
+const ALT_CDN = 'https://6hfet45t.hkyy0833.com'; // 站方 cdn_lines 第二线
 // 取数 Worker（2026-11-05 用户已部署：https://mogu-fetch.li768435813.workers.dev，根回 mogu fetch ok；
 // /f 只放行 moguds.cc，列表/详情/搜索文字页全覆盖，dfdf 媒体不在其放行范围——播放仍走本地 /proxy/*）。
 // 本轮起 Worker 优先、直连回落（见 getHtml）：Worker 腿实测最稳（分类 16/16、重复请求多 <1 秒）。
@@ -110,6 +115,10 @@ function workerUrl(master) {
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36';
 
 const ZONES = [
+  { id: "zone_kw_wmlc", name: "无码流出", default: "kw:无码流出", subs: [] },
+  { id: "zone_kw_wmpj", name: "无码破解", default: "kw:无码破解", subs: [] },
+  { id: "zone_kw_dpg", name: "大屁股", default: "kw:大屁股", subs: [] },
+  { id: "zone_kw_jr", name: "巨乳", default: "kw:巨乳", subs: [] },
   { id: "zone_featured", name: "🔥今日精选", default: "route_home_featured", subs: [{ n: "今日推荐", v: "route_home_featured" }, { n: "X映画原创热播", v: "cate3" }, { n: "X站免费精选内容", v: "cate4" }, { n: "观看热榜", v: "cate5" }, { n: "逆天乱伦", v: "cate6" }, { n: "绿帽龟奴", v: "cate7" }, { n: "走马探花", v: "cate8" }, { n: "网曝黑料大瓜", v: "cate9" }, { n: "明星 AI 换脸", v: "cate10" }, { n: "网红主播激情大秀", v: "cate11" }, { n: "爆款收藏", v: "cate12" }] },
   { id: "zone_media", name: "🎬传媒原创", default: "cate14", subs: [{ n: "🎬素人自摄", v: "cate14" }, { n: "💿麻豆热剧", v: "cate15" }, { n: "🍬糖心系列", v: "cate16" }, { n: "🍮果冻精选", v: "cate17" }, { n: "👼天使映画", v: "cate18" }, { n: "🌈天美热作", v: "cate19" }, { n: "✨星空夜欲", v: "cate20" }, { n: "🍑蜜桃诱惑", v: "cate21" }] },
   { id: "zone_creator", name: "💃网黄", default: "cate23", subs: [{ n: "综合网黄", v: "cate23" }, { n: "桥本香菜", v: "cate24" }, { n: "小水水", v: "cate25" }, { n: "刘玥", v: "cate26" }, { n: "Ellie", v: "cate27" }, { n: "米菲兔", v: "cate28" }, { n: "辛尤里", v: "cate29" }, { n: "唐伯虎", v: "cate30" }, { n: "饼干姐姐", v: "cate31" }, { n: "吴梦梦", v: "cate32" }, { n: "台北娜娜", v: "cate33" }, { n: "玩偶姐姐", v: "cate34" }, { n: "柚子猫", v: "cate35" }] },
@@ -159,8 +168,6 @@ function normUrl(u) {
 
 function pickPlayBase(bases) {
   const list = Array.isArray(bases) ? bases : [];
-  const dfdf = list.find((b) => b.includes('dfdf.tjacq.com'));
-  if (dfdf) return dfdf;
   return list[0] || ALT_CDN;
 }
 
@@ -565,6 +572,13 @@ function extractPic(inner) {
   return '';
 }
 
+// 封面缩图：站方原图约 98KB，weserv 缩到 400 宽约 20KB，列表加载明显变快（2026-12-06 实测）
+function shrinkCover(u) {
+  const s = String(u || '').trim();
+  if (!/^https?:\/\//i.test(s)) return s;
+  return 'https://images.weserv.nl/?url=' + encodeURIComponent(s) + '&w=400&q=75&output=jpg';
+}
+
 function parseCards(html, host) {
   const items = [];
   const seen = new Set();
@@ -588,7 +602,7 @@ function parseCards(html, host) {
       items.push({
         vod_id: vUrl,
         vod_name: title || '蘑菇精彩视频',
-        vod_pic: pic ? normUrl(pic.startsWith('http') ? pic : absUrl(pic, host)) : '',
+        vod_pic: pic ? shrinkCover(normUrl(pic.startsWith('http') ? pic : absUrl(pic, host))) : '',
         vod_remarks: durM ? durM[1] : '',
       });
     }
@@ -861,6 +875,9 @@ async function category(reqIn) {
   let path = '';
   if (target === 'route_home_featured') {
     path = page === 1 ? '/' : ('/page/' + page + '/');
+  } else if (target.indexOf('kw:') === 0) {
+    const kw = target.slice(3);
+    path = page === 1 ? ('/search/' + encodeURIComponent(kw) + '/') : ('/search/' + encodeURIComponent(kw) + '/' + page + '/');
   } else {
     path = page === 1 ? ('/category/' + target + '/') : ('/category/' + target + '/' + page + '/');
   }
@@ -870,6 +887,7 @@ async function category(reqIn) {
   const list = parseCards(html, HOST);
   let next = false;
   if (target === 'route_home_featured') next = html.includes('/page/' + (page + 1) + '/');
+  else if (target.indexOf('kw:') === 0) next = list.length >= 20;
   else next = html.includes('/category/' + target + '/' + (page + 1) + '/');
   if (!next && list.length > 0) {
     const nums = [...html.matchAll(/\/category\/[a-z0-9]+\/(\d+)\//gi)].map((x) => parseInt(x[1], 10));
@@ -950,7 +968,7 @@ async function detail(reqIn) {
     list: [{
       vod_id: rawId,
       vod_name: mainTitle,
-      vod_pic: posterPic,
+      vod_pic: shrinkCover(posterPic),
       vod_remarks: 'HD超清',
       vod_content: '蘑菇视频',
       vod_play_from: playLines.length ? playLines.map((l) => l.group).join('$$$') : '蘑菇视频',
