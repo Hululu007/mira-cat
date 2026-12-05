@@ -70,8 +70,10 @@ async function sniffClearance(reqIn) {
   if (!reqIn || !reqIn.server || !reqIn.server.messageToDart) return '';
   try {
     const sn = await reqIn.server.messageToDart({
+      // 2026-12-06：用户确认验证要自己点——后台 WebView 点不了，25 秒纯等；
+      // 改 10 秒，只抓偶尔自动放行的那次。
       action: 'sniff',
-      opt: { url: HOST + '/', timeout: 25000, rule: 'img\\.supjav\\.com' },
+      opt: { url: HOST + '/', timeout: 10000, rule: 'img\\.supjav\\.com' },
     });
     const h = (sn && sn.headers) || {};
     const ck = String(h['cookie'] || h['Cookie'] || '');
