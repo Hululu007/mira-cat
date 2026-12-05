@@ -60,6 +60,8 @@ import cg91 from './spider/video/cg91.js';
 import njav from './spider/video/py_njav.js';
 import njavtv from './spider/video/py_njavtv.js';
 import tiktvod from './spider/video/py_tiktvod.js';
+import jptt from './spider/video/py_jptt.js';
+import aiporn91 from './spider/video/py_91aiporn.js';
 import noodle from './spider/video/noodle.js';
 import ultra from './spider/video/ultra.js';
 import asian from './spider/video/asian.js';
@@ -220,6 +222,8 @@ const spiders = [
     njav,
     njavtv,
     tiktvod,
+    jptt,
+    aiporn91,
     noodle,
     one,
     openload,
