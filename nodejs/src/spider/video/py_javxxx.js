@@ -1247,20 +1247,16 @@ async function play(reqIn) {
     const tid = $d('#player-wrapper').attr('data-ts-id') || '';
     const live = $d('#player-wrapper').attr('data-ts-live') || '';
     if (tid && live) {
-      // 主路：Worker 用同一 live 现铸+中转（/resolve2），铸造与取流同出口；
-      // 手机拿 Worker 取的 live 自己 POST，令牌与出口对不上是部分片播不了的根因。
-      try {
-        const wu = await jxWorkerUrl(detailUrl, wantIdx === 1 ? 'mp4' : '', live, tid);
-        if (wu) return attach({ parse: 0, url: wu, header: { 'User-Agent': UA } });
-      } catch (e) {}
       const token = fme(tid, live, true);
       if (token) {
         const lines = await resolveEp(detailUrl, tid, token, wantEp, false);
         const real = (lines || []).filter((l) => l && l.url && l.name !== '站内播放');
         // 逐条探活：高清优先，死链跳过（探播单/文件头 1KB）
-        const ordered = wantIdx === 1
+        // maxstream 播单几百KB且分片链长，真机播不了：排到最后，优先其他 HLS/MP4
+        const bad = (l) => /maxstream/i.test(l.url || '');
+        const ordered = (wantIdx === 1
           ? real.filter((l) => l.type === 'mp4').concat(real.filter((l) => l.type !== 'mp4'))
-          : real.filter((l) => l.type === 'hls').concat(real.filter((l) => l.type !== 'hls'));
+          : real.filter((l) => l.type === 'hls' && !bad(l)).concat(real.filter((l) => l.type === 'mp4'), real.filter((l) => l.type === 'hls' && bad(l))));
         let pick = null;
         for (const cand of ordered.slice(0, 6)) {
           try {
