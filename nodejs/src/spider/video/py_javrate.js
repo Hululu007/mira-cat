@@ -1586,6 +1586,14 @@ async function detail(reqIn) {
   // HTML 腿（jina HTML 含 payload，2.7 秒已验）与 md/apiHot 并行跑，拿到 payload
   // 就注入三集；拿不到也不拖详情返回（照旧回裸集，play 内仍会重取）。
   const htmlP = getHtmlOnly(rawId, 15000).catch(() => '');
+  // 2026-12-06：htmlP 无论何时结算都把 payload 存下（详情已返回也不白跑，
+  // 点播读缓存）；15 秒还没拿到，16 秒时再发一次长预算（30 秒）救援——
+  // Vercel 冷启动 + jina 常超 15 秒，详情 6 秒窗口等不到。
+  htmlP.then((h) => { const p = h ? extractPayload(h) : ''; if (p) jrPayloadPut(durl, p); }).catch(() => {});
+  setTimeout(() => {
+    if (jrPayloadGet(durl)) return;
+    getHtmlOnly(rawId, 30000).then((h) => { const p = h ? extractPayload(h) : ''; if (p) jrPayloadPut(durl, p); }).catch(() => {});
+  }, 16000);
   const md0 = await getMdOnly(rawId);
   if (md0) {
     const base0 = parseDetailMd(md0, rawId, durl);
@@ -1769,6 +1777,22 @@ const mintInflight = new Map();
 
 function jrCacheKey(payload, bare) {
   return bare ? 'bunny:' + bare : 'payload:' + (payload || '');
+}
+
+// 2026-12-06：payload 缓存——详情 HTML 腿（jfetch 冷启动常 >6 秒）赶不上详情
+// 6 秒等 payload 的窗口，集里常是裸的；详情返回后后台继续取，拿到就存下，
+// 点播先读缓存。10 分钟有效；只存内存。
+const jrPayloadCache = new Map();
+function jrPayloadPut(durl, payload) {
+  if (!durl || !payload) return;
+  jrPayloadCache.set(durl, { payload, ts: Date.now() });
+  if (jrPayloadCache.size > 50) jrPayloadCache.delete(jrPayloadCache.keys().next().value);
+}
+function jrPayloadGet(durl) {
+  const hit = jrPayloadCache.get(durl);
+  if (!hit) return '';
+  if (Date.now() - hit.ts > 10 * 60 * 1000) { jrPayloadCache.delete(durl); return ''; }
+  return hit.payload;
 }
 
 // v7 新腿——POST /api/hot?q=<番号> 取裸清单地址（子代理 2026-11-08 实测格式）：
@@ -2377,6 +2401,9 @@ async function playInner(reqIn) {
   // 裸详情地址（懒解析集）即 durl 本身，payload 为空、走下面的重取；v2 从未收到裸地址，
   // 沿用“无 @@ 即 payload 本身”的旧解析会把整条 durl 当 payload、铸 master 必然失败。
   let { durl, payload, bare, wantHeight, wantAdaptive } = parsePlayId(rawId);
+  // 2026-12-06：先读详情后台取好的 payload（冷启动已在详情打开时付过，
+  // 点播不必再等一次）；没有才走下面的重取。
+  if (!payload && durl) payload = jrPayloadGet(durl);
   if (!payload && durl) {
     // 无 payload 时（详情走 /api/hot 只带 bare）先重取详情 HTML 提 payload，
     // 否则 mintMaster 对 b-cdn bare 直接放弃、播放必失败
@@ -2386,6 +2413,7 @@ async function playInner(reqIn) {
       const path0 = durl.startsWith('http') ? durl.slice(HOST.length) : durl;
       const html0 = await withTimeout(getHtmlOnly(path0, 8000), 8000, '');
       if (html0) payload = extractPayload(html0);
+      if (payload) jrPayloadPut(durl, payload);
     } catch (e) {}
   }
   if (!payload && !bare && durl) {
@@ -2403,6 +2431,7 @@ async function playInner(reqIn) {
         const htmlOnly = await withTimeout(getHtmlOnly(path, 8000), 8000, '');
         if (htmlOnly) {
           payload = extractPayload(htmlOnly);
+          if (payload) jrPayloadPut(durl, payload);
           if (!bare) bare = extractLd(htmlOnly, 'contentUrl');
         }
       } catch (e) { /* ignore */ }
@@ -2416,6 +2445,17 @@ async function playInner(reqIn) {
   const title = subNameCache.get(durl) || '';
   const code = subExtractCode(title) || subExtractCode(durl);
   const subsP = code ? subSearchAll(durl).catch(() => []) : Promise.resolve([]);
+  // 2026-12-06：有 payload 直接走 jrrelay——中转整链（铸造→变体→分片）已多次
+  // 实测通；本地现铸（getPlayerPage 串行腿 + 直连 POST）手机侧屡屡超时，铸出
+  // 的 master 再走本地代理又是未经证实的另一条路。先保能播，再谈提速。
+  if (payload && relayUrl) {
+    const subsR = await Promise.race([subsP, sleep(1500).then(() => null)]);
+    const rr = { parse: 0, url: relayUrl, header: { 'User-Agent': UA } };
+    if (subsR && subsR.length) rr.subs = subsR;
+    return rr;
+  }
+  // 无 payload 时本地现铸也铸不出（mintMaster 只要 payload），直接快败，不烧 8 秒预算。
+  if (!payload) return playFail(durl, PLAY_DIAG_NO_MASTER);
   // 现铸签名 master（token 30 秒，payload 可重复铸），拆档后包一层本地代理再出线；
   // 分片由代理现铸现贴 token，播放器只跟本地代理说话。
   // v5：不再取 master 拆档——变体地址按实测形态直接构造（省一次 2-12 秒的 master 取回）；
