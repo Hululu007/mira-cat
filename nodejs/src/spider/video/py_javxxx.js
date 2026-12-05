@@ -933,7 +933,8 @@ async function detail(reqIn) {
         eps.push((sc.name || ('场景' + sc.ep)) + '$jx:' + slug + '@@' + sc.ep + '@@0');
       }
     } else {
-      eps.push('正片$jx:' + slug + '@@1@@0');
+      eps.push('HLS$jx:' + slug + '@@1@@0');
+      eps.push('MP4$jx:' + slug + '@@1@@1');
     }
   }
   const vod = {
@@ -1232,7 +1233,7 @@ async function play(reqIn) {
   // ① Worker /resolve 现铸拿 /h 直达地址（2026-12-05 真机否决 /play 302 版：
   //    播放器不跟 302。改蜘蛛先调 /resolve 拿最终 /h 地址再交给播放器）
   try {
-    const wu = await jxWorkerUrl(detailUrl, '', '', '');
+    const wu = await jxWorkerUrl(detailUrl, wantIdx === 1 ? 'mp4' : '', '', '');
     if (wu) return attach({ parse: 0, url: wu, header: { 'User-Agent': UA } });
   } catch (e) {}
   return attach({ parse: 0, url: JX_FETCH + '/play?u=' + encodeURIComponent(detailUrl), header: { 'User-Agent': UA } });
