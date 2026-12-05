@@ -426,7 +426,7 @@ async function category(reqIn) {
   // 第 3N-2、3N-1、3N 页合并去重，pagecount 除以 3。三腿并行，总耗时
   // 取最慢一腿，比 24 条（两腿）不会明显变慢。
   try {
-    const apiPages = [page * 3 - 2, page * 3 - 1, page * 3];
+    const apiPages = [page * 2 - 1, page * 2];
     const rs = await Promise.all(apiPages.map(async (ap) => {
       try {
         const r = await req.get(LIVE_API + '?p=' + encodeURIComponent('/' + id.replace(/^\/+/, '')) + '&page=' + ap, { headers: pageHeaders(), timeout: 25000 });
@@ -454,8 +454,8 @@ async function category(reqIn) {
       }
     }
     if (list.length) {
-      const pagecount = Math.max(page, Math.ceil((apiPagecount || page * 3) / 3));
-      return { page, pagecount, limit: list.length, total: pagecount * 36, list };
+      const pagecount = Math.max(page, Math.ceil((apiPagecount || page * 2) / 2));
+      return { page, pagecount, limit: list.length, total: pagecount * 24, list };
     }
   } catch (e) {}
   // 回落：读 GitHub 数据文件快照（现铸失败时用旧数据顶着）。
@@ -464,7 +464,7 @@ async function category(reqIn) {
     const key = listKeyForId(id);
     const items = data.lists[key] || data.lists.release || [];
     // 分页：每页 36 条，按 page 切片（数据文件里一类有几百上千条）。
-    const perPage = 36;
+    const perPage = 24;
     const total = items.length;
     const pagecount = Math.max(1, Math.ceil(total / perPage));
     const slice = items.slice((page - 1) * perPage, page * perPage);
