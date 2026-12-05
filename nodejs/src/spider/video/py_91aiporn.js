@@ -1,6 +1,9 @@
-// 91PornAI — 91aiporn.com（2026-12-05 实测）
+// 91PornAI — 91aiporn.com（2026-12-05 实测，2026-12-06 扩分类）
 // 5 分类 /playlist/<slug>/（AI成人短剧/国产剧集/日系漫剧/中字剧集/无码剧集），
 // 翻页 ?page=N，排序 ?by=time|hits_day|hits_week|hits_month|hits|score；
+// 2026-12-06 新增关键词分类（站内搜索 /playsearch/?wd= 实测有货且互不相同）：
+// 无码破解/大屁股/巨乳 置前三，其后无码/破解/人妻/熟女/素人/中出/口交/制服/
+// 女教师/护士/OL/美臀/大奶/爆乳/丰满/4K/AI/国产（巨尻/日系站内搜不到，未加）。
 // 列表卡 .nf-card 链接 /playdetail/<slug>/，详情页含 m3u8 直链。搜索 /playsearch/。
 // 有番号接字幕芯。
 import req from '../../util/req.js';
@@ -11,12 +14,34 @@ const NAME = '91PornAI';
 const HOST = 'https://91aiporn.com';
 const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
 const CLASSES = [
+  { type_id: 'kw:无码破解', type_name: '无码破解' },
+  { type_id: 'kw:大屁股', type_name: '大屁股' },
+  { type_id: 'kw:巨乳', type_name: '巨乳' },
   { type_id: 'playno', type_name: '无码剧集' },
   { type_id: 'playjp', type_name: '日系漫剧' },
   { type_id: 'playctext', type_name: '中字剧集' },
   { type_id: 'playai', type_name: 'AI成人短剧' },
   { type_id: 'playgp', type_name: '国产剧集' },
+  { type_id: 'kw:无码', type_name: '无码' },
+  { type_id: 'kw:破解', type_name: '破解' },
+  { type_id: 'kw:人妻', type_name: '人妻' },
+  { type_id: 'kw:熟女', type_name: '熟女' },
+  { type_id: 'kw:素人', type_name: '素人' },
+  { type_id: 'kw:中出', type_name: '中出' },
+  { type_id: 'kw:口交', type_name: '口交' },
+  { type_id: 'kw:制服', type_name: '制服' },
+  { type_id: 'kw:女教师', type_name: '女教师' },
+  { type_id: 'kw:护士', type_name: '护士' },
+  { type_id: 'kw:OL', type_name: 'OL' },
+  { type_id: 'kw:美臀', type_name: '美臀' },
+  { type_id: 'kw:大奶', type_name: '大奶' },
+  { type_id: 'kw:爆乳', type_name: '爆乳' },
+  { type_id: 'kw:丰满', type_name: '丰满' },
+  { type_id: 'kw:4K', type_name: '4K' },
+  { type_id: 'kw:AI', type_name: 'AI' },
+  { type_id: 'kw:国产', type_name: '国产' },
 ];
+const PLAYLIST_IDS = ['playno', 'playjp', 'playctext', 'playai', 'playgp'];
 const SORTS = [['time', '最新发布'], ['hits_day', '今日热门'], ['hits_week', '本周热门'], ['hits_month', '本月热门'], ['hits', '最多播放'], ['score', '最高评分']];
 
 function cleanText(s) { return String(s || '').replace(/\s+/g, ' ').trim(); }
@@ -68,7 +93,9 @@ function parseCards(html) {
 async function home() {
   const filters = {};
   for (const c of CLASSES) {
-    filters[c.type_id] = [{ key: 'sort', name: '排序', value: SORTS.map((s) => ({ n: s[1], v: s[0] })) }];
+    if (PLAYLIST_IDS.includes(c.type_id)) {
+      filters[c.type_id] = [{ key: 'sort', name: '排序', value: SORTS.map((s) => ({ n: s[1], v: s[0] })) }];
+    }
   }
   return { class: CLASSES, filters };
 }
@@ -81,7 +108,13 @@ async function category(reqIn) {
   const tid = String(Array.isArray(body.id) ? body.id[0] : body.id || '').trim();
   const pg = Math.max(1, parseInt(body.page, 10) || 1);
   const filters = body.filters || body.extend || {};
-  const slug = CLASSES.some((c) => c.type_id === tid) ? tid : 'playjp';
+  if (tid.indexOf('kw:') === 0) {
+    const kw = tid.slice(3);
+    const url = HOST + '/playsearch/?wd=' + encodeURIComponent(kw) + (pg > 1 ? '&page=' + pg : '');
+    const list = parseCards(await getText(url));
+    return { page: pg, pagecount: list.length >= 30 ? pg + 1 : pg, list };
+  }
+  const slug = PLAYLIST_IDS.includes(tid) ? tid : 'playjp';
   const sort = SORTS.some((s) => s[0] === filters.sort) ? filters.sort : 'time';
   const url = HOST + '/playlist/' + slug + '/?by=' + sort + (pg > 1 ? '&page=' + pg : '');
   const list = parseCards(await getText(url));
@@ -137,8 +170,8 @@ async function search(reqIn) {
   const wd = String(Array.isArray(body.wd) ? body.wd[0] : body.wd || '').trim();
   const pg = Math.max(1, parseInt(body.page, 10) || 1);
   if (!wd) return { page: pg, pagecount: 1, list: [] };
-  const list = parseCards(await getText(HOST + '/playsearch/?wd=' + encodeURIComponent(wd)));
-  return { page: pg, pagecount: pg, list };
+  const list = parseCards(await getText(HOST + '/playsearch/?wd=' + encodeURIComponent(wd) + (pg > 1 ? '&page=' + pg : '')));
+  return { page: pg, pagecount: list.length >= 30 ? pg + 1 : pg, list };
 }
 
 async function reqRaw(url, headers, timeoutMs) {
