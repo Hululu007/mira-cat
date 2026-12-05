@@ -29,7 +29,7 @@ function H(referer) {
 }
 async function getText(url, referer) {
   try {
-    const res = await req.get(url, { headers: H(referer), timeout: 20000, maxRedirects: 10 });
+    const res = await req.get(url, { headers: H(referer), timeout: 8000, maxRedirects: 10 });
     const data = (res && res.data !== undefined) ? res.data : res;
     return String(data || '');
   } catch { return ''; }
@@ -46,15 +46,18 @@ async function fetchViaRelay(url, referer) {
     return String(data || '');
   } catch { return ''; }
 }
+// 2026-12-06：站方上了 Cloudflare 验证，直连回验证页（或挂到超时把 App 预算吃光，
+// 中转轮不到），中转实测 6/6 通（约 1.2s、24 条）。改中转优先：中转→中转重试→直连兜底。
 async function listSmart(url, referer) {
-  const html = await getText(url, referer);
-  let list = parseList(html);
+  let rh = await fetchViaRelay(url, referer);
+  let list = parseList(rh);
   if (!list.length) {
-    const rh = await fetchViaRelay(url, referer);
-    const list2 = parseList(rh);
-    if (list2.length) return { list: list2, html: rh };
+    rh = await fetchViaRelay(url, referer);
+    list = parseList(rh);
   }
-  return { list, html };
+  if (list.length) return { list, html: rh };
+  const html = await getText(url, referer);
+  return { list: parseList(html), html };
 }
 function stripTags(s) {
   return String(s || '').replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/\s+/g, ' ').trim();
@@ -182,20 +185,20 @@ async function category(reqIn) {
     // App 认为已加载全部、不再请求第 2 页；limit 改为真实页大小 24。
     return { page: 1, pagecount: 9999, limit: 24, total: list.length ? 999999 : 0, list };
   }
-  // 第 2 页起：先 GET 一次同取 csrf token 与 cookie，再带 cookie POST 翻页；
-  // 直连 POST 解析为空时走中转 POST（同样带 cookie）
-  let base = await getWithCookies(url, HOST);
+  // 第 2 页起：中转 GET 先行同取 csrf token 与 cookie（中转 x-set-cookie 透传，
+  // 2026-12-06 实测 POST 回 24 条新内容），中转 POST 先行；直连只作兜底。
+  let base = await relayGetFull(url, HOST);
   if (!parseList(base.html).length) {
-    const rb = await relayGetFull(url, HOST);
-    if (parseList(rb.html).length) base = rb;
+    const db = await getWithCookies(url, HOST);
+    if (parseList(db.html).length) base = db;
   }
   const token = parseCsrf(base.html);
   const form = pageForm(tid, page, token);
-  let html = await postWithCookie(url, form, base.cookie, HOST);
+  let html = await relayPostFull(url, form, base.cookie, HOST);
   let list = parseList(html);
   if (!list.length) {
-    const rh = await relayPostFull(url, form, base.cookie, HOST);
-    list = parseList(rh);
+    const dh = await postWithCookie(url, form, base.cookie, HOST);
+    list = parseList(dh);
   }
   return { page, pagecount: 9999, limit: 24, total: list.length ? 999999 : 0, list };
 }
@@ -263,12 +266,12 @@ async function detail(reqIn) {
   const list = [];
   for (const raw of ids.filter(Boolean)) {
     const url = /^https?:\/\//i.test(raw) ? raw : HOST + String(raw).replace(/^\/+/, '');
-    let html = await getText(url, HOST);
+    let html = await fetchViaRelay(url, HOST);
     let playUrl = await detailPlayUrl(html, raw);
     if (playUrl.startsWith('未找到视频源')) {
-      const rh = await fetchViaRelay(url, HOST);
-      const playUrl2 = await detailPlayUrl(rh, raw);
-      if (!playUrl2.startsWith('未找到视频源')) { html = rh; playUrl = playUrl2; }
+      const dh = await getText(url, HOST);
+      const playUrl2 = await detailPlayUrl(dh, raw);
+      if (!playUrl2.startsWith('未找到视频源')) { html = dh; playUrl = playUrl2; }
     }
     const tm = html.match(/data-video-title-base="([^"]+)"/i);
     const title = tm ? stripTags(tm[1]) : 'NoodleMagazine';
