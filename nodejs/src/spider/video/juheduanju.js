@@ -355,7 +355,9 @@ function jyHeaders(referer) {
 function jyProxyCover(url) {
   const u = String(url || '').trim();
   if (!u || !u.startsWith('http')) return u;
-  if (u.indexOf('pic.elcvgx.com') !== -1) return JY_HG + '/img?url=' + encodeURIComponent(u);
+  // 2026-12-05 封面图床再迁 pic.adjykj.com（同 AES 加密），51chigua Worker 实测可解；
+  // huangguo-cover 白名单无 adjykj 回 403、bagua 回 400。故 pic.* 全走 51chigua。
+  if (/pic\.[a-z0-9]+\.(cn|com)/i.test(u)) return 'https://51chigua.li768435813.workers.dev/img?url=' + encodeURIComponent(u);
   return JY_BAGUA + '/img?url=' + encodeURIComponent(u);
 }
 function jyIsRealPage(text) {
@@ -465,8 +467,6 @@ const JY_CATS = [
   { type_id: 'manju', type_name: '成人漫剧' },
   { type_id: 'zhenrenju', type_name: '真人剧' },
   { type_id: 'shipin', type_name: '成人视频' },
-  { type_id: 'manhua', type_name: '成人漫画' },
-  { type_id: 'xiaoshuo', type_name: '成人小说' },
   { type_id: 'paihang', type_name: '热播榜' },
   { type_id: 'biaoqian', type_name: '标签榜' },
   { type_id: 'biaoqian/ntr', type_name: 'NTR' },
@@ -593,7 +593,7 @@ const jy = {
 
 /* ================= 黄果短剧（huangguoai.com，移植自独立版 huangguo.js） ================= */
 const HG_HOST = 'https://huangguoai.com';
-const HG_IMG = 'https://huangguo-cover.li768435813.workers.dev/img?url=';
+const HG_IMG = 'https://51chigua.li768435813.workers.dev/img?url=';
 const HG_RELAY = 'https://duanju91-fetch.li768435813.workers.dev/';
 function hgHeaders(referer) {
   return { 'User-Agent': UA, 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'zh-CN,zh;q=0.9', 'Referer': referer || HG_HOST + '/' };
@@ -1991,7 +1991,8 @@ async function category(reqIn) {
   const plat = PLATS[tid] || cg;
   const pkey = PLATS[tid] ? tid : 'chengguo';
   const cats = platCats(pkey);
-  const sub = String((body.extend && body.extend.class) || body.class || cats[0].type_id);
+  const ext = body.filters || body.extend || {};
+  const sub = String(ext.class || body.class || cats[0].type_id);
   const valid = cats.some(c => c.type_id === sub) ? sub : cats[0].type_id;
   let list = [], hasMore = false, rPagecount = 0, rTotal = 0;
   try {
