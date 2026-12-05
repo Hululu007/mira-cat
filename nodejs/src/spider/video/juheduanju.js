@@ -1615,7 +1615,288 @@ const ht = {
   }
 };
 
-const PLATS = { chengguo: cg, jiuyi: jy, huangguo: hg, jinguo: jg, yeguo: yg, huanggua: hgu, aiguo: ag, heitao: ht };
+
+/* ================= 平台: 柚子短剧 ================= */
+// youzidj.com SSR；播放走 youzidj-fetch Worker（同独立源 youzidj.js）。
+const YZ_SITE = 'https://youzidj.com';
+const YZ_FETCH = 'https://youzidj-fetch.li768435813.workers.dev';
+const YZ_GENRES = [['cultivation','修仙'],['wealthy-family','豪门'],['urban','都市'],['costume','古装'],['family-ethics','家庭伦理'],['martial-arts','武侠'],['campus','校园']];
+const YZ_TAGS = [['romance','情感'],['yu-jie','御姐'],['ni-xi','逆袭'],['tiao-jiao','调教'],['shu-nu','熟女'],['ren-qi','人妻'],['hou-gong','后宫'],['tou-qing','偷情'],['qi-huan','奇幻'],['xi-tong','系统'],['nu-pu','女仆'],['luo-li','萝莉'],['lu-mao','绿帽'],['xuan-yi','悬疑'],['mu-zi','母子'],['jiao-shi','教师'],['apocalypse','末日'],['chong-sheng','重生'],['chuan-yue','穿越'],['fu-nu','父女'],['jie-di','姐弟']];
+function yzParseCards(html) {
+  const list = []; const seen = new Set();
+  const re = /\/dramas\/([a-z0-9-]+)\//g; let m;
+  while ((m = re.exec(html || '')) !== null) {
+    const slug = m[1];
+    if (seen.has(slug)) continue;
+    const seg = html.slice(Math.max(0, m.index - 1200), m.index + 1200);
+    if (seg.indexOf('drama-card') < 0) continue;
+    const imgM = seg.match(/<img[^>]+src="([^"]+)"/);
+    const altM = seg.match(/alt="([^"]+)"/);
+    const titleM = seg.match(/class="[^"]*title[^"]*"[^>]*>([^<]+)</);
+    const epM = seg.match(/更新至\s*\d+\s*集|全\s*\d+\s*集/);
+    seen.add(slug);
+    list.push({ vod_id: 'youzi:' + slug, vod_name: clean(altM ? altM[1] : (titleM ? titleM[1] : m[1])), vod_pic: imgM ? (imgM[1].startsWith('http') ? imgM[1] : YZ_SITE + imgM[1]) : '', vod_remarks: epM ? epM[0] : '' });
+    if (list.length >= 24) break;
+  }
+  return list;
+}
+const yz = {
+  cats: [{ type_id: 'all', type_name: '全部短剧' }]
+    .concat(YZ_GENRES.map(g => ({ type_id: 'g_' + g[0], type_name: g[1] })))
+    .concat(YZ_TAGS.map(g => ({ type_id: 't_' + g[0], type_name: g[1] }))),
+  list: async function (cat, page) {
+    let base = '/dramas/';
+    if (cat && cat.startsWith('g_')) base = '/dramas/category/' + cat.slice(2) + '/';
+    else if (cat && cat.startsWith('t_')) base = '/tags/' + cat.slice(2) + '/';
+    const html = await httpGet(YZ_SITE + base + (page > 1 ? 'page/' + page + '/' : ''), { 'User-Agent': UA, 'Referer': YZ_SITE + '/' });
+    const list = yzParseCards(html);
+    return { list, hasMore: list.length >= 24 };
+  },
+  search: async function (wd) {
+    const html = await httpGet(YZ_SITE + '/search/?q=' + encodeURIComponent(wd), { 'User-Agent': UA, 'Referer': YZ_SITE + '/' });
+    return yzParseCards(html);
+  },
+  detail: async function (vid) {
+    const slug = String(vid || '').trim();
+    const html = await httpGet(YZ_SITE + '/dramas/' + slug + '/', { 'User-Agent': UA, 'Referer': YZ_SITE + '/' });
+    if (!html) return null;
+    let name = '', pic = '', desc = ''; const eps = [];
+    const ldRe = /<script type="application\/ld\+json">([\s\S]*?)<\/script>/g; let lm;
+    while ((lm = ldRe.exec(html)) !== null) {
+      try {
+        const d = JSON.parse(lm[1]);
+        const items = Array.isArray(d) ? d : [d];
+        for (const it of items) {
+          if (it && (it['@type'] === 'TVSeason' || it.episode)) {
+            name = it.name || name; desc = it.description || desc;
+            pic = (typeof it.image === 'string' ? it.image : (it.image && it.image.url)) || pic;
+            for (const e of (it.episode || [])) {
+              const no = parseInt(e.episodeNumber, 10) || (eps.length + 1);
+              eps.push({ no, name: '第' + no + '集', url: 'youzi://' + slug + '/' + no });
+            }
+          }
+        }
+      } catch (e) {}
+    }
+    if (!eps.length) {
+      const epRe = /\/episode-(\d+)\//g; const epSet = new Set(); let em2;
+      while ((em2 = epRe.exec(html)) !== null) epSet.add(parseInt(em2[1], 10));
+      const sorted = Array.from(epSet).sort((a, b) => a - b);
+      for (const n of sorted) eps.push({ no: n, name: '第' + n + '集', url: 'youzi://' + slug + '/' + n });
+    }
+    if (!eps.length) {
+      const totalM = html.match(/共\s*(\d+)\s*集|更新至\s*(\d+)\s*集/);
+      const total = totalM ? parseInt(totalM[1] || totalM[2], 10) : 1;
+      for (let i = 1; i <= total; i++) eps.push({ no: i, name: '第' + i + '集', url: 'youzi://' + slug + '/' + i });
+    }
+    if (!name) { const t = html.match(/<title>([^<]+)<\/title>/); name = t ? clean(t[1]).replace(/\s*[-|].*$/, '') : slug; }
+    if (pic && !pic.startsWith('http')) pic = YZ_SITE + pic;
+    return { name, pic, desc, eps };
+  },
+  play: async function (vid, no) {
+    const slug = String(vid || '').trim();
+    const html = await httpGet(YZ_SITE + '/dramas/' + slug + '/', { 'User-Agent': UA, 'Referer': YZ_SITE + '/' });
+    // 集页链接在 JSON-LD episode url 里；取第 no 集的 data-video 需进集页。
+    let epUrl = '';
+    const ldRe = /<script type="application\/ld\+json">([\s\S]*?)<\/script>/g; let lm;
+    while ((lm = ldRe.exec(html || '')) !== null && !epUrl) {
+      try {
+        const d = JSON.parse(lm[1]);
+        const items = Array.isArray(d) ? d : [d];
+        for (const it of items) for (const e of ((it && it.episode) || [])) {
+          if ((parseInt(e.episodeNumber, 10) || 0) === no && e.url) epUrl = e.url;
+        }
+      } catch (e) {}
+    }
+    if (!epUrl) epUrl = YZ_SITE + '/dramas/' + slug + '/season-1/episode-' + no + '/';
+    if (!epUrl.startsWith('http')) epUrl = YZ_SITE + epUrl;
+    const epHtml = await httpGet(epUrl, { 'User-Agent': UA, 'Referer': YZ_SITE + '/dramas/' + slug + '/' });
+    const vm = (epHtml || '').match(/data-video="([^"]+)"/);
+    if (!vm) return '';
+    return YZ_FETCH + '/play?vid=' + encodeURIComponent(vm[1]);
+  }
+};
+
+/* ================= 平台: 黄桃短剧 (aihuangdou) ================= */
+// 列表 /ai-duanju/ 等，详情 /drama/<id>/，选集 /video/<id>/<ep>/；
+// 播放 POST /api/edge/request 桥接 /api/videos/<id>/episodes/<ep>/playback，
+// 回 streams.main m3u8（2026-12-05 实测）。
+const HD_SITE = 'https://aihuangdou.com';
+function hdParseCards(html) {
+  const list = []; const seen = new Set();
+  const re = /\/drama\/(\d+)\//g; let m;
+  while ((m = re.exec(html || '')) !== null) {
+    if (seen.has(m[1])) continue;
+    const seg = html.slice(Math.max(0, m.index - 1500), m.index + 1500);
+    if (seg.indexOf('drama-card') < 0 && seg.indexOf('<article') < 0 && seg.indexOf('card') < 0) continue;
+    const imgM = seg.match(/<img[^>]+(?:data-src|src)="([^"]+)"/);
+    const altM = seg.match(/alt="([^"]+)"/);
+    const epM = seg.match(/更新至\s*\d+\s*集|全\s*\d+\s*集|共\s*\d+\s*集/);
+    seen.add(m[1]);
+    let pic = imgM ? imgM[1] : '';
+    if (pic && pic.indexOf('pic.elcvgx.com') >= 0) pic = 'https://51chigua.li768435813.workers.dev/img?url=' + encodeURIComponent(pic);
+    list.push({ vod_id: 'huangtao:' + m[1], vod_name: clean(altM ? altM[1] : m[1]), vod_pic: pic, vod_remarks: epM ? epM[0] : '' });
+    if (list.length >= 24) break;
+  }
+  return list;
+}
+const hd = {
+  cats: [
+    { type_id: 'ai-duanju', type_name: 'AI短剧' },
+    { type_id: 'ai-manju', type_name: 'AI漫剧' },
+    { type_id: 'ai-mogai', type_name: 'AI魔改' },
+    { type_id: 'ai-meinv', type_name: 'AI美女' },
+  ],
+  list: async function (cat, page) {
+    const html = await httpGet(HD_SITE + '/' + cat + '/' + (page > 1 ? 'page/' + page + '/' : ''), { 'User-Agent': UA, 'Referer': HD_SITE + '/' });
+    const list = hdParseCards(html);
+    return { list, hasMore: list.length >= 12 };
+  },
+  search: async function (wd) {
+    const html = await httpGet(HD_SITE + '/search/?q=' + encodeURIComponent(wd), { 'User-Agent': UA, 'Referer': HD_SITE + '/' });
+    return hdParseCards(html);
+  },
+  detail: async function (vid) {
+    const id = String(vid || '').trim().split(':').pop();
+    const html = await httpGet(HD_SITE + '/drama/' + id + '/', { 'User-Agent': UA, 'Referer': HD_SITE + '/' });
+    if (!html) return null;
+    const t = html.match(/<title>([^<]+)<\/title>/);
+    const name = t ? clean(t[1]).replace(/\s*[-|].*$/, '') : id;
+    const coverM = html.match(/property="og:image" content="([^"]+)"/);
+    let pic = coverM ? coverM[1] : '';
+    if (pic && pic.indexOf('pic.elcvgx.com') >= 0) pic = 'https://51chigua.li768435813.workers.dev/img?url=' + encodeURIComponent(pic);
+    const totalM = html.match(/data-total="(\d+)"/) || html.match(/共\s*(\d+)\s*集/);
+    const total = totalM ? parseInt(totalM[1], 10) : 1;
+    const eps = [];
+    for (let i = 1; i <= total; i++) eps.push({ no: i, name: '第' + i + '集', url: 'huangtao://' + id + '/' + i });
+    return { name, pic, desc: '', eps };
+  },
+  play: async function (vid, no) {
+    const id = String(vid || '').trim().split(':').pop();
+    const inner = JSON.stringify({});
+    const body = { method: 'POST', path: '/api/videos/' + id + '/episodes/' + no + '/playback', body: Buffer.from(inner, 'utf8').toString('base64'), content_type: 'application/json' };
+    const r = await httpPostJson(HD_SITE + '/api/edge/request', body, { 'User-Agent': UA, 'Referer': HD_SITE + '/video/' + id + '/' });
+    const d = r && r.data ? r.data : r;
+    const streams = d && d.streams;
+    return streams ? (streams.main || streams.preview || '') : '';
+  }
+};
+
+/* ================= 平台: MacCMS 黄果模板四站 ================= */
+// aipornx / aiyinhangko / giceicehit / aihi 同模板：
+// 列表卡 article，详情 /detail/<id>/（aihi 为 /voddetail/），集 /play/<id>-1-<ep>/（aihi /vodplay/）；
+// 播放页 player_data.url = "<hgId>|<ep>"，带播放页 Cookie + huangguo.html Referer
+// 调 /huangguo.php?ac=play&id=&ep= 回 /huangguo.php?ac=media&t= 代理 m3u8（token 自包含）。
+function hgPlat(cfg) {
+  function parseCards(html) {
+    const list = []; const seen = new Set();
+    const re = new RegExp(cfg.detailRe, 'g'); let m;
+    while ((m = re.exec(html || '')) !== null) {
+      if (seen.has(m[1])) continue;
+      const seg = html.slice(Math.max(0, m.index - 900), m.index + 900);
+      const imgM = seg.match(/<img[^>]+(?:data-src|src)="([^"]+)"/);
+      const altM = seg.match(/alt="([^"]+)"/);
+      const epM = seg.match(/更新至\s*\d+\s*集|全\s*\d+\s*集/);
+      seen.add(m[1]);
+      list.push({ vod_id: cfg.key + ':' + m[1], vod_name: clean(altM ? altM[1] : m[1]), vod_pic: imgM ? imgM[1] : '', vod_remarks: epM ? epM[0] : '' });
+      if (list.length >= 36) break;
+    }
+    return list;
+  }
+  return {
+    cats: cfg.cats,
+    list: async function (cat, page) {
+      const html = await httpGet(cfg.site + cat + (page > 1 ? 'page/' + page + '/' : ''), { 'User-Agent': UA, 'Referer': cfg.site + '/' });
+      const list = parseCards(html);
+      return { list, hasMore: list.length >= 24 };
+    },
+    search: async function (wd) {
+      const html = await httpGet(cfg.site + cfg.searchPath + encodeURIComponent(wd) + '/', { 'User-Agent': UA, 'Referer': cfg.site + '/' });
+      return parseCards(html);
+    },
+    detail: async function (vid) {
+      const id = String(vid || '').trim().split(':').pop();
+      const html = await httpGet(cfg.site + cfg.detailPath + id + '/', { 'User-Agent': UA, 'Referer': cfg.site + '/' });
+      if (!html) return null;
+      const t = html.match(/<title>([^<]+)<\/title>/);
+      const name = t ? clean(t[1]).replace(/\s*[-|].*$/, '').replace(/在线观看.*$/, '') : id;
+      const coverM = html.match(/property="og:image" content="([^"]+)"/) || html.match(/<img[^>]+src="([^"]+upload[^"]+)"/);
+      const epRe = new RegExp(cfg.playRe, 'g'); const epSet = new Set(); let em;
+      while ((em = epRe.exec(html)) !== null) epSet.add(parseInt(em[2], 10));
+      let total = epSet.size ? Math.max.apply(null, Array.from(epSet)) : 1;
+      const eps = [];
+      for (let i = 1; i <= total; i++) eps.push({ no: i, name: '第' + i + '集', url: cfg.key + '://' + id + '/' + i });
+      return { name, pic: coverM ? coverM[1] : '', desc: '', eps };
+    },
+    play: async function (vid, no) {
+      const id = String(vid || '').trim().split(':').pop();
+      const playPage = cfg.site + cfg.playPath + id + '-1-' + no + '/';
+      // 先取播放页拿 server_session Cookie（fetch 通道，axios 到这几站会 socket hang up）
+      let cookie = '';
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), TIMEOUT);
+      const r = await fetch(playPage, { headers: { 'User-Agent': UA, 'Referer': cfg.site + cfg.detailPath + id + '/' }, signal: ctl.signal });
+      clearTimeout(timer);
+      const sc = r.headers.getSetCookie ? r.headers.getSetCookie() : [];
+      cookie = sc.map(s => String(s).split(';')[0]).join('; ');
+      const html = await r.text();
+      const pd = html.match(/player_data\s*=\s*(\{[\s\S]*?\})\s*;?\s*<\/script>/);
+      if (!pd) return '';
+      const pj = JSON.parse(pd[1]);
+      const parts = String(pj.url || '').split('|');
+      if (!parts[0]) return '';
+      const api = cfg.site + '/huangguo.php?ac=play&id=' + encodeURIComponent(parts[0]) + '&ep=' + encodeURIComponent(parts[1] || no);
+      const headers = { 'User-Agent': UA, 'Referer': cfg.site + '/static/player/huangguo.html?url=' + encodeURIComponent(pj.url), 'X-Requested-With': 'XMLHttpRequest' };
+      if (cookie) headers['Cookie'] = cookie;
+      const ctl2 = new AbortController();
+      const timer2 = setTimeout(() => ctl2.abort(), TIMEOUT);
+      const ar = await fetch(api, { headers, signal: ctl2.signal });
+      clearTimeout(timer2);
+      const d = await ar.json().catch(() => null);
+      if (d && d.code == 1 && d.url) return d.url.startsWith('http') ? d.url : cfg.site + d.url;
+      return '';
+    }
+  };
+}
+const apx = hgPlat({
+  key: 'aipornx', site: 'https://www.aipornx.cc',
+  cats: [
+    { type_id: '/aidj/anthurium/', type_name: 'AI成人短剧' },
+    { type_id: '/aidj/camelia/', type_name: 'AI成人漫剧' },
+    { type_id: '/aidj/daisy/', type_name: 'AI换脸' },
+    { type_id: '/aidj/frangipani/', type_name: 'AI魔改' },
+  ],
+  detailRe: '/detail/(\\d+)/', detailPath: '/detail/', playPath: '/play/', playRe: '/play/(\\d+)-1-(\\d+)/', searchPath: '/search/',
+});
+const yhk = hgPlat({
+  key: 'aiyinhang', site: 'https://www.aiyinhangko.buzz',
+  cats: [
+    { type_id: '/aidj/AIcrdj/', type_name: 'AI成人短剧' },
+    { type_id: '/aidj/AIcrmj/', type_name: 'AI成人漫剧' },
+    { type_id: '/aidj/AIhl/', type_name: 'AI换脸' },
+    { type_id: '/aidj/AImg/', type_name: 'AI魔改' },
+  ],
+  detailRe: '/detail/(\\d+)/', detailPath: '/detail/', playPath: '/play/', playRe: '/play/(\\d+)-1-(\\d+)/', searchPath: '/search/',
+});
+const gic = hgPlat({
+  key: 'gice', site: 'https://giceicehit.aisxp.buzz',
+  cats: [
+    { type_id: '/aidj/AIchengrenduanju/', type_name: 'AI成人短剧' },
+    { type_id: '/aidj/AIchengrenmanju/', type_name: 'AI成人漫剧' },
+  ],
+  detailRe: '/detail/(\\d+)/', detailPath: '/detail/', playPath: '/play/', playRe: '/play/(\\d+)-1-(\\d+)/', searchPath: '/search/',
+});
+const aih = hgPlat({
+  key: 'aihi', site: 'https://aihi.cc',
+  cats: [
+    { type_id: '/vodtype/1/', type_name: 'AI成人短剧' },
+    { type_id: '/vodtype/2/', type_name: 'AI成人漫剧' },
+  ],
+  detailRe: '/voddetail/(\\d+)/', detailPath: '/voddetail/', playPath: '/vodplay/', playRe: '/vodplay/(\\d+)-1-(\\d+)/', searchPath: '/vodsearch/',
+});
+
+
+const PLATS = { chengguo: cg, jiuyi: jy, huangguo: hg, jinguo: jg, yeguo: yg, huanggua: hgu, aiguo: ag, heitao: ht, youzi: yz, huangtao: hd, aipornx: apx, aiyinhang: yhk, gice: gic, aihi: aih };
 const PLAT_LIST = [
   { key: 'chengguo', name: '橙果' },
   { key: 'jiuyi', name: '91成人短剧' },
@@ -1625,6 +1906,12 @@ const PLAT_LIST = [
   { key: 'huanggua', name: '黄瓜短剧' },
   { key: 'aiguo', name: '爱果短剧' },
   { key: 'heitao', name: '黑桃短剧' },
+  { key: 'youzi', name: '柚子短剧' },
+  { key: 'huangtao', name: '黄桃短剧' },
+  { key: 'aipornx', name: 'AiPorn' },
+  { key: 'aiyinhang', name: 'AI淫航' },
+  { key: 'gice', name: 'AI小视频' },
+  { key: 'aihi', name: 'AIHI' },
 ];
 function platCats(key) { return PLATS[key].cats.map(c => ({ type_id: c.type_id, type_name: c.type_name })); }
 function splitId(id) {
@@ -1664,6 +1951,12 @@ const PLAY_UA_HEADERS = {
   huanggua: { 'Referer': HGU_SITE + '/', 'User-Agent': UA },
   aiguo: { 'Referer': AG_SITE + '/', 'User-Agent': UA },
   heitao: { 'Referer': HT_SITE + '/', 'User-Agent': UA },
+  youzi: { 'Referer': YZ_SITE + '/', 'User-Agent': UA },
+  huangtao: { 'Referer': HD_SITE + '/', 'User-Agent': UA },
+  aipornx: { 'Referer': 'https://www.aipornx.cc/', 'User-Agent': UA },
+  aiyinhang: { 'Referer': 'https://www.aiyinhangko.buzz/', 'User-Agent': UA },
+  gice: { 'Referer': 'https://giceicehit.aisxp.buzz/', 'User-Agent': UA },
+  aihi: { 'Referer': 'https://aihi.cc/', 'User-Agent': UA },
 };
 
 /* ================= 接口 ================= */
@@ -1751,7 +2044,7 @@ async function search(reqIn) {
   if (!wd) return { page: 1, pagecount: 1, limit: 0, total: 0, list: [] };
   const out = [];
   const seen = new Set();
-  const jobs = ['chengguo', 'jiuyi', 'huangguo', 'jinguo', 'yeguo', 'huanggua', 'aiguo', 'heitao'].map(async (k) => {
+  const jobs = ['chengguo', 'jiuyi', 'huangguo', 'jinguo', 'yeguo', 'huanggua', 'aiguo', 'heitao', 'youzi', 'huangtao', 'aipornx', 'aiyinhang', 'gice', 'aihi'].map(async (k) => {
     try {
       const r = await PLATS[k].search(wd);
       return (r || []).slice(0, 10);
