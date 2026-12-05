@@ -435,6 +435,9 @@ function playHeader(cdn) {
   }
   return h;
 }
+// 2026-12-06 二修：桥接 POST 直连 porncgw.com 在手机上被 CF 挑战（页面取数走 Worker
+// 正是因此），fetchPlayback 直连失败→play 落 parse:1 嗅探→视频加载失败。改桥接 POST
+// 先走 Worker /f/ 转发（Worker v5 起支持 POST），直连作兜底。
 async function fetchPlayback(path) {
   const m = String(path || '').match(/^\/(video|drama)\/(\d+)(?:\/(\d+))?\//);
   if (!m) return null;
@@ -442,19 +445,23 @@ async function fetchPlayback(path) {
     ? '/api/videos/' + m[2] + '/episodes/' + (m[3] || '1') + '/playback'
     : '/api/videos/' + m[2] + '/playback';
   const payload = { method: 'POST', path: apiPath, body: b64std('{}'), content_type: 'application/json' };
+  const bodyStr = JSON.stringify(payload);
+  const targets = [viaWorker(EDGE_BRIDGE), EDGE_BRIDGE];
   for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const res = await req.post(EDGE_BRIDGE, JSON.stringify(payload), {
-        headers: { 'User-Agent': UA, 'Accept': 'application/json', 'Content-Type': 'application/json', 'Referer': HOST + path },
-        timeout: 15000,
-      });
-      let d = res && res.data;
-      if (typeof d === 'string') { try { d = JSON.parse(d); } catch (e) { d = null; } }
-      const p = (d && d.data) || d;
-      if (p && p.streams && p.streams.main && (!p.manifest_method || p.manifest_method === 'GET')) {
-        return { url: String(p.streams.main), cdn: p.cdn || null };
-      }
-    } catch (e) { /* 重试一次 */ }
+    for (const target of targets) {
+      try {
+        const res = await req.post(target, bodyStr, {
+          headers: { 'User-Agent': UA, 'Accept': 'application/json', 'Content-Type': 'application/json', 'Referer': HOST + path },
+          timeout: 15000,
+        });
+        let d = res && res.data;
+        if (typeof d === 'string') { try { d = JSON.parse(d); } catch (e) { d = null; } }
+        const p = (d && d.data) || d;
+        if (p && p.streams && p.streams.main && (!p.manifest_method || p.manifest_method === 'GET')) {
+          return { url: String(p.streams.main), cdn: p.cdn || null };
+        }
+      } catch (e) { /* 下一条路 */ }
+    }
     if (attempt < 1) await sleep(500);
   }
   return null;
