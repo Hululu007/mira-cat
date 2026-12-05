@@ -810,8 +810,8 @@ function subWarm(durl) {
 // 用户点名的 無碼流出 / 减码 / 减少马赛克 在站方索引里无完全对应名，未硬凑（最接近为 無碼破解 +
 // 無碼A片菜单，见 NOTES.md）；大屁股无完全对应名，站方自有近义项为 美臀 / 巨尻，已列出。
 const CATS = [
-  { id: 'kw_wumapojie', name: '無碼破解', kind: 'hot', path: '無碼破解' },
-  { id: 'kw_dapigu', name: '大屁股', kind: 'merge', path: '大屁股', parts: ['美臀', '巨尻'] },
+  { id: 'kw_wumapojie', name: '無碼破解', kind: 'kw', path: '無碼破解' },
+  { id: 'kw_jujiri', name: '巨尻', kind: 'kw', path: '巨尻' },
   { id: 'kw_juru', name: '巨乳', kind: 'kw', path: '巨乳' },
   { id: 'menu_censored', name: '日本A片', kind: 'menu', path: 'censored' },
   { id: 'menu_uncensored', name: '無碼A片', kind: 'menu', path: 'uncensored' },
@@ -2340,6 +2340,15 @@ async function playInner(reqIn) {
   // 裸详情地址（懒解析集）即 durl 本身，payload 为空、走下面的重取；v2 从未收到裸地址，
   // 沿用“无 @@ 即 payload 本身”的旧解析会把整条 durl 当 payload、铸 master 必然失败。
   let { durl, payload, bare, wantHeight, wantAdaptive } = parsePlayId(rawId);
+  if (!payload && durl) {
+    // 无 payload 时（详情走 /api/hot 只带 bare）先重取详情 HTML 提 payload，
+    // 否则 mintMaster 对 b-cdn bare 直接放弃、播放必失败
+    try {
+      const path0 = durl.startsWith('http') ? durl.slice(HOST.length) : durl;
+      const html0 = await withTimeout(getHtmlOnly(path0, 15000), 15000, '');
+      if (html0) payload = extractPayload(html0);
+    } catch (e) {}
+  }
   if (!payload && !bare && durl) {
     // v7：懒解析集先凭番号调 /api/hot 取 bare（绕开已死的详情 HTML 腿；直连先行、失败走 Worker v2）。
     try {
