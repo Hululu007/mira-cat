@@ -357,7 +357,7 @@ function jyProxyCover(url) {
   if (!u || !u.startsWith('http')) return u;
   // 2026-12-05 封面图床再迁 pic.adjykj.com（同 AES 加密），51chigua Worker 实测可解；
   // huangguo-cover 白名单无 adjykj 回 403、bagua 回 400。故 pic.* 全走 51chigua。
-  if (/pic\.[a-z0-9]+\.(cn|com)/i.test(u)) return 'https://duanju91-cover.li768435813.workers.dev/img?url=' + encodeURIComponent(u);
+  if (/pic\.[a-z0-9]+\.(cn|com)/i.test(u)) return 'https://51chigua.li768435813.workers.dev/img?url=' + encodeURIComponent(u);
   return JY_BAGUA + '/img?url=' + encodeURIComponent(u);
 }
 function jyIsRealPage(text) {
