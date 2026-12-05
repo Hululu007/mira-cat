@@ -941,7 +941,9 @@ async function detail(reqIn) {
         eps.push((sc.name || ('场景' + sc.ep)) + '$jx:' + slug + '@@' + sc.ep + '@@0');
       }
     } else {
-      eps.push('HLS$jx:' + slug + '@@1@@0');
+      eps.push('1080p$jx:' + slug + '@@1@@1080');
+      eps.push('720p$jx:' + slug + '@@1@@720');
+      eps.push('480p$jx:' + slug + '@@1@@480');
       eps.push('MP4$jx:' + slug + '@@1@@1');
     }
   }
@@ -1261,6 +1263,26 @@ async function play(reqIn) {
           } catch (e) {}
         }
         if (!pick) pick = ordered[0];
+        // 分辨率选择：master 播单按 RESOLUTION 选档（1080/720/480）
+        if (pick && pick.type === 'hls' && wantIdx >= 360) {
+          try {
+            const pl = await jxFetchBytes(pick.url, refFor(pick.url), null, 10000, 1);
+            const txt = pl && pl.buf ? pl.buf.toString('utf8') : '';
+            if (txt.includes('#EXT-X-STREAM-INF')) {
+              const vars = [];
+              const lines2 = txt.split(/\r?\n/);
+              for (let i = 0; i < lines2.length; i++) {
+                const rm = lines2[i].match(/RESOLUTION=(\d+)x(\d+)/);
+                if (lines2[i].includes('#EXT-X-STREAM-INF') && lines2[i + 1] && !lines2[i + 1].startsWith('#')) {
+                  vars.push({ h: rm ? parseInt(rm[2], 10) : 0, u: jxResolveKeepQuery(lines2[i + 1].trim(), pick.url) });
+                }
+              }
+              vars.sort((a, b) => b.h - a.h);
+              const chosen = vars.find((v) => v.h <= wantIdx) || vars[vars.length - 1];
+              if (chosen) pick = { name: chosen.h + 'p', url: chosen.u, type: 'hls' };
+            }
+          } catch (e) {}
+        }
         if (pick) {
           const r = toProxy(pick.url);
           if (r) return attach(r);
