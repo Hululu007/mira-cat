@@ -120,7 +120,7 @@ async function getText(url, referer) {
   const legJina = (async () => {
     try {
       const r = await req.get(JINA + url, {
-        headers: { 'User-Agent': UA, 'x-respond-with': 'html' },
+        headers: { 'User-Agent': UA, 'x-respond-with': 'html', 'x-no-cache': 'true' },
         timeout: 30000,
       });
       const t = typeof r.data === 'string' ? r.data : '';
@@ -137,7 +137,7 @@ async function getText(url, referer) {
   // ③ jina Markdown 兜底
   try {
     const r = await req.get(JINA + url, {
-      headers: { 'User-Agent': UA, Accept: 'text/plain' },
+      headers: { 'User-Agent': UA, Accept: 'text/plain', 'x-no-cache': 'true' },
       timeout: 30000,
     });
     const t = typeof r.data === 'string' ? r.data : '';
@@ -1192,7 +1192,7 @@ async function play(reqIn) {
     try { return subExtractCode(slug.toUpperCase()) ? await subSearchAll('jx:' + slug) : []; } catch (e) { return []; }
   })();
   const attach = async (result) => {
-    const subs = await subsP;
+    const subs = await Promise.race([subsP, new Promise((r) => setTimeout(() => r([]), 2000))]);
     if (subs && subs.length) result.subs = subs;
     return result;
   };
@@ -1204,10 +1204,7 @@ async function play(reqIn) {
   };
   // 详情页 HTML 只 GET、不 POST（令牌不消耗），拿 live/tid 备用。
   // 2026-12-05 根因：详情时 POST 消耗令牌 + play() 再调 Worker 撞 60 秒限流。
-  let html = '';
-  try { html = await jxGetDetailHtml(detailUrl); } catch (e) { /* ignore */ }
-  const lt = jxLiveTid(html);
-  const live = lt.live || '', tid = lt.tid || '';
+  const live = '', tid = '';
   // ① Worker /resolve 现铸拿 /h 直达地址（2026-12-05 真机否决 /play 302 版：
   //    播放器不跟 302。改蜘蛛先调 /resolve 拿最终 /h 地址再交给播放器）
   try {
