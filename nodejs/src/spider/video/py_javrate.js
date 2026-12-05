@@ -810,19 +810,6 @@ function subWarm(durl) {
   subSearchAll(durl).catch(() => {});
 }
 
-// 详情侧登记+预热字幕（2026-12-06）：subCacheName 此前从未被调用，
-// subNameCache 恒空 → play() 提不到番号 → 字幕从未搜过（用户点开几部
-// 都没字幕）。详情返回前登记真标题（带番号）并预热，点播时命中缓存。
-function jrRegSub(durl, res) {
-  try {
-    const vod = res && res.list && res.list[0];
-    const name = vod && vod.vod_name ? String(vod.vod_name) : '';
-    if (!name) return;
-    subCacheName(durl, name);
-    if (subExtractCode(name)) subWarm(durl);
-  } catch (e) { /* 字幕登记失败不影响详情 */ }
-}
-
 
 
 // ---------------- JavRate 分类（全部站方实测存在） ----------------
@@ -834,7 +821,6 @@ function jrRegSub(durl, res) {
 const ACTORS = [["波多野结衣", "/actor/detail/016e83ea-b63e-4cf8-a748-7bb56c9bffce.html"], ["天馬唯", "/actor/detail/440d1a24-b2dd-413c-a52a-50cf0834bff5.html"], ["皆月光", "/actor/detail/0b04ad70-0270-41a0-9e55-2b80c6976d07.html"], ["美園和花", "/actor/detail/fec76bf7-8eb1-47c1-8ee2-405ffa28c8bb.html"], ["柏木小夏", "/actor/detail/fbd6ee54-8d58-4097-9f8e-1e7d80e6bdd4.html"], ["逢澤美優", "/actor/detail/87fd319c-32ec-4906-831c-239275ef8fcf.html"], ["北岡果林", "/actor/detail/515e6fe7-db4b-460a-a537-3778d9dbd7b1.html"], ["椿莉香", "/actor/detail/504ff1e9-c5f1-4fe8-a146-1a095ede95ca.html"], ["倉本菫", "/actor/detail/be3e9ac8-6292-4c18-9979-5a187e12dd73.html"], ["森澤佳奈", "/actor/detail/93acd093-8426-4f23-8ab7-e5d01e779640.html"], ["羽月乃蒼", "/actor/detail/64308d16-fbc8-4f76-bbcf-08bc08082b43.html"], ["北野未奈", "/actor/detail/176f9884-fa22-4a41-9ccd-4f0362a96252.html"], ["松本一香", "/actor/detail/c8a5534f-fc89-43c3-82b7-786f8283d036.html"], ["小野坂唯香", "/actor/detail/b989e5fa-8d6f-45eb-9ce8-47ec6c9e2ffd.html"], ["新村朱里", "/actor/detail/c5f75552-4a91-4712-aeff-70446bea92c1.html"], ["宍戸里帆", "/actor/detail/a2019727-1401-4dae-9f25-774e7db09c7f.html"], ["宮西光", "/actor/detail/a65c48be-cdc6-4734-b5e0-a0038f36db58.html"], ["木下日葵", "/actor/detail/d0c7d22d-523a-4674-811e-82e61dbfe013.html"], ["都月楓", "/actor/detail/e3473277-c3e3-44ec-ab65-ec478e2182e9.html"], ["虹村由美", "/actor/detail/8e042491-ab71-4ecc-8ac6-712b23104f9a.html"], ["美咲佳奈", "/actor/detail/975403e7-ec1c-4aa2-8466-db4b70ef5f0d.html"], ["末広純", "/actor/detail/e60efc02-f07f-4286-8297-f76be5129b20.html"], ["乙愛麗絲", "/actor/detail/5e08d44e-7c8b-494b-8004-a029ca8ae107.html"], ["由良佳奈", "/actor/detail/e288d7e6-198e-4e91-bb11-ea1c17a2737e.html"], ["沙月惠奈", "/actor/detail/5f16b823-f1dd-4a22-8e61-aabae4ac5d96.html"], ["彌生美月", "/actor/detail/69b3598d-c849-478d-85c1-741315e9c223.html"], ["森日向子", "/actor/detail/0088514c-2da9-45f1-bf62-3ff74b052edf.html"], ["小那海綾", "/actor/detail/4f2a90f9-e2ec-4bf9-ae6f-bbf34e940715.html"], ["胡桃櫻花", "/actor/detail/1d2c168e-46df-4306-ab42-b430381831dc.html"], ["五日市芽依", "/actor/detail/d74cd012-470c-43a1-8ec8-f9a93acaaf10.html"], ["小鳥遊渚", "/actor/detail/b387be67-c15d-4b9e-9e02-e85d955d80d6.html"], ["佳乃瑞穗", "/actor/detail/85d0f97c-2a6e-4dac-af84-604680a88d5c.html"], ["井上詩央里", "/actor/detail/e0cb7054-c913-4214-9213-cc8986eac9f3.html"], ["幸田希穗", "/actor/detail/56f4f4ea-820e-4574-8b4d-eb720c942b0a.html"]];
 const CATS = [
   { id: 'kw_wumapojie', name: '無碼破解', kind: 'path', path: '/movie/demosaic' },
-  { id: 'kw_juyao', name: '巨尻', kind: 'kw', path: '巨尻' },
   { id: 'hot', name: '热门', kind: 'path', path: '/movie/new/3-2-{page}/' },
   { id: 'best', name: '热门A片', kind: 'path', path: '/best' },
   { id: 'actors', name: 'AV女优', kind: 'actors', path: '/actor/list' },
@@ -853,9 +839,6 @@ const CATS = [
   { id: 'kw_hushi', name: '護士', kind: 'kw', path: '護士' },
   { id: 'kw_kongjie', name: '空姐', kind: 'kw', path: '空姐' },
   { id: 'kw_ol', name: 'OL', kind: 'kw', path: 'ol' },
-  // 关键词索引（站方 /keywords/movie）：601 条关键词是它的子分类，做筛选小卡片；
-  // 其余分类不再挂关键词卡（2026-12-06 用户令：有真子分类才做小卡片）。
-  { id: 'keywords', name: '关键词', kind: 'keywords', path: '' },
 ];
 // 关键词全表（2026-12-05 实测站方 /keywords/movie 索引，共 601 条）：
 // 全部挂进 home() 的筛选卡片（key 'kw'），点卡即进该关键词页。
@@ -1485,12 +1468,12 @@ function catUrl(cat, page) {
 async function home() {
   const classes = [{ type_id: 'new', type_name: '最新更新' }];
   for (const c of CATS) classes.push({ type_id: c.id, type_name: c.name });
-  // 筛选小卡片只挂有真子分类的分类（2026-12-06 用户令）：AV女优→演员卡，
-  // 关键词→601 关键词卡；其余分类不挂（此前关键词卡挂满每个分类，已收）。
+  // v13：全部关键词做筛选小卡片（KW_ALL 601 条），挂在每个顶级分类下；
+  // App 点卡后 category() 从 body.extend.kw（或 body.filters.kw）取 path 进关键词页。
   const kwOpts = KW_ALL.map(function (p) { return { n: p[1], v: p[0] }; });
   const filters = {};
+  for (const c of classes) filters[c.type_id] = [{ key: 'kw', name: '关键词', value: kwOpts }];
   filters['actors'] = [{ key: 'actor', name: 'AV女优', value: ACTORS.map(function (a) { return { n: a[0], v: a[1] }; }) }];
-  filters['keywords'] = [{ key: 'kw', name: '关键词', value: kwOpts }];
   let list = [];
   try {
     const html = await getHtml('/');
@@ -1499,20 +1482,37 @@ async function home() {
   return { class: classes, filters, list };
 }
 
+// AV女优翻页（2026-12-06 用户提供第 2 页网址坐实）：站方演员作品页
+// /actor/movie/1-0-2-<页>/<演员uuid>.html，每页 20 部，总数在页内「共N部」。
+// 演员详情页只服务端渲染前 20 部，旧版写死 pagecount=1 致无法翻页。
+async function actorList(actorPath, page) {
+  const m = String(actorPath || '').match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
+  if (!m) {
+    const htmlA = await getHtml(actorPath);
+    const listA = lastFetch.kind === 'md' ? parseCardsMd(htmlA, HOST) : parseCards(htmlA, HOST);
+    return { page: 1, pagecount: 1, list: listA };
+  }
+  const html = await getHtml('/actor/movie/1-0-2-' + page + '/' + m[1] + '.html');
+  const list = lastFetch.kind === 'md' ? parseCardsMd(html, HOST) : parseCards(html, HOST);
+  let pagecount = list.length >= 20 ? page + 1 : page;
+  const tm = html.match(/共\s*(\d+)\s*部/);
+  if (tm) pagecount = Math.max(page, Math.ceil(parseInt(tm[1], 10) / 20));
+  else if (lastFetch.kind === 'md') {
+    const tot = mdPageTotal(html);
+    if (tot && tot.total > 0) pagecount = Math.max(page, Math.ceil(tot.total / 20));
+  }
+  return { page, pagecount, list };
+}
+
 async function category(reqIn) {
   const body = reqIn?.body || {};
   const tid = String(Array.isArray(body.id) ? body.id[0] : body.id || body.tid || '');
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   // v13：筛选卡片选中的关键词（App 传 body.extend.kw 或 body.filters.kw，值为关键词 path）；
   // 选中即进该关键词页（与当前顶级分类无关，关键词页本身即内容）。
-  let selActor = String((body.extend && body.extend.actor) || (body.filters && body.filters.actor) || '').trim();
-  // AV女优默认内容（2026-12-06 用户令）：没选演员时默认波多野结衣，不再空列表
-  if (!selActor && tid === 'actors') selActor = ACTORS[0][1];
-  if (selActor) {
-    const htmlA = await getHtml(selActor);
-    const listA = lastFetch.kind === 'md' ? parseCardsMd(htmlA, HOST) : parseCards(htmlA, HOST);
-    return { page: 1, pagecount: 1, list: listA };
-  }
+  const selActor = String((body.extend && body.extend.actor) || (body.filters && body.filters.actor) || '').trim();
+  if (selActor) return actorList(selActor, page);
+  if (tid === 'actors') return actorList(ACTORS[0][1], page);
   const selKw = String((body.extend && body.extend.kw) || (body.filters && body.filters.kw) || '').trim();
   if (selKw) {
     const cat = { kind: 'kw', path: selKw };
@@ -1525,8 +1525,7 @@ async function category(reqIn) {
     }
     return { page, pagecount, list };
   }
-  // 关键词分类没选卡时默认最新内容（选了卡走上面的 selKw 分支进关键词页）
-  if (!tid || tid === 'new' || tid === 'keywords') {
+  if (!tid || tid === 'new') {
     const html = await getHtml('/movie/new');
     return { page: 1, pagecount: 1, list: lastFetch.kind === 'md' ? parseCardsMd(html, HOST) : parseCards(html, HOST) };
   }
@@ -1626,9 +1625,7 @@ async function detail(reqIn) {
           if (mv) {
             const html = await withTimeout(htmlP, 6000, '');
             const payload = html ? extractPayload(html) : '';
-            const r1 = detailFromHot(mv, rawId, durl, payload);
-            jrRegSub(durl, r1);
-            return r1;
+            return detailFromHot(mv, rawId, durl, payload);
           }
         } catch (e) { /* 落 HTML 腿 */ }
       }
@@ -1638,7 +1635,7 @@ async function detail(reqIn) {
   // “6s 追补 < 腿 8s 超时”的必败）；jina 只留作展示兜底，永不作为 payload 来源。
   // 2026-12-06：复用上面已起跑的 htmlP，不再重发一次 getHtmlOnly。
   const htmlFirst = await withTimeout(htmlP, 12000, '');
-  if (htmlFirst) { lastFetch.kind = 'html'; lastFetch.via = 'html-first'; const r2 = detailHtml(htmlFirst, rawId, durl); jrRegSub(durl, r2); return r2; }
+  if (htmlFirst) { lastFetch.kind = 'html'; lastFetch.via = 'html-first'; return detailHtml(htmlFirst, rawId, durl); }
   const md = md0 || (await getMdOnly(rawId));
   if (!md) {
     // v5：全腿落败也回一集懒解析，详情永不空手（play() 内重取详情 HTML 提 payload
@@ -1671,7 +1668,6 @@ async function detail(reqIn) {
       }
     }
   } catch (e) { /* 保持正片，play() 内再试 */ }
-  jrRegSub(durl, base);
   return base;
 }
 
@@ -2472,7 +2468,7 @@ async function playInner(reqIn) {
   // 实测通；本地现铸（getPlayerPage 串行腿 + 直连 POST）手机侧屡屡超时，铸出
   // 的 master 再走本地代理又是未经证实的另一条路。先保能播，再谈提速。
   if (payload && relayUrl) {
-    const subsR = await Promise.race([subsP, sleep(4000).then(() => null)]);
+    const subsR = await Promise.race([subsP, sleep(1500).then(() => null)]);
     const rr = { parse: 0, url: relayUrl, header: { 'User-Agent': UA } };
     if (subsR && subsR.length) rr.subs = subsR;
     return rr;
@@ -2540,7 +2536,7 @@ async function playInner(reqIn) {
   if (!target) if (relayUrl) {
         // 2026-12-06 再修：中转返回也不裸等字幕——subSearchAll 最长 6 秒，叠加
         // 前面的重取 8 秒 + mint 8 秒会撞 20 秒硬预算；同本地路 1.5 秒 race。
-        const subsR = await Promise.race([subsP, sleep(4000).then(() => null)]);
+        const subsR = await Promise.race([subsP, sleep(1500).then(() => null)]);
         const rr = { parse: 0, url: relayUrl, header: { 'User-Agent': UA } };
         if (subsR && subsR.length) rr.subs = subsR;
         return rr;
@@ -2550,7 +2546,7 @@ async function playInner(reqIn) {
   if (variants.length) result.variants = variants;
   // v5：字幕不再 await——1.5 秒 race，超时即不要字幕、先回地址（字幕是加分项，播放地址是主线；
   // subsP 后台继续跑，结果进 subResultCache 供后续点播用）。
-  const subs = await Promise.race([subsP, sleep(4000).then(() => null)]);
+  const subs = await Promise.race([subsP, sleep(1500).then(() => null)]);
   if (subs && subs.length) result.subs = subs;
   return result;
 }
