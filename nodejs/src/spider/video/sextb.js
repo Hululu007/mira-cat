@@ -341,6 +341,16 @@ async function getHtml(url, extraHeaders) {
 //       2) 卡片 class 带修饰时 (如 "tray-item tray-item-uncensored") 也要匹配，
 //          但 tray-item-trailer 预告片块与 tray-item-* 子元素要排除；
 //       3) href 域名兼容 .net/.cc。
+// 番号缓存（2026-12-06）：sextb 部分标题的地址是乱码 slug（如 mida-385-rm
+// 是 /54nsc6hjt），拿 slug 去同族站找片必然 404——跨源现铸全落空、一直转圈
+// （能播的 jqj-009-rm 地址正好是番号，所以一直正常）。列表卡片自带真番号
+// （tray-item-code），parseCards 时按 vod_id 存下，跨源候选改用真番号拼。
+const SX_CODE_CACHE = new Map();
+function sxCodePut(durl, code) {
+  if (!durl || !code) return;
+  SX_CODE_CACHE.set(durl, String(code));
+  if (SX_CODE_CACHE.size > 3000) SX_CODE_CACHE.delete(SX_CODE_CACHE.keys().next().value);
+}
 function parseCards(html) {
   const out = [];
   const seen = new Set();
@@ -373,6 +383,7 @@ function parseCards(html) {
       vod_pic: pic,
       vod_remarks: code,
     });
+    if (code) sxCodePut(fixUrl(path), code);
   }
   return out;
 }
@@ -832,7 +843,8 @@ async function detail(reqIn) {
   if (!html) {
     // 取不到详情 HTML（直连挑战页 + jina 挑战页）：立即回兜底详情，播放走 WebView 嗅探
     const slugM = durl.match(/\/([^/]+)\/?$/);
-    const code = slugM ? slugM[1].toUpperCase() : durl;
+    // 乱码 slug 标题用列表存下的真番号（显示与字幕都靠它），没有才回 slug 大写
+    const code = SX_CODE_CACHE.get(durl) || (slugM ? slugM[1].toUpperCase() : durl);
     const vod = {
       vod_id: durl,
       vod_name: code,
@@ -852,6 +864,8 @@ async function detail(reqIn) {
   let name = '';
   const tm = html.match(/<title>([^<]*)<\/title>/);
   if (tm) name = clean(tm[1]).replace(/\s*-\s*SEXTB.*$/i, '').replace(/Free JAV.*$/i, '').trim();
+  // 详情标题里提番号存缓存（深链进详情、没经过列表时跨源也有真番号可用）
+  if (name) { const dc = subExtractCode(name); if (dc) sxCodePut(durl, dc); }
   // 封面: 优先页面内的 webp poster (cdn001.imggle.net 公开 CDN，直读 200)，
   // 其次 video 标签 poster，再 og:image
   let pic = '';
@@ -886,7 +900,7 @@ async function detail(reqIn) {
   if (!playUrl) {
     // 页面无线路按钮（验证页变体）：回兜底详情，绝不回空线路（App 会判获取失败）
     const slugM2 = durl.match(/\/([^/]+)\/?$/);
-    const code2 = slugM2 ? slugM2[1].toUpperCase() : durl;
+    const code2 = SX_CODE_CACHE.get(durl) || (slugM2 ? slugM2[1].toUpperCase() : durl);
     const vod2 = {
       vod_id: durl,
       vod_name: name || code2,
@@ -1318,9 +1332,12 @@ async function sessEmbedFast(u, line) {
   } catch (e) { /* 落空 */ }
   return '';
 }
-function slugVariants(durl) {
+function slugOf(durl) {
   const m = String(durl).match(/\/([^/]+)\/?$/);
-  const slug = m ? m[1].toLowerCase() : '';
+  return m ? m[1].toLowerCase() : '';
+}
+function slugVariantsFrom(s) {
+  const slug = String(s || '').toLowerCase();
   if (!slug) return [];
   const out = [slug];
   let base = slug;
@@ -1330,6 +1347,9 @@ function slugVariants(durl) {
   if (base !== slug && !out.includes(base + '-rm')) out.push(base + '-rm');
   return out;
 }
+function slugVariants(durl) {
+  return slugVariantsFrom(slugOf(durl));
+}
 // 候选嵌页按 F4 优先排序：每轮线路对全部候选详情并行现铸；结果缓存 10 分钟，
 // 详情打开时后台预热，点播放时直接命中缓存（解决首次解析慢）
 const SX_CROSS_CACHE = new Map();
@@ -1338,11 +1358,18 @@ async function crossEmbeds(durl, hint) {
   if (hit && Date.now() - hit.ts < 600000) return hit.list;
   if (hit && hit.pending) return hit.pending;
   const p = (async () => {
-    const variants = slugVariants(durl);
+    // 候选种子：真番号优先（乱码 slug 标题靠它），slug 兜底；两组变体合并去重
+    const slug = slugOf(durl);
+    const code = (SX_CODE_CACHE.get(durl) || '').toLowerCase();
+    const variants = [];
+    const addV = (v) => { if (v && !variants.includes(v)) variants.push(v); };
+    if (code) for (const v of slugVariantsFrom(code)) addV(v);
+    for (const v of slugVariantsFrom(slug)) addV(v);
     if (!variants.length) return [];
     const details = [];
     for (const v of variants) details.push('https://javct.net/v/' + v);
-    const base = variants[variants.length - 1].replace(/-rm$/i, '');
+    let base = code || slug;
+    while (/-(rm|ltx|sub|leak|uncensored|english|chinese)$/i.test(base)) base = base.replace(/-(rm|ltx|sub|leak|uncensored|english|chinese)$/i, '');
     details.push('https://javplayer.org/v/' + base);
     details.push('https://javplayer.org/v/' + base + '-rm');
     details.push('https://pubjav.com/play/' + base);
