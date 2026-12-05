@@ -1,41 +1,359 @@
+// XVideos (py_xvideos) — 2026-12-06 重写：分类扩到站方 /c/ 全量 38 个；
+// 色情明星改筛选小卡片（48 位，点卡看她的全部作品）；播放解析改走完整
+// hls.m3u8 主单（站方 setVideoHLS 给的是 hls_low 低清主单，只有 480/360），
+// 按真实变体出 1080p/720p 等清晰度集。频道页视频为 JS 加载、服务端取不到，未做。
 import req from '../../util/req.js';
-import * as cheerio from 'cheerio';
 
-const Hi = 'https://www.xvideos.com';
-const qxe = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1.1 Mobile/15E148 Safari/604.1';
-async function Sd(url) {
-  const { data } = await req.get(url, {
-    headers: { 'User-Agent': qxe, 'Referer': Hi },
-    timeout: 20000,
-  });
-  return String(data || '');
-}
+const KEY = 'py_xvideos';
+const NAME = 'XVideos';
+const SITE = 'https://www.xvideos.com';
+const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
 
-const UA = qxe;
+const CATS = [
+  ['/new', '最新'],
+  ['/c/AI-239', 'AI'],
+  ['/c/Amateur-65', '素人'],
+  ['/c/Anal-12', '肛交'],
+  ['/c/Arab-159', '阿拉伯'],
+  ['/c/Asian_Woman-32', '亚洲'],
+  ['/c/ASMR-229', 'ASMR'],
+  ['/c/Ass-14', '屁股'],
+  ['/c/bbw-51', '胖妹'],
+  ['/c/Bi_Sexual-62', '双性'],
+  ['/c/Big_Ass-24', '大屁股'],
+  ['/c/Big_Cock-34', '大屌'],
+  ['/c/Big_Tits-23', '巨乳'],
+  ['/c/Black_Woman-30', '黑人'],
+  ['/c/Blonde-20', '金发'],
+  ['/c/Blowjob-15', '口交'],
+  ['/c/Brunette-25', '棕发'],
+  ['/c/Cam_Porn-58', '直播'],
+  ['/c/Creampie-40', '中出'],
+  ['/c/Cuckold-237', '绿帽'],
+  ['/c/Cumshot-18', '射精'],
+  ['/c/Femdom-235', '女性支配'],
+  ['/c/Fisting-165', '拳交'],
+  ['/c/Fucked_Up_Family-81', '家庭'],
+  ['/c/Gangbang-69', '群交'],
+  ['/c/Gapes-167', '扩张'],
+  ['/c/Indian-89', '印度'],
+  ['/c/Interracial-27', '跨种族'],
+  ['/c/Latina-16', '拉丁'],
+  ['/c/Lesbian-26', '蕾丝'],
+  ['/c/Lingerie-83', '内衣'],
+  ['/c/Mature-38', '成熟'],
+  ['/c/Milf-19', '熟女'],
+  ['/c/Oiled-22', '抹油'],
+  ['/c/Redhead-31', '红发'],
+  ['/c/Solo_and_Masturbation-33', '自慰'],
+  ['/c/Squirting-56', '潮吹'],
+  ['/c/Stockings-28', '丝袜'],
+  ['/c/Teen-13', '少女'],
+  ['pornstars', '色情明星'],
+];
+const STARS = [["Violet Myers", "violet-myers"], ["Riley Reid 1 Model", "riley-reid-1-model"], ["Willow Ryder", "willow-ryder"], ["Vivian Taylor", "vivian-taylor"], ["Abella Danger", "abella-danger"], ["Cory Chase", "cory-chase"], ["Kenzie Reeves", "kenzie-reeves"], ["Mandy Muse", "mandy-muse"], ["Leana Lovings", "leana-lovings"], ["Coco Lovelock", "coco-lovelock"], ["Lexis Star", "lexis-star"], ["Angel Youngs", "angel-youngs"], ["Kali Rose 1", "kali-rose-1"], ["Eliza Ibarra", "eliza-ibarra"], ["Lauren Phillips1", "lauren-phillips1"], ["Lulu Chu", "lulu-chu"], ["Angela White1", "angela-white1"], ["Roxie Sinner", "roxie-sinner"], ["Kayley Gunner", "kayley-gunner"], ["Lana Rhoades", "lana-rhoades"], ["Reallenapaul1", "reallenapaul1"], ["Lexi Luna", "lexi-luna"], ["Charli O", "charli-o"], ["Gabbie Carter", "gabbie-carter"], ["Lily Starfire", "lily-starfire"], ["Jane Wilde", "jane-wilde"], ["Lily Lou", "lily-lou"], ["Sharon Darling", "sharon-darling"], ["Molly Little", "molly-little"], ["Dylann Vox", "dylann-vox"], ["Adriana Chechik", "adriana-chechik"], ["Val Steele", "val-steele"], ["Kira Perez", "kira-perez"], ["Misty Meaner1", "misty-meaner1"], ["Gem Jewels", "gem-jewels"], ["Macy Meadows", "macy-meadows"], ["Abigail Morris", "abigail-morris"], ["Eden Ivy2", "eden-ivy2"], ["Melody Marks", "melody-marks"], ["Emily Willis", "emily-willis"], ["Kira Noir3", "kira-noir3"], ["Jewelz Blu1", "jewelz-blu1"], ["Pennybarber9", "pennybarber9"], ["Chloe Temple", "chloe-temple"], ["Brianna Beach", "brianna-beach"], ["Jenna Starr", "jenna-starr"], ["Hazel Moore", "hazel-moore"], ["Karlee Grey", "karlee-grey"]];
 
 function t(v) { return String(v == null ? '' : v).trim(); }
 function clean(s) {
-  return t(s).replace(/<[^>]*>/g, ' ')
-    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'").replace(/\s+/g, ' ').trim();
-}
-async function reqRaw(url, headers, timeoutMs) {
-  try {
-    const r = await req.get(url, { headers: headers || {}, timeout: timeoutMs || 10000, responseType: 'text', transformResponse: [(d) => d] });
-    const text = typeof r.data === 'string' ? r.data : (r.data === null || r.data === undefined ? '' : JSON.stringify(r.data));
-    const ok = r.status >= 200 && r.status < 300;
-    return { status: r.status || 0, body: ok ? text : '' };
-  } catch (e) {
-    return { status: 0, body: '' };
-  }
-}
-function subWarmUrls(urls, title) {
-  const list = (urls || []).filter(Boolean);
-  for (const u of list) subCacheName(u, title);
-  (async () => { for (const u of list) { try { await subSearchAll(u); } catch (e) {} } })().catch(() => {});
+  return t(s).replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/\s+/g, ' ');
 }
 
-// ---------- 字幕聚合芯（与 py_ero / 第一批同款，照抄） ----------
+async function getHtml(url, referer) {
+  const headers = {
+    'User-Agent': UA,
+    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'Accept-Language': 'zh-TW,zh;q=0.9,en;q=0.7',
+    'Referer': referer || SITE + '/',
+  };
+  try {
+    const r = await req.get(url, { headers, timeout: 25000, maxRedirects: 10 });
+    const data = r && r.data != null ? (typeof r.data === 'string' ? r.data : String(r.data)) : '';
+    if (data && data.length > 200) return data;
+  } catch (e) { /* 换通道2 */ }
+  try {
+    const r = await fetch(url, { headers });
+    if (r && r.ok) { const txt = await r.text(); if (txt && txt.length > 200) return txt; }
+  } catch (e) { /* ignore */ }
+  return '';
+}
+
+function parseCards(html) {
+  const out = [];
+  const seen = new Set();
+  const re = /<p class="title"><a href="(\/video[^"]+)"[^>]*title="([^"]*)"/g;
+  let m;
+  while ((m = re.exec(html)) !== null) {
+    const durl = SITE + m[1];
+    if (seen.has(durl)) continue;
+    seen.add(durl);
+    const win = html.slice(Math.max(0, m.index - 1400), m.index + 400);
+    const imgM = win.match(/data-src="([^"]+)"/) || win.match(/<img[^>]+src="([^"]+)"/);
+    const durM = win.match(/class="duration"[^>]*>([^<]+)</);
+    out.push({
+      vod_id: durl,
+      vod_name: clean(m[2]),
+      vod_pic: imgM ? imgM[1] : '',
+      vod_remarks: durM ? clean(durM[1]) : '',
+    });
+  }
+  return out;
+}
+
+function parsePagecount(html, page, listLen) {
+  let max = 0;
+  const re = /(?:[?&]p=|\/)(\d{1,4})(?:["'&<])/g;
+  let m;
+  const pager = html.slice(html.indexOf('pagination'));
+  const pre = />(?:\d{1,4})</g;
+  while ((m = pre.exec(pager)) !== null) max = Math.max(max, parseInt(m[0].slice(1, -1), 10));
+  if (max > 0) return max;
+  return listLen >= 20 ? page + 1 : page;
+}
+
+async function buildList(url, page) {
+  const html = await getHtml(url);
+  if (!html) return { page, pagecount: page, list: [] };
+  const list = parseCards(html);
+  return { page, pagecount: parsePagecount(html, page, list.length), list };
+}
+
+async function init() { return {}; }
+
+async function home() {
+  const cls = CATS.map(c => ({ type_id: c[0], type_name: c[1] }));
+  const filters = {
+    pornstars: [{ key: 'star', name: '色情明星', value: STARS.map(s => ({ n: s[0], v: s[1] })) }],
+  };
+  let list = [];
+  try {
+    const html = await getHtml(SITE + '/new/1');
+    list = parseCards(html).slice(0, 30);
+  } catch (e) { list = []; }
+  return { class: cls, filters, list };
+}
+
+async function homeVod() {
+  const html = await getHtml(SITE + '/new/1');
+  return { list: parseCards(html).slice(0, 30) };
+}
+
+async function category(reqIn) {
+  const body = reqIn?.body || {};
+  const tid = t(body.tid || body.id) || '/new';
+  const page = Math.max(1, parseInt(body.page, 10) || 1);
+  if (tid === 'pornstars') {
+    const f = body.filters || body.extend || {};
+    let star = t(f.star);
+    if (!STARS.some(s => s[1] === star)) star = STARS[0][1];
+    const url = SITE + '/pornstars/' + star + (page > 1 ? '?p=' + (page - 1) : '');
+    return buildList(url, page);
+  }
+  const cat = CATS.find(c => c[0] === tid) || CATS[0];
+  const url = cat[0] === '/new' ? SITE + '/new/' + page : SITE + cat[0] + (page > 1 ? '/' + (page - 1) : '');
+  return buildList(url, page);
+}
+
+async function search(reqIn) {
+  const body = reqIn?.body || {};
+  const kw = t(body.wd || body.keyword || '');
+  const page = Math.max(1, parseInt(body.page, 10) || 1);
+  if (!kw) return { list: [] };
+  const url = SITE + '/?k=' + encodeURIComponent(kw) + '&p=' + (page - 1);
+  return buildList(url, page);
+}
+
+function variantsOfMaster(master, baseUrl) {
+  const out = [];
+  if (!master || master.indexOf('#EXT-X-STREAM-INF') < 0) return out;
+  const lines = String(master).split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].indexOf('#EXT-X-STREAM-INF') !== 0) continue;
+    let h = 0;
+    const rm = lines[i].match(/RESOLUTION=(\d+)x(\d+)/);
+    if (rm) h = parseInt(rm[2], 10);
+    const nm = lines[i].match(/NAME="([^"]+)"/);
+    const name = nm ? nm[1] : (h ? h + 'p' : '正片');
+    let url = '';
+    for (let j = i + 1; j < lines.length; j++) {
+      const t2 = lines[j].replace(/^\s+|\s+$/g, '');
+      if (t2) { url = t2; break; }
+    }
+    if (!url) continue;
+    if (!/^https?:\/\//i.test(url)) {
+      const bp = String(baseUrl || '').split('?')[0];
+      if (url.indexOf('//') === 0) url = 'https:' + url;
+      else if (url.charAt(0) === '/') url = bp.replace(/^(https?:\/\/[^/]+).*/, '$1') + url;
+      else url = bp.slice(0, bp.lastIndexOf('/') + 1) + url;
+    }
+    out.push({ name, h, url });
+  }
+  out.sort((a, b) => b.h - a.h);
+  return out;
+}
+
+async function detail(reqIn) {
+  const body = reqIn?.body || {};
+  const rawId = String(Array.isArray(body.id) ? body.id[0] : body.id || '');
+  if (!rawId) return { list: [] };
+  const durl = rawId.startsWith('http') ? rawId : SITE + rawId;
+  const html = await getHtml(durl);
+  if (!html) return { list: [] };
+  const pick = (re) => { const m = html.match(re); return m ? m[1] : ''; };
+  const name = clean(pick(/setVideoTitle\(['"]([^'"]+)['"]\)/) || pick(/<title>([^<]+)<\/title>/));
+  const pic = pick(/setThumbUrl\(['"]([^'"]+)['"]\)/) || pick(/og:image" content="([^"]+)"/);
+  const hlsLow = pick(/setVideoHLS\(['"]([^'"]+)['"]\)/);
+  const mp4High = pick(/setVideoUrlHigh\(['"]([^'"]+)['"]\)/);
+  const eps = [];
+  if (hlsLow) {
+    // setVideoHLS 给的是 hls_low 低清主单（只有 480/360）；完整主单同目录 hls.m3u8
+    const fullMaster = hlsLow.replace(/hls_low\.m3u8/, 'hls.m3u8');
+    let master = await getHtml(fullMaster, durl);
+    let vars = variantsOfMaster(master, fullMaster);
+    if (!vars.length) {
+      master = await getHtml(hlsLow, durl);
+      vars = variantsOfMaster(master, hlsLow);
+    }
+    const hi = vars.filter(v => v.h >= 720);
+    const use = hi.length ? hi : vars;
+    for (const v of use) eps.push(v.name + '$' + v.url);
+    if (!eps.length) eps.push('正片$' + hlsLow);
+  }
+  if (!eps.length && mp4High) eps.push('MP4$' + mp4High);
+  if (!eps.length) eps.push('正片$' + durl);
+  const catNames = [];
+  const catRe = /href="\/c\/([^"]+)"[^>]*>([^<]+)</g;
+  let cm;
+  while ((cm = catRe.exec(html)) !== null) {
+    const c = CATS.find(x => x[0] === '/c/' + cm[1]);
+    const nm = c ? c[1] : clean(cm[2]);
+    if (nm && !catNames.includes(nm)) catNames.push(nm);
+  }
+  const actors = [];
+  const acRe = /href="\/pornstars\/([a-z0-9-]+)"/g;
+  let am;
+  while ((am = acRe.exec(html)) !== null) {
+    const s = STARS.find(x => x[1] === am[1]);
+    const nm = s ? s[0] : am[1].replace(/-/g, ' ');
+    if (nm && !actors.includes(nm)) actors.push(nm);
+  }
+  const vod = {
+    vod_id: durl,
+    vod_name: name,
+    vod_pic: pic,
+    vod_remarks: '',
+    vod_class: catNames.slice(0, 8).join(' / '),
+    vod_actor: actors.join(' '),
+    vod_content: name,
+    vod_play_from: 'XVideos',
+    vod_play_url: eps.join('#'),
+  };
+  subRegister([rawId, durl], vod);
+  return { list: [vod] };
+}
+
+async function play(reqIn) {
+  const body = reqIn?.body || {};
+  const id = subNormKey(String(body.id || ''));
+  const subsP = subSearchAll(id).catch(() => []);
+  const headers = { 'User-Agent': UA, 'Referer': SITE + '/' };
+  if (/^https?:\/\//.test(id) && /\.m3u8(\?|$)/.test(id)) {
+    return subAttach({ parse: 0, url: id, header: headers }, subsP);
+  }
+  if (/^https?:\/\//.test(id) && /\.mp4(\?|$)/.test(id)) {
+    return subAttach({ parse: 0, url: id, header: headers }, subsP);
+  }
+  // 集 id 不是直链时回详情页现解（取完整主单最高档）
+  const durl = id.startsWith('http') ? id : SITE + id;
+  const html = await getHtml(durl);
+  const pick = (re) => { const m = html.match(re); return m ? m[1] : ''; };
+  const hlsLow = pick(/setVideoHLS\(['"]([^'"]+)['"]\)/);
+  if (hlsLow) {
+    const fullMaster = hlsLow.replace(/hls_low\.m3u8/, 'hls.m3u8');
+    const master = await getHtml(fullMaster, durl);
+    const vars = variantsOfMaster(master, fullMaster);
+    const hi = vars.filter(v => v.h >= 720);
+    const use = hi.length ? hi : vars;
+    if (use.length) return subAttach({ parse: 0, url: use[0].url, header: headers }, subsP);
+    return subAttach({ parse: 0, url: hlsLow, header: headers }, subsP);
+  }
+  const mp4High = pick(/setVideoUrlHigh\(['"]([^'"]+)['"]\)/);
+  if (mp4High) return subAttach({ parse: 0, url: mp4High, header: headers }, subsP);
+  return { parse: 0, url: '', message: '播放解析失败' };
+}
+
+
+// ---------------- 字幕聚合（沿用旧版 Layer A） ----------------
+function subNormKey(k) {
+  const s = String(k || '');
+  const i = s.indexOf('$');
+  if (i > 0) {
+    const before = s.slice(0, i);
+    if (before.length <= 30 && !/[{/]/.test(before) && !/http/i.test(before)) return s.slice(i + 1).trim();
+  }
+  return s.trim();
+}
+
+// detail 侧登记: 片名按 [detail 入参 id, vod_id, 每个 episode 的
+// 播放 id] 多键写入 subNameCache, 并以首个 episode id 预热搜索。
+function subRegister(detailIds, vod) {
+  try {
+    if (!vod || !vod.vod_name) return;
+    const name = String(vod.vod_name);
+    const keys = new Set();
+    for (const i of (Array.isArray(detailIds) ? detailIds : [detailIds])) {
+      if (i) keys.add(String(i));
+    }
+    if (vod.vod_id) keys.add(String(vod.vod_id));
+    const eps = [];
+    for (const grp of String(vod.vod_play_url || '').split('$$$')) {
+      for (const seg of grp.split('#')) {
+        const k = seg.indexOf('$');
+        if (k >= 0) {
+          const ep = seg.slice(k + 1);
+          if (ep) { keys.add(ep); eps.push(ep); }
+        }
+      }
+    }
+    for (const k of keys) subCacheName(k, name);
+    const warmKey = eps[0] || (vod.vod_id ? String(vod.vod_id) : '');
+    if (warmKey) subWarm(warmKey);
+  } catch (e) { /* 字幕登记失败不影响详情 */ }
+}
+
+// play 侧挂载: 仅当结果带非空 url 且字幕有命中时才加 subs 键。
+async function subAttach(res, subsP) {
+  try {
+    const subs = await subsP;
+    if (subs && subs.length && res && typeof res === 'object' && res.url) res.subs = subs;
+  } catch (e) { /* 字幕挂载失败不影响播放结果 */ }
+  return res;
+}
+
+// ---------------- 字幕聚合 (Layer A 重写, 2026-10-23) ----------------
+// 按用户自有迅雷看看 REX 组件 (xunlei.subtitle) 的方法重写: 旧版把
+// [番号, 全标题, 番号+标题] 多个键的召回合并成一池只排序不过滤,
+// 全标题键的模糊召回灌进大量别片字幕 (实测 JUR-887 全标题键池
+// 前排即 JUX-021 等别片), 且迅雷档位恒占满上限 10, SubtitleCat
+// 永远挤不进来。新版三招 (与组件一致):
+// (a) 键序逐个查、首个有结果的键即停 — 番号键命中的池小而准;
+// (b) 命中后严过滤: 条目 name/langs/ext 须含番号 (宽松形亦可)
+//     或片名全文, 不含的全扔, 无回退 (组件原法的回退宽松名单
+//     在冷门番号上会把邻近番号的模糊池整池放行, 实测有害已删;
+//     乱码单字键亦实测能召回无关字幕, 同样靠严过滤挡下);
+// (c) 组件打分: cid_match 100000、含番号 +25000, 再加 oracle 自
+//     带 score / fingerprintScore / 下载量, 按名+址去重取 top。
+// 槽位 (用户钦定): 迅雷 (键序 [番号, 紧凑番号]) > 迅雷看看
+// (组件完整键序 [番号, 紧凑番号, 番号+标题, 紧凑番号+标题,
+// 全标题]) > SubtitleCat; 两迅雷槽同走同一 oracle 接口、不管
+// 重不重复, 合并按 URL 去重、同条归高档位。合并序 = 档位 ->
+// 语言 (简中>繁中>双语>英文>日文>其他, 沿用 subLangOf 口径)
+// -> 分数; 全局上限 10、单槽软上限 8 (SubtitleCat 留位)。
+// 全程 subHttp (框架 req 主栈), 迅雷系逐请求超时 3s、键序串行
+// 首中即停; 总预算 6s、失败全静默; 无结果时 play 返回对象不带
+// subs 键, 与未接入前逐字段一致。SubHD (下载被站方门控) 与
+// 射手 (源站 522) 仍不接入。
 const SUB_TTL = 10 * 60 * 1000;
 const subNameCache = new Map();   // durl -> 片名 (detail 时 best-effort 写入)
 const subResultCache = new Map(); // durl -> {ts, subs}
@@ -48,7 +366,7 @@ function subCacheName(durl, name) {
 
 function subSlugTitle(durl) {
   const slug = (String(durl || '').match(/\/video\/([^/]+)\//) || [])[1] || '';
-  return slug ? clean(slug.replace(/[-_]+/g, ' ')) : '';
+  return slug ? subCleanText(slug.replace(/[-_]+/g, ' ')) : '';
 }
 
 // 番号抽取 (移植自迅雷看看 REX 组件 extractSearchCode 的核心档)
@@ -170,7 +488,7 @@ function subDispName(nm, code) {
 async function subOracle(key, ocache) {
   if (ocache.has(key)) return ocache.get(key);
   const p = (async () => {
-    const r = await reqRaw('https://api-shoulei-ssl.xunlei.com/oracle/subtitle?name=' + encodeURIComponent(key),
+    const r = await subHttp('https://api-shoulei-ssl.xunlei.com/oracle/subtitle?name=' + encodeURIComponent(key),
       { 'User-Agent': 'ForwardWidgets/1.0.2', Accept: '*/*' }, 3000);
     if (r.status !== 200 || !r.body) return [];
     let j;
@@ -270,8 +588,8 @@ async function subSlotOracle(keys, src, tier, ctx, match, ocache, bag) {
 async function subFromSubtitleCat(ctx, match, bag) {
   const key = ctx.code || ctx.title;
   if (!key) return;
-  const r = await reqRaw('https://subtitlecat.com/index.php?search=' + encodeURIComponent(key),
-    { 'User-Agent': UA, Referer: 'https://subtitlecat.com/' }, 5000);
+  const r = await subHttp('https://subtitlecat.com/index.php?search=' + encodeURIComponent(key),
+    { 'User-Agent': SUB_UA, Referer: 'https://subtitlecat.com/' }, 5000);
   if (r.status !== 200 || !r.body) return;
   const pages = [];
   const seen = new Set();
@@ -282,7 +600,7 @@ async function subFromSubtitleCat(ctx, match, bag) {
     if (pages.length >= 3) break;
   }
   await Promise.all(pages.map(async (p) => {
-    const pr = await reqRaw('https://subtitlecat.com/' + p, { 'User-Agent': UA, Referer: 'https://subtitlecat.com/' }, 4000);
+    const pr = await subHttp('https://subtitlecat.com/' + p, { 'User-Agent': SUB_UA, Referer: 'https://subtitlecat.com/' }, 4000);
     if (pr.status !== 200 || !pr.body) return;
     for (const m of pr.body.matchAll(/href="(\/subs\/\d+\/[^"]+\.(?:srt|vtt|ass))"/gi)) {
       let nm = m[1].split('/').pop() || '字幕';
@@ -389,8 +707,18 @@ function subWarm(durl) {
   subSearchAll(durl).catch(() => {});
 }
 
-async function Hxe(e,t){return{}}async function Uxe(e,t){return{class:[{type_id:"/new",type_name:"\u6700\u65B0"},{type_id:"/tags/ai",type_name:"AI"},{type_id:"/tags/asmr",type_name:"ASMR"},{type_id:"/channels",type_name:"\u9891\u9053"},{type_id:"/pornstars",type_name:"\u8272\u60C5\u660E\u661F"}]}}async function Vxe(e,t){let a=e.body.id,s=e.body.pg||e.body.page||1;if(!a)return{list:[]};let i=Hi;a==="/new"?i=`${Hi}${a}/${s}`:a==="/channels"?i=`${Hi}${a}?p=${s-1}`:a==="/pornstars"?i=`${Hi}${a}?p=${s-1}`:(i=`${Hi}${a}`,s>1&&(i+=`/${s-1}`));let r=await Sd(i),n=cheerio.load(r),o=[];return a==="/channels"||a==="/pornstars"?n('div[id*="profile_"], .thumb-block-profile').each((c,l)=>{let u=n(l).find("a").first(),f=n(l).find(".profile-name, .name, .title").first().text().replace(/[\n\t]/g," ").replace(/\s+/g," ").trim();f||(f=n(l).find(".name, .title").text().trim());let m=u.attr("href"),p="",b=n(l).find("script").html();if(b){let v=b.match(/src=["'](.*?)["']/);v&&(p=v[1])}if(!p){let v=n(l).find("img").first();p=v.attr("src")||v.attr("data-src")}m&&f&&o.push({vod_id:m,vod_name:f,vod_pic:p,vod_remarks:"\u9891\u9053/\u660E\u661F"})}):n(".thumb-block").each((c,l)=>{let u=n(l).find(".thumb a"),d=n(l).find("p.title a");if(n(l).hasClass("thumb-block-profile"))return;let f=u.find("img"),m=d.attr("href"),p=d.attr("title")||d.text().trim(),b=f.attr("data-src")||f.attr("src"),v=n(l).find(".duration").text().trim();m&&p&&o.push({vod_id:m,vod_name:p,vod_pic:b,vod_remarks:v})}),{page:parseInt(s),list:o}}async function Wxe(e,t){let a=Array.isArray(e.body.id)?e.body.id:[e.body.id],s=[];for(let i of a){let r=i.startsWith("http")?i:`${Hi}${i}`;if((i.match(/^\/channels\//)||i.match(/^\/pornstars\//)||i.match(/^\/models\//)||i.match(/^\/profiles\//)||i.match(/^\/[^/]+$/))&&!i.match(/\/video\d+/)){let p=await Sd(r),b=cheerio.load(p),v=[];b(".thumb-block").each((w,x)=>{let g=b(x).find("p.title a"),_=g.attr("href"),T=g.attr("title")||g.text().trim();_&&T&&v.push(`${T}$${_}`)});let y=b("title").text().split("-")[0].trim();if(v.length>0){s.push({vod_id:i,vod_name:y,vod_pic:"",vod_remarks:"Playlist",vod_content:`Found ${v.length} videos.`,vod_play_from:"XVideos",vod_play_url:v.join("#")});continue}}let n=await Sd(r),o=cheerio.load(n),c={vod_id:i,vod_name:"",vod_pic:"",vod_remarks:"",vod_content:"",vod_play_url:""};try{let p=o('script[type="application/ld+json"]').html();if(p){let b=JSON.parse(p);b.name&&(c.vod_name=b.name),b.thumbnailUrl&&(c.vod_pic=Array.isArray(b.thumbnailUrl)?b.thumbnailUrl[0]:b.thumbnailUrl),b.contentUrl&&(c.vod_play_url=`MP4$${b.contentUrl}`)}}catch(p){console.error("JSON-LD parse error:",p)}let l=p=>{let b=n.match(p);return b?b[1]:null};if(!c.vod_name){let p=l(/setVideoTitle\(['"](.*?)['"]\)/);p&&(c.vod_name=p)}if(!c.vod_pic){let p=l(/setThumbUrl\(['"](.*?)['"]\)/);p&&(c.vod_pic=p)}let u=l(/setVideoHLS\(['"](.*?)['"]\)/),d=l(/setVideoUrlHigh\(['"](.*?)['"]\)/),f=l(/setVideoUrlLow\(['"](.*?)['"]\)/),m="";u&&(m+=`HLS$${u}`),d&&(m&&(m+="#"),m+=`MP4_High$${d}`),f&&(m&&(m+="#"),m+=`MP4_Low$${f}`),m&&(c.vod_play_url=m),m&&subWarmUrls([u,d,f],c.vod_name),c.vod_play_from="XVideos",s.push(c)}return{list:s}}async function Gxe(e,t){let a=e.body.id,s=a.startsWith("http")?a:`${Hi}${a}`,i=await Sd(s),r=u=>{let d=i.match(u);return d?d[1]:null},n=r(/setVideoHLS\(['"](.*?)['"]\)/),o=r(/setVideoUrlHigh\(['"](.*?)['"]\)/),c=r(/setVideoUrlLow\(['"](.*?)['"]\)/);;const _u=n||o||c||a;const _t=clean(r(/setVideoTitle\(['"](.*?)['"]\)/)||(i.match(/"name"\s*:\s*"([^"]+)"/)||[])[1]||"");if(_t&&_u)subCacheName(_u,_t);const _s=_u?await subSearchAll(_u).catch(()=>[]):[];const _r={url:_u};if(_s&&_s.length)_r.subs=_s;return _r}async function Yxe(e,t){let a=e.body.wd,s=e.body.page||1,i=`${Hi}/?k=${encodeURIComponent(a)}&p=${s-1}`,r=await Sd(i),n=cheerio.load(r),o=[];return n(".mozaique .thumb-block").each((c,l)=>{let u=n(l).find(".thumb a"),d=n(l).find("p.title a"),f=u.find("img"),m=d.attr("href"),p=d.attr("title")||d.text().trim(),b=f.attr("data-src")||f.attr("src"),v=n(l).find(".duration").text().trim();m&&p&&o.push({vod_id:m,vod_name:p,vod_pic:b,vod_remarks:v})}),{list:o,page:parseInt(s)}}var Eq={meta:{key:"py_xvideos",name:"XVideos",type:3},api:async e=>{e.post("/init",Hxe),e.post("/home",Uxe),e.post("/category",Vxe),e.post("/detail",Wxe),e.post("/play",Gxe),e.post("/search",Yxe)}};
 
-export default function spider() {
-  return Eq;
+export default function createSpider() {
+  return {
+    meta: { key: KEY, name: NAME, type: 3 },
+    api: async (fastify) => {
+      fastify.post('/init', init);
+      fastify.post('/home', home);
+      fastify.post('/homeVod', homeVod);
+      fastify.post('/category', category);
+      fastify.post('/detail', detail);
+      fastify.post('/play', play);
+      fastify.post('/search', search);
+    },
+  };
 }
