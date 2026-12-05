@@ -1237,6 +1237,19 @@ async function play(reqIn) {
     const pu = jxProxyUrl(reqIn, isM3u8 ? 'm3u8' : 'mp4', u, refFor(u));
     return pu ? { parse: 0, url: pu, header: { 'User-Agent': UA } } : null;
   };
+  // 2026-12-06 再修：中转先行——手机侧现解（直连 POST/嵌页/探活）多腿被墙或
+  // 拖超时，App 常在中转地址返回前已超时（mmkz-168/gvh-456 仍播不了）。
+  // jxrelay 同出口铸造+取流已整链验通（master→变体→分片→密钥，MP4 Range 亦通），
+  // 故先花 ≤10 秒验中转 master/片头：通则直接回中转，不通才走旧本地路。
+  try {
+    const relayUrl = JX_RELAY + '?slug=' + encodeURIComponent(slug) + '&ep=' + wantEp + '&idx=' + wantIdx;
+    const rp = await req.get(relayUrl, { headers: { 'User-Agent': UA, 'Range': 'bytes=0-1023' }, timeout: 10000, responseType: 'arraybuffer', validateStatus: () => true, maxRedirects: 3 });
+    const rbuf = rp && rp.data ? Buffer.from(rp.data) : null;
+    const rtxt = rbuf ? rbuf.toString('utf8') : '';
+    const rct = String((rp.headers && (rp.headers['content-type'] || rp.headers['Content-Type'])) || '');
+    const relayOk = rp && rp.status >= 200 && rp.status < 300 && rbuf && rbuf.length > 0 && (rtxt.includes('#EXTM3U') || /video\/mp4|video\/mp2t|application\/octet-stream/i.test(rct));
+    if (relayOk) return attach({ parse: 0, url: relayUrl, header: { 'User-Agent': UA } });
+  } catch (e) { /* 落本地路 */ }
   // 详情页 HTML 只 GET、不 POST（令牌不消耗），拿 live/tid 备用。
   // 2026-12-05 根因：详情时 POST 消耗令牌 + play() 再调 Worker 撞 60 秒限流。
   // ① 恢复旧路（2026-12-04 前 MP4 线真机可播）：手机本机现铸现解，
