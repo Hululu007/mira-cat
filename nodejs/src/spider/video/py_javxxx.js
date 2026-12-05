@@ -103,13 +103,21 @@ function isCfBlock(t) {
 async function getText(url, referer) {
   // ⓪ Worker 服务端直取（2026-12-05：手机直连被拦、jina 缓存旧页致列表不最新；
   //    Worker 直连站方实测拿到与首页一致的最新列表）
+  for (let wi = 0; wi < 3; wi++) {
   try {
-    const r = await req.get('https://javxxx-fetch.li768435813.workers.dev/fetch?u=' + encodeURIComponent(url), {
-      headers: { 'User-Agent': UA }, timeout: 20000,
-    });
-    const t = typeof r.data === 'string' ? r.data : '';
+    const wurl = 'https://javxxx-fetch.li768435813.workers.dev/fetch?u=' + encodeURIComponent(url);
+    let t = '';
+    try {
+      const r = await req.get(wurl, { headers: { 'User-Agent': UA }, timeout: 20000 });
+      t = typeof r.data === 'string' ? r.data : '';
+    } catch (e) {}
+    if (!isRealHtml(t) && typeof fetch === 'function') {
+      const r2 = await fetch(wurl, { headers: { 'User-Agent': UA } });
+      if (r2.ok) t = await r2.text();
+    }
     if (isRealHtml(t)) return t;
   } catch (e) {}
+  }
   // ①② 直连与 jina HTML 并行竞速，先到先用（串行等直连超时太慢）
   const legDirect = (async () => {
     try {
@@ -1125,8 +1133,15 @@ async function jxWorkerUrl(detailUrl, want, live, tid) {
     const path = (live && tid && live.length >= 20)
       ? '/resolve2?u=' + encodeURIComponent(detailUrl) + '&live=' + encodeURIComponent(live) + '&tid=' + encodeURIComponent(tid) + q
       : '/resolve?u=' + encodeURIComponent(detailUrl) + q;
-    const r = await req.get(JX_FETCH + path, { headers: { 'User-Agent': UA }, timeout: 25000, maxRedirects: 3, validateStatus: () => true });
-    const t = typeof r.data === 'string' ? r.data : (r.data ? JSON.stringify(r.data) : '');
+    let t = '';
+    try {
+      const r = await req.get(JX_FETCH + path, { headers: { 'User-Agent': UA }, timeout: 25000, maxRedirects: 3, validateStatus: () => true });
+      t = typeof r.data === 'string' ? r.data : (r.data ? JSON.stringify(r.data) : '');
+    } catch (e) {}
+    if (!t && typeof fetch === 'function') {
+      const r2 = await fetch(JX_FETCH + path, { headers: { 'User-Agent': UA } });
+      if (r2.ok) t = await r2.text();
+    }
     const d = t ? JSON.parse(t) : null;
     if (d && d.ok && d.url) return d.url;
   } catch (e) { /* 回落本地代理 */ }
