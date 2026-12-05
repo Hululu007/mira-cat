@@ -1577,6 +1577,11 @@ async function detail(reqIn) {
   const durl = rawId.startsWith('http') ? rawId : HOST + rawId;
   // v13：详情主路改为 /api/hot（jina 取番号 → apiHotMovie 全量建详情，含裸清单三集；
   // 不依赖 CF 拦死的详情 HTML）。HTML 腿只作回落（拿 payload 走 /player/v2 + token/generate 现铸）。
+  // 2026-12-06 再修：/api/hot 建的集里 payload 为空，play() 只能靠 15 秒重取
+  // （常撞上 play 20 秒预算）或裸清单（bunnytoken 已 404）——播不了的根因。
+  // HTML 腿（jina HTML 含 payload，2.7 秒已验）与 md/apiHot 并行跑，拿到 payload
+  // 就注入三集；拿不到也不拖详情返回（照旧回裸集，play 内仍会重取）。
+  const htmlP = getHtmlOnly(rawId, 15000).catch(() => '');
   const md0 = await getMdOnly(rawId);
   if (md0) {
     const base0 = parseDetailMd(md0, rawId, durl);
@@ -1586,14 +1591,19 @@ async function detail(reqIn) {
       if (hotCode) {
         try {
           const mv = await apiHotMovie(hotCode);
-          if (mv) return detailFromHot(mv, rawId, durl);
+          if (mv) {
+            const html = await withTimeout(htmlP, 6000, '');
+            const payload = html ? extractPayload(html) : '';
+            return detailFromHot(mv, rawId, durl, payload);
+          }
         } catch (e) { /* 落 HTML 腿 */ }
       }
     }
   }
   // v6 P0：HTML 腿先行（getHtmlOnly 15s 在竞速之前，追补预算 = 腿超时，修掉 v5
   // “6s 追补 < 腿 8s 超时”的必败）；jina 只留作展示兜底，永不作为 payload 来源。
-  const htmlFirst = await withTimeout(getHtmlOnly(rawId, 15000), 15000, '');
+  // 2026-12-06：复用上面已起跑的 htmlP，不再重发一次 getHtmlOnly。
+  const htmlFirst = await withTimeout(htmlP, 12000, '');
   if (htmlFirst) { lastFetch.kind = 'html'; lastFetch.via = 'html-first'; return detailHtml(htmlFirst, rawId, durl); }
   const md = md0 || (await getMdOnly(rawId));
   if (!md) {
@@ -1875,7 +1885,9 @@ async function apiHotBare(keyword) {
 
 // v13：凭 /api/hot 的完整影片对象建详情（不依赖 CF 拦死的详情 HTML）。
 // 含标题/番号/封面/海报/剧情/演员/关键词/字幕链接/裸清单；有 bare 即出 1080p/720p/自适应三集。
-function detailFromHot(mv, rawId, durl) {
+// 2026-12-06：加 payload 参数——详情并行取到的 jina HTML 含 payload 时注入三集，
+// play() 不必再花 15 秒重取（常撞 20 秒预算），且 jrrelay 全靠它。
+function detailFromHot(mv, rawId, durl, payload) {
   const title = String(mv.title || mv.code || '精彩视频');
   const code = String(mv.code || '');
   subCacheName(durl, title);
@@ -1891,8 +1903,9 @@ function detailFromHot(mv, rawId, durl) {
   const dur = mv.duration ? (Math.floor(mv.duration / 60) + ':' + String(mv.duration % 60).padStart(2, '0')) : '';
   const remarks = [code, mv.adultTypeStr || '', dur].filter(Boolean).join(' · ') || 'HD';
   const bareSeg = bare ? '@@' + bare : '';
+  const pSeg = payload ? String(payload) : '';
   const playUrl = bare
-    ? ('1080p$' + durl + '@@' + '@@1080p' + bareSeg + '#720p$' + durl + '@@' + '@@720p' + bareSeg + '#自适应$' + durl + '@@' + '@@auto' + bareSeg)
+    ? ('1080p$' + durl + '@@' + pSeg + '@@1080p' + bareSeg + '#720p$' + durl + '@@' + pSeg + '@@720p' + bareSeg + '#自适应$' + durl + '@@' + pSeg + '@@auto' + bareSeg)
     : ('正片$' + durl);
   return {
     list: [{
@@ -2013,10 +2026,8 @@ async function mintMaster(durl, payload, bare) {
     // 靠此路）。这样 play 与 detail 走同一条真链，不再分叉。
     // 2026-12-03：bunnytoken 已 404，主路改 /player/v2 + /api/token/generate 手机侧现铸。
     if (payload) master = await resolveSignedMaster(durl, payload);
-    if (!master && bare && bare.indexOf('b-cdn.net') < 0) {
-      const cand = await mintBunny(bare);
-      if (cand) master = cand;
-    }
+    // 2026-12-06：删 mintBunny 回落——bunnytoken 接口已 404，铸不出还烧预算
+    // （直连 8 秒 + Worker 8 秒）；铸不出直接回 null，让 playInner 走 jrrelay。
     if (!master) return hit || null;
     const q = (master.split('?')[1] || '');
     const expM = q.match(/expires=(\d+)/);
@@ -2363,9 +2374,11 @@ async function playInner(reqIn) {
   if (!payload && durl) {
     // 无 payload 时（详情走 /api/hot 只带 bare）先重取详情 HTML 提 payload，
     // 否则 mintMaster 对 b-cdn bare 直接放弃、播放必失败
+    // 2026-12-06：重取预算 15 秒→8 秒——详情已并行取过 payload，这里只是兜底；
+    // play() 只有 20 秒硬预算，8 秒拿不到就别拖了（拿不到也大概率是 jina 限流）。
     try {
       const path0 = durl.startsWith('http') ? durl.slice(HOST.length) : durl;
-      const html0 = await withTimeout(getHtmlOnly(path0, 15000), 15000, '');
+      const html0 = await withTimeout(getHtmlOnly(path0, 8000), 8000, '');
       if (html0) payload = extractPayload(html0);
     } catch (e) {}
   }
@@ -2378,10 +2391,10 @@ async function playInner(reqIn) {
     } catch (e) { /* 再试 HTML */ }
     if (!payload && !bare) {
       // 懒解析集：详情走 jina 时无 payload，play 时重取详情 HTML（只走 HTML 腿）
-      // 再提一次 payload 与 contentUrl（v6：追补预算 = 腿超时 15s）。
+      // 再提一次 payload 与 contentUrl（2026-12-06：追补预算 15 秒→8 秒，同上）。
       try {
         const path = durl.startsWith('http') ? durl.slice(HOST.length) : durl;
-        const htmlOnly = await withTimeout(getHtmlOnly(path, 15000), 15000, '');
+        const htmlOnly = await withTimeout(getHtmlOnly(path, 8000), 8000, '');
         if (htmlOnly) {
           payload = extractPayload(htmlOnly);
           if (!bare) bare = extractLd(htmlOnly, 'contentUrl');
@@ -2404,9 +2417,10 @@ async function playInner(reqIn) {
   let target = '';
   let variants = [];
   try {
-    // v6：mint 包 10s 硬上限（mintMaster 内另有 10s 去毒，见 §9）；主路 bunnytoken
-    // 只需 bare，不依赖 HTML 腿；无 bare 时回落 /player/v2 老路。
-    const rec = await withTimeout(mintMaster(durl, payload, bare), 15000, null);
+    // 2026-12-06：mint 上限 15 秒→8 秒——play() 只有 20 秒硬预算，本地铸 token 的
+    // 死腿（jina 挂起/直连挂住）会把预算耗光，jrrelay 的答案回不来；8 秒铸不出
+    // 就让给 jrrelay（payload 在时已验通）。
+    const rec = await withTimeout(mintMaster(durl, payload, bare), 8000, null);
     if (rec && rec.master) {
       variants = constructVariants(rec.master) || [];
       if (!variants.length) {
