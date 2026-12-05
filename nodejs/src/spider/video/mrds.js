@@ -203,14 +203,12 @@ async function detail(reqIn) {
   const playUrls = [];
   const playFrom = [];
   if (video && video.url) {
-    // V2 双集: 中转组只包 .m3u8 (mp4 原样), 直连组全直链。
-    const wrap = (u) => (/\.m3u8/i.test(u) ? RELAY_M3U8 + encodeURIComponent(u) : u);
-    playFrom.push('每日大赛·中转', '每日大赛·直连');
-    let relayUrls = '原画$' + wrap(video.url);
-    if (video.h265) relayUrls += '#H265$' + wrap(video.h265);
-    let directUrls = '原画$' + video.url;
-    if (video.h265) directUrls += '#H265$' + video.h265;
-    playUrls.push(relayUrls, directUrls);
+    // 单线（2026-12-06 用户令：中转+直连合为一条）：集 id 带直连地址，
+    // play() 内先探中转、通走中转，不通落直连，不再手动选线。
+    playFrom.push('每日大赛');
+    let urls = '原画$' + video.url;
+    if (video.h265) urls += '#H265$' + video.h265;
+    playUrls.push(urls);
   }
   return {
     list: [{
@@ -223,11 +221,22 @@ async function detail(reqIn) {
   };
 }
 
-// 2026-11-01 流中转 V2 (双集 + 按域名分流): 清单域名在用户手机上被拦, 但 2026-11-01 18:12
-// 实测 oolrvd 分片/密钥直连可通, 故中转只改写非直连 host 的分片/密钥 (省额度), 其余直连。
-// detail 给双集 (中转集 + 直连集), play 对两者原样返回 (包壳已移到 detail 的中转集里, 不再双重包壳)。
-// 只用免费额度、绝不付费升级; 中转集失效时手动切直连集保底。
+// 流中转 V2 (按域名分流): 清单域名在用户手机上被拦, 但分片/密钥直连可通,
+// 故中转只改写非直连 host 的分片/密钥 (省额度), 其余直连。
+// 2026-12-06 用户令中转+直连合为一条线: play() 先探中转主单 (通走中转),
+// 不通再探直连, 两探皆败回中转 (已证实的主路)。只用免费额度、绝不付费升级。
 const RELAY_M3U8 = 'https://javsb-relay.li768435813.workers.dev/m3u8?u=';
+
+async function probeM3u8(u, ms) {
+  try {
+    const r = await req.get(u, {
+      headers: { 'User-Agent': UA, 'Referer': BASE + '/' },
+      timeout: ms, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true,
+    });
+    const body = typeof r.data === 'string' ? r.data : '';
+    return r.status >= 200 && r.status < 300 && body.indexOf('#EXTM3U') >= 0;
+  } catch (e) { return false; }
+}
 
 async function play(reqIn) {
   const body = reqIn?.body || {};
@@ -236,12 +245,14 @@ async function play(reqIn) {
   const m = id.match(/\$?(https?:\/\/[^\s$#]+)/);
   const url = m ? m[1] : (/^https?:\/\//i.test(id) ? id : '');
   if (!url) return { parse: 0, url: '' };
-  // V2 双线: 中转集地址与直连集地址原样返回 (包壳已移到 detail 的中转集里, 不再包壳)。
-  return {
-    parse: 0,
-    url,
-    header: { 'User-Agent': UA, 'Referer': BASE + '/' },
-  };
+  const header = { 'User-Agent': UA, 'Referer': BASE + '/' };
+  // 旧双线集的中转地址 (javsb-relay 包壳) 原样返回, 不重复包壳
+  if (url.indexOf('javsb-relay') >= 0) return { parse: 0, url, header };
+  if (!/\.m3u8/i.test(url)) return { parse: 0, url, header };
+  const relayUrl = RELAY_M3U8 + encodeURIComponent(url);
+  if (await probeM3u8(relayUrl, 6000)) return { parse: 0, url: relayUrl, header };
+  if (await probeM3u8(url, 5000)) return { parse: 0, url, header };
+  return { parse: 0, url: relayUrl, header };
 }
 
 export default function spider() {
