@@ -33,7 +33,7 @@ function proxyCover(url) {
   // 与黄果同 key/IV，实测 huangguo-cover Worker 解出真 JPEG）；bagua-img-proxy
   // 白名单没有 elcvgx、回 400 Invalid URL。故 elcvgx 走 huangguo-cover Worker，
   // 其余仍走 bagua-img-proxy。
-  if (/pic\.[a-z0-9]+\.(cn|com)/i.test(u)) return `https://51chigua.li768435813.workers.dev/img?url=${encodeURIComponent(u)}`;
+  if (/pic\.[a-z0-9]+\.(cn|com)/i.test(u)) return `https://duanju91-cover.li768435813.workers.dev/img?url=${encodeURIComponent(u)}`;
   return `${IMG_PROXY}/img?url=${encodeURIComponent(u)}`;
 }
 
