@@ -1043,6 +1043,20 @@ function proxyPlayUrl(reqIn, targetUrl, embedUrl, cookie) {
     return `${dynamic}${prefix}/proxy/m3u8?u=${b64url(targetUrl)}&r=${b64url(embedUrl || '')}${cookie ? '&c=' + b64url(cookie) : ''}`;
   } catch (e) { return ''; }
 }
+// F4 长片短分片映射（2026-12-06）：变体播单 1700+ 行、500KB+ 时手机拉不动——
+// mida-385-rm 2020 行、miab-678-rm 1784 行播不了，同链 1405/1441 行能播；sess、
+// /f4、/p、分片逐跳全通，唯一差的就是播单长度。变体播单经本地代理改写时分片行
+// 改短 id（/proxy/s/<id>.ts），上游地址存内存映射，播放器只跟本机说话。
+// （v9 紧凑播单曾用无状态 token 路由，回滚收场；本机映射是有状态的另一条路。）
+// 上限 20000 条（约 8 部长片），超了按先进先出清最早的。
+const SX_SEG_MAP = new Map();
+let SX_SEG_SEQ = 0;
+function sxSegPut(u, r) {
+  const id = 'x' + (++SX_SEG_SEQ).toString(36);
+  SX_SEG_MAP.set(id, { u, r });
+  if (SX_SEG_MAP.size > 20000) { const k = SX_SEG_MAP.keys().next().value; SX_SEG_MAP.delete(k); }
+  return id;
+}
 async function fetchBytesH(url, embedUrl, timeoutMs, cookie) {
   let eorg = '';
   try { eorg = new URL(embedUrl).origin; } catch (e) { /* ignore */ }
@@ -1074,6 +1088,9 @@ function stripPngPrefix(buf) {
 // 旧版按扩展名判定会把 variant 当分片改写，播放器解析不出）。
 function rewriteSxM3u8(raw, playlistUrl, selfBase, embed, cookie) {
   const isMaster = String(raw).includes('#EXT-X-STREAM-INF');
+  // 2026-12-06：Worker 来的媒体播单（F4 变体）分片行改短 id——原行是 250 字
+  // 的 Worker /s 地址，2020 行就是 500KB+；短 id 行约 30 字，整单 60KB 内。
+  const shortSeg = !isMaster && String(playlistUrl || '').includes('sextb-hls');
   const cEnc = cookie ? '&c=' + b64url(cookie) : '';
   const lines = String(raw).split(/\r?\n/);
   const out = lines.map((line) => {
@@ -1093,6 +1110,7 @@ function rewriteSxM3u8(raw, playlistUrl, selfBase, embed, cookie) {
     try {
       const abs = new URL(s2, playlistUrl).toString();
       if (isMaster) return `${selfBase}/proxy/m3u8?u=${b64url(abs)}&r=${b64url(embed || '')}${cEnc}`;
+      if (shortSeg) return `${selfBase}/proxy/s/${sxSegPut(abs, embed || '')}.ts`;
       return `${selfBase}/proxy/${b64url(abs)}/${b64url(embed || '-')}.ts${cookie ? '?c=' + b64url(cookie) : ''}`;
     } catch (e) { return line; }
   });
@@ -1103,6 +1121,15 @@ async function sxProxy(request, reply) {
   let uEnc = q.u || '';
   let rEnc = q.r || '';
   let cEnc = q.c || '';
+  if (!uEnc) {
+    // 2026-12-06：短分片 id（/proxy/s/<id>.ts）——先查映射取上游地址，再走下面同一条取流路。
+    const rawPath0 = String((request?.raw && request.raw.url) || request?.url || '').split('?')[0];
+    const sm = rawPath0.match(/\/proxy\/s\/([A-Za-z0-9]+)\.ts$/);
+    if (sm) {
+      const hit = SX_SEG_MAP.get(sm[1]);
+      if (hit) { uEnc = b64url(hit.u); rEnc = hit.r ? b64url(hit.r) : ''; }
+    }
+  }
   if (!uEnc) {
     const wild = request?.params && request.params['*'];
     let segs = [];
@@ -1311,7 +1338,11 @@ async function crossEmbeds(durl, hint) {
     const found = [];
     const collect = (rs) => { for (const em of rs) if (em && !found.includes(em)) found.push(em); };
     // F4 分波：快站先行（6 秒单次），落空才轮 PubJav，再落空才带重试补一波
-    collect(await Promise.all(primary.map((du) => sessEmbedFast(du, 'F4'))));
+    // 2026-12-06：主波首中即返——四路并行里最慢那路会拖满 6 秒才放行，点播等不起；
+    // 先到的嵌页即够开播，落空才走后面的波。
+    const never = new Promise(() => {});
+    const first = await Promise.race(primary.map((du) => sessEmbedFast(du, 'F4').then((em) => em || never)).concat([new Promise((r) => setTimeout(r, 6000)).then(() => '')]));
+    if (first) found.push(first);
     if (!found.length) collect(await Promise.all(secondary.map((du) => sessEmbedFast(du, 'F4'))));
     if (!found.length) collect(await Promise.all(primary.map((du) => sessEmbed(du, 'F4'))));
     if (!found.length) {
@@ -1371,9 +1402,11 @@ async function play(reqIn) {
 async function playFromEmbed(embed) {
     if (isF4Host(embed)) {
       const wu = SEXTB_WORKER + '/f4?u=' + encodeURIComponent(embed) + '&r=' + encodeURIComponent(durl);
-      // v15 (2026-12-03)：直返 Worker /f4，不再先验播单。验播单（15s 超时）+ 直解回落
-      // 拖慢 play()，App 侧 play 超时即无限转圈；Worker /f4 本体已验通（v8.3，master
-      // 缓存+变体预热），验不过也照样回该地址，验无意义。跨源解析线路一字不动。
+      // 2026-12-06：F4 走本地代理——长片变体播单 500KB+/1700 行手机拉不动，本地代理
+      // 把分片行改短 id 后播单只剩几十 KB，播单与分片由蜘蛛本机中转，播放器只跟本机
+      // 说话；代理地址建不出才直返 Worker /f4（v15 旧路）。
+      const pu = proxyPlayUrl(reqIn, wu, embed);
+      if (pu) return subAttach({ parse: 0, url: pu, header: uaHead }, subsP);
       return subAttach({ parse: 0, url: wu, header: uaHead }, subsP);
     }
     if (isDoodHost(embed)) {
@@ -1545,7 +1578,9 @@ function subRegister(detailIds, vod) {
 // play 侧挂载: 仅当结果带非空 url 且字幕有命中时才加 subs 键。
 async function subAttach(res, subsP) {
   try {
-    const subs = await subsP;
+    // 2026-12-06：字幕 1.5 秒 race——subSearchAll 最长 6 秒，裸等会拖 play() 返回；
+    // 字幕是加分项，播放地址是主线（javrate 同款修法）。
+    const subs = await Promise.race([subsP, new Promise((r) => setTimeout(r, 1500)).then(() => null)]);
     if (subs && subs.length && res && typeof res === 'object' && res.url) res.subs = subs;
   } catch (e) { /* 字幕挂载失败不影响播放结果 */ }
   return res;
