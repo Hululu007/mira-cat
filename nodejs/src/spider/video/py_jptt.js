@@ -14,14 +14,24 @@ const TAGS = [
   [9, '素人'], [2, '中出'], [34, '口交'], [3, 'AV女优片'], [471, 'HD高画质'],
   [7, '720p'], [21, 'HD'],
 ];
+const ACTORS = [["波多野結衣", "174"], ["風間由美", "627"], ["森澤佳奈（飯岡加奈子）", "113"], ["大槻響", "66"], ["松本一香", "143"], ["篠田優", "226"], ["美園和花", "169"], ["JULIA", "227"], ["翔田千里", "685"], ["森日向子", "700"], ["濱崎真緒", "29"], ["深田詠美", "594"], ["佐山愛", "200"], ["AIKA", "176"], ["北條麻妃", "1162"], ["小早川怜子", "1013"], ["北野未奈", "193"], ["新村晶", "553"], ["川上優", "1524"], ["吉根柚莉愛", "236"], ["彌生美月", "344"], ["倉本蓳", "888"], ["乙愛麗絲", "334"], ["藤森里穂", "242"]];
 const CLASSES = [
   { type_id: 'latest', type_name: '最新发行' },
+  { type_id: 'demosaic', type_name: '马赛克破坏版' },
+  { type_id: 'jujiri', type_name: '巨尻' },
+  { type_id: 'aimeitun', type_name: '爱美臀' },
   { type_id: 'uncensored', type_name: '无码片' },
   { type_id: 'bigboobs', type_name: '巨乳' },
   { type_id: 'chinese', type_name: '中文' },
+  { type_id: 'renqi', type_name: '人妻' },
+  { type_id: 'shunv', type_name: '熟女' },
+  { type_id: 'suren', type_name: '素人' },
+  { type_id: 'zhongchu', type_name: '中出' },
+  { type_id: 'koujiao', type_name: '口交' },
+  { type_id: 'actors', type_name: '演员' },
   { type_id: 'tags', type_name: '标签' },
 ];
-const CAT_TID = { uncensored: 212, bigboobs: 15, chinese: 278 };
+const CAT_TID = { demosaic: 633, jujiri: 87, aimeitun: 111, uncensored: 212, bigboobs: 15, chinese: 278, renqi: 16, shunv: 95, suren: 9, zhongchu: 2, koujiao: 34 };
 
 function cleanText(s) { return String(s || '').replace(/\s+/g, ' ').trim(); }
 function abs(u) {
@@ -73,7 +83,7 @@ function parseCards(html) {
 async function home() {
   return {
     class: CLASSES,
-    filters: { tags: [{ key: 'tag', name: '标签', value: TAGS.map((t) => ({ n: t[1], v: String(t[0]) })) }] },
+    filters: { tags: [{ key: 'tag', name: '标签', value: TAGS.map((t) => ({ n: t[1], v: String(t[0]) })) }], actors: [{ key: 'actor', name: '演员', value: ACTORS.map((a) => ({ n: a[0], v: String(a[1]) })) }] },
   };
 }
 async function homeVod() {
@@ -86,7 +96,8 @@ async function category(reqIn) {
   const pg = Math.max(1, parseInt(body.page, 10) || 1);
   const filters = body.filters || body.extend || {};
   let url;
-  if (tid === 'tags') url = HOST + '/tag_list?tid=' + encodeURIComponent(String(filters.tag || '212')) + (pg > 1 ? '&page=' + pg : '');
+  if (tid === 'actors') url = HOST + '/actor?id=' + encodeURIComponent(String(filters.actor || '174')) + (pg > 1 ? '&page=' + pg : '');
+  else if (tid === 'tags') url = HOST + '/tag_list?tid=' + encodeURIComponent(String(filters.tag || '212')) + (pg > 1 ? '&page=' + pg : '');
   else if (CAT_TID[tid]) url = HOST + '/tag_list?tid=' + CAT_TID[tid] + (pg > 1 ? '&page=' + pg : '');
   else url = HOST + '/list' + (pg > 1 ? '?page=' + pg : '');
   const list = parseCards(await getText(url));
