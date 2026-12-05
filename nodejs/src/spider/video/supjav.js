@@ -45,14 +45,61 @@ const SORTS = [
 
 async function getText(url, timeout = 60000, headers) {
   try {
+    const h = { ...(headers || { 'User-Agent': UA }) };
+    // 通行证：有 cf_clearance 时直连带上（同机同出口、本机 UA，站方放行）
+    if (cfCookie && String(url).indexOf(HOST) === 0) h['Cookie'] = cfCookie;
     const { data } = await req.get(url, {
-      headers: headers || { 'User-Agent': UA },
+      headers: h,
       timeout,
     });
     return String(data || '');
   } catch (e) {
     return '';
   }
+}
+
+// ---------------- CF 通行证（2026-12-06） ----------------
+// 手机 Safari 能过验证（用户真机确认：有验证、过后能进），App 的 req
+// （无 JS 引擎）过不了。WebView 嗅探开首页（真浏览器过验证），嗅到的
+// 请求头里若带 cf_clearance 就存下来供直连通道用。通行证约 2 小时有效，
+// 过期重拿；嗅探 10 分钟内只试一次（一次最长 25 秒，别反复堵列表）。
+let cfCookie = '';
+let cfCookieAt = 0;
+let cfSniffAt = 0;
+async function sniffClearance(reqIn) {
+  if (!reqIn || !reqIn.server || !reqIn.server.messageToDart) return '';
+  try {
+    const sn = await reqIn.server.messageToDart({
+      action: 'sniff',
+      opt: { url: HOST + '/', timeout: 25000, rule: 'img\\.supjav\\.com' },
+    });
+    const h = (sn && sn.headers) || {};
+    const ck = String(h['cookie'] || h['Cookie'] || '');
+    const parts = ck.split(/;\s*/).filter((p) => /^(cf_clearance|cf_bm)/i.test(p));
+    if (parts.length) return parts.join('; ');
+  } catch (e) { /* 无通行证 */ }
+  return '';
+}
+async function tryBootstrap(url, reqIn) {
+  if (!reqIn) return '';
+  const now = Date.now();
+  if (cfCookie && now - cfCookieAt < 2 * 3600 * 1000) {
+    try {
+      const html = await getText(url, 15000);
+      if (goodPage(html)) { pageCache.set(url, { html, at: Date.now() }); return html; }
+    } catch (e) { /* 落嗅探 */ }
+  }
+  if (now - cfSniffAt < 10 * 60 * 1000) return '';
+  cfSniffAt = now;
+  const ck = await sniffClearance(reqIn);
+  if (!ck) return '';
+  cfCookie = ck;
+  cfCookieAt = Date.now();
+  try {
+    const html = await getText(url, 15000);
+    if (goodPage(html)) { pageCache.set(url, { html, at: Date.now() }); return html; }
+  } catch (e) { /* ignore */ }
+  return '';
 }
 
 // ---------------- 取页通道（2026-10-22 晚重构） ----------------
@@ -73,7 +120,7 @@ const PAGE_CHANNELS = [
   // 是定论（站方拦 CF 出口），等满 25 秒只是多转 13 秒圈。
   { name: 'worker', timeout: 12000, build: (u) => FETCH_WORKER + '/?u=' + encodeURIComponent(u) },
 ];
-const PAGE_BUDGET_MS = 60000;
+const PAGE_BUDGET_MS = 90000; // 2026-12-06：60 秒→90 秒，给全通道失败后的通行证嗅探（25 秒）+ 直连重试（15 秒）留时间
 const CHAN_COOLDOWN_MS = 90 * 1000;
 const chanDeadUntil = {};
 
@@ -84,13 +131,14 @@ function goodPage(html) {
 
 const pageCache = new Map(); // target url -> { html, at }，只缓存 goodPage 真页 180 秒
 let lastFetchStarted = 0, lastFetchFromCache = false;
-async function fetchPage(url, bypassCooldown = false) {
+async function fetchPage(url, bypassCooldown = false, reqIn) {
   const hit = pageCache.get(url);
   if (hit && Date.now() - hit.at < 180000) { lastFetchStarted = 0; lastFetchFromCache = true; return hit.html; }
   lastFetchFromCache = false;
   const live = PAGE_CHANNELS.filter((ch) => bypassCooldown || (chanDeadUntil[ch.name] || 0) <= Date.now());
   lastFetchStarted = live.length;
-  if (!live.length) return '';
+  // 全通道在熔断期内：不直接回空——通行证（已存或嗅探现拿）可能让直连直接通
+  if (!live.length) return await tryBootstrap(url, reqIn);
   // 并行取页：各通道同时发出，首个 goodPage 胜出；失败者只记熔断、不写缓存、不覆盖胜者；
   // req 无 signal，失败者取消不了，会在后台跑到各自超时后自行结算（结果丢弃）
   return new Promise((resolve) => {
@@ -113,7 +161,8 @@ async function fetchPage(url, bypassCooldown = false) {
         } else {
           chanDeadUntil[ch.name] = Date.now() + CHAN_COOLDOWN_MS;
           settled++;
-          if (settled >= live.length) finish('');
+          // 全通道失败：试通行证（WebView 过验证拿 cf_clearance），再直连重试一次
+          if (settled >= live.length) tryBootstrap(url, reqIn).then((html2) => finish(html2 || ''));
         }
       })();
     }
@@ -173,8 +222,8 @@ async function home() {
   return { class: classes, filters };
 }
 
-async function homeVod() {
-  const html = await fetchPage(HOST + '/');
+async function homeVod(reqIn) {
+  const html = await fetchPage(HOST + '/', false, reqIn);
   return { list: parseCards(html) };
 }
 
@@ -198,11 +247,11 @@ async function category(reqIn) {
     url = page === 1 ? base + '/' : `${base}/page/${page}/`;
     if (sort) url += '?sort=' + encodeURIComponent(sort);
   }
-  let html = await fetchPage(url);
+  let html = await fetchPage(url, false, reqIn);
   let items = parseCards(html);
   if (!items.length && lastFetchStarted === 0 && !lastFetchFromCache) {
     // 首轮一个通道都没启动（全被熔断跳过）时，才绕开熔断做一次真重试；首轮已实打实试过全部通道时不再烧第二轮
-    html = await fetchPage(url, true);
+    html = await fetchPage(url, true, reqIn);
     items = parseCards(html);
   }
   return { page, pagecount: pagecount(html, page), limit: items.length || 24, total: items.length, list: items };
@@ -213,7 +262,7 @@ async function detail(reqIn) {
   let vid = String(ids[0] || '');
   vid = (vid.split('/').pop().replace('.html', '').replace(/\D/g, '')) || vid;
   const durl = `${HOST}/${vid}.html`;
-  const html = await fetchPage(durl);
+  const html = await fetchPage(durl, false, reqIn);
 
   let title = '';
   const tm = html.match(/<h1[^>]*>(.*?)<\/h1>/s);
@@ -885,10 +934,10 @@ async function search(reqIn) {
   if (!wd) return { page, pagecount: page, limit: 24, total: 0, list: [] };
   const kw = encodeURIComponent(wd);
   const url = page === 1 ? `${HOST}/?s=${kw}` : `${HOST}/page/${page}/?s=${kw}`;
-  let html = await fetchPage(url);
+  let html = await fetchPage(url, false, reqIn);
   let items = parseCards(html);
   if (!items.length) {
-    html = await fetchPage(url);
+    html = await fetchPage(url, false, reqIn);
     items = parseCards(html);
   }
   return { page, pagecount: pagecount(html, page), limit: items.length || 24, total: items.length, list: items };
