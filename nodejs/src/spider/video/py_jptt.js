@@ -20,6 +20,7 @@ const CLASSES = [
   { type_id: 'demosaic', type_name: '马赛克破坏版' },
   { type_id: 'jujiri', type_name: '巨尻' },
   { type_id: 'aimeitun', type_name: '爱美臀' },
+  { type_id: 'yinyu', type_name: '淫语' },
   { type_id: 'uncensored', type_name: '无码片' },
   { type_id: 'bigboobs', type_name: '巨乳' },
   { type_id: 'chinese', type_name: '中文' },
@@ -31,7 +32,7 @@ const CLASSES = [
   { type_id: 'actors', type_name: '演员' },
   { type_id: 'tags', type_name: '标签' },
 ];
-const CAT_TID = { demosaic: 633, jujiri: 87, aimeitun: 111, uncensored: 212, bigboobs: 15, chinese: 278, renqi: 16, shunv: 95, suren: 9, zhongchu: 2, koujiao: 34 };
+const CAT_TID = { demosaic: 633, jujiri: 87, aimeitun: 111, yinyu: 151, uncensored: 212, bigboobs: 15, chinese: 278, renqi: 16, shunv: 95, suren: 9, zhongchu: 2, koujiao: 34 };
 
 function cleanText(s) { return String(s || '').replace(/\s+/g, ' ').trim(); }
 function abs(u) {
