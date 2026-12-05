@@ -121,17 +121,25 @@ function absUrl(u) {
   return HOST + '/' + u;
 }
 
-// 封面统一走 Worker 解密 (pic.drleao.cn 加密图, App 图片加载拼不出本地代理)
+// 封面统一走 Worker 解密 (加密图 App 图片加载拼不出本地代理)
+// 2026-12-06：图床迁 pic.adjykj.com，huangguo 已 526、bagua 白名单无新域名回 400；
+// 加密图床家族（adjykj/elcvgx/drleao/vojggi/ollkqg 同 key）统一走 51chigua 解密
+// （实测 adjykj/elcvgx 均 200 JPEG），再经 weserv 缩到 400px 提速。
+const IMG_PROXY_51 = 'https://51chigua.li768435813.workers.dev/img?url=';
+function shrinkCover(proxyUrl) {
+  return 'https://images.weserv.nl/?url=' + encodeURIComponent(proxyUrl) + '&w=400&q=75&output=jpg';
+}
 function proxyCover(imgUrl) {
   imgUrl = absUrl(decodeHtml(imgUrl));
   if (!imgUrl) return '';
-  if (imgUrl.indexOf('bagua-img-proxy') >= 0) return imgUrl;
-  if (imgUrl.indexOf('huangguo-cover') >= 0) return imgUrl;
-  try {
-    const h = new URL(imgUrl).hostname.toLowerCase();
-    if (h === 'pic.elcvgx.com' || h.endsWith('.elcvgx.com')) return HGC_PROXY + encodeURIComponent(imgUrl);
-  } catch (e) { /* ignore */ }
-  return IMG_PROXY + encodeURIComponent(imgUrl);
+  if (/51chigua|bagua-img-proxy|huangguo-cover|weserv\.nl/.test(imgUrl)) return imgUrl;
+  let host = '';
+  try { host = new URL(imgUrl).hostname.toLowerCase(); } catch (e) { /* ignore */ }
+  if (host === 'imgpublic.ycomesc.live') return imgUrl; // 明文直链，代理拒收
+  if (/^pic\./.test(host) || /(^|\.)(adjykj\.com|elcvgx\.com|drleao\.cn|vojggi\.cn|ollkqg\.cn|jtzatly\.cn)$/.test(host)) {
+    return shrinkCover(IMG_PROXY_51 + encodeURIComponent(imgUrl));
+  }
+  return imgUrl;
 }
 
 // og:image 在 expose.eisees.com (返回 0 字节不可用): 同路径换到 pic.drleao.cn 再走 Worker
@@ -141,7 +149,7 @@ function fallbackCover(ogImage) {
   try {
     const parsed = new URL(u);
     if (/eisees\.com$/i.test(parsed.hostname)) {
-      return proxyCover('https://pic.elcvgx.com' + parsed.pathname);
+      return proxyCover('https://pic.adjykj.com' + parsed.pathname);
     }
   } catch (e) { /* ignore */ }
   return proxyCover(u);
@@ -434,18 +442,69 @@ async function fetchPlayback(path) {
     ? '/api/videos/' + m[2] + '/episodes/' + (m[3] || '1') + '/playback'
     : '/api/videos/' + m[2] + '/playback';
   const payload = { method: 'POST', path: apiPath, body: b64std('{}'), content_type: 'application/json' };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await req.post(EDGE_BRIDGE, JSON.stringify(payload), {
+        headers: { 'User-Agent': UA, 'Accept': 'application/json', 'Content-Type': 'application/json', 'Referer': HOST + path },
+        timeout: 15000,
+      });
+      let d = res && res.data;
+      if (typeof d === 'string') { try { d = JSON.parse(d); } catch (e) { d = null; } }
+      const p = (d && d.data) || d;
+      if (p && p.streams && p.streams.main && (!p.manifest_method || p.manifest_method === 'GET')) {
+        return { url: String(p.streams.main), cdn: p.cdn || null };
+      }
+    } catch (e) { /* 重试一次 */ }
+    if (attempt < 1) await sleep(500);
+  }
+  return null;
+}
+
+// 2026-12-06 播放选路：分片/密钥 host 迁 tp*.adjykj.com，Worker /s/ 白名单未放行回 400，
+// 中转主单能出、分片全灭。改先探中转链（主单+首个分片/密钥，Range 探活），
+// 探通走中转，探不过落本地代理（分片直连实测 206 通）。探活按分片 host 缓存 10 分钟。
+const relaySegProbeCache = new Map();
+async function probeSeg(u) {
   try {
-    const res = await req.post(EDGE_BRIDGE, JSON.stringify(payload), {
-      headers: { 'User-Agent': UA, 'Accept': 'application/json', 'Content-Type': 'application/json', 'Referer': HOST + path },
-      timeout: 15000,
+    const r = await req.get(u, {
+      headers: { 'User-Agent': UA, 'Referer': HOST + '/', Range: 'bytes=0-1023' },
+      timeout: 8000, responseType: 'arraybuffer', validateStatus: () => true,
     });
-    let d = res && res.data;
-    if (typeof d === 'string') { try { d = JSON.parse(d); } catch (e) { d = null; } }
-    const p = (d && d.data) || d;
-    if (!p || !p.streams || !p.streams.main) return null;
-    if (p.manifest_method && p.manifest_method !== 'GET') return null;
-    return { url: String(p.streams.main), cdn: p.cdn || null };
-  } catch (e) { return null; }
+    return (r.status === 200 || r.status === 206) && r.data && r.data.byteLength > 0;
+  } catch (e) { return false; }
+}
+async function probeRelayChain(relayUrl) {
+  const master = await fetchText(relayUrl, HOST + '/');
+  if (!master || !master.includes('#EXTM3U')) return false;
+  let lines = master.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+  let segLine = lines.find(l => !l.startsWith('#'));
+  let keyLine = lines.find(l => l.includes('URI="'));
+  if (!segLine) return false;
+  if (/\.m3u8(\?|#|$)/i.test(segLine) || segLine.includes('/p/')) {
+    const sub = await fetchText(segLine, HOST + '/');
+    if (!sub || !sub.includes('#EXTM3U')) return false;
+    lines = sub.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+    segLine = lines.find(l => !l.startsWith('#'));
+    keyLine = lines.find(l => l.includes('URI="'));
+    if (!segLine) return false;
+  }
+  let segHost = '';
+  try { segHost = new URL(segLine).hostname; } catch (e) { /* ignore */ }
+  const cached = relaySegProbeCache.get(segHost);
+  if (cached && Date.now() - cached.ts < 600000) return cached.ok;
+  let ok = await probeSeg(segLine);
+  if (ok && keyLine) {
+    const ku = keyLine.match(/URI="([^"]+)"/);
+    if (ku) ok = await probeSeg(ku[1]);
+  }
+  relaySegProbeCache.set(segHost, { ok, ts: Date.now() });
+  return ok;
+}
+async function pickPlayUrl(reqIn, src, pageUrl) {
+  const relay = pgRelayPlaylist(src, pageUrl);
+  if (relay && await probeRelayChain(relay)) return relay;
+  const proxy = proxyUrl(reqIn, src, pageUrl);
+  return proxy || src;
 }
 
 async function play(reqIn) {
@@ -453,12 +512,8 @@ async function play(reqIn) {
   let id = t(body.id);
   if (id.includes('$')) id = id.split('$').pop().trim();
   if (/\.m3u8(\?|$)/i.test(id)) {
-    // 2026-11-05 中转修：播单与分片/密钥必带 auth_key，播放器丢签即 403，且手机
-    // 直触分片域不通（与 818 中转前同类）；改走 Worker /p/ 中转，本地代理作回落
-    const relay = pgRelayPlaylist(id, HOST + '/');
-    if (relay) return { parse: 0, url: relay, header: { 'User-Agent': UA, 'Referer': HOST + '/' } };
-    const proxy = proxyUrl(reqIn, id, HOST + '/');
-    return { parse: 0, url: proxy || id, header: { 'User-Agent': UA, 'Referer': HOST + '/' } };
+    const url = await pickPlayUrl(reqIn, id, HOST + '/');
+    return { parse: 0, url, header: { 'User-Agent': UA, 'Referer': HOST + '/' } };
   }
   const path = id.match(/\/(video|drama)\/\d+(?:\/\d+)?\//)?.[0] || id;
   if (!path || path.charAt(0) !== '/') return { parse: 0, url: '' };
@@ -467,10 +522,8 @@ async function play(reqIn) {
   const src = selectPlaySrc(html);
   if (src && /^https?:\/\//i.test(src)) {
     if (/\.m3u8(\?|#|$)/i.test(src)) {
-      const relay = pgRelayPlaylist(src, pageUrl);
-      if (relay) return { parse: 0, url: relay, header: { 'User-Agent': UA, 'Referer': HOST + '/' } };
-      const proxy = proxyUrl(reqIn, src, pageUrl);
-      return { parse: 0, url: proxy || src, header: { 'User-Agent': UA, 'Referer': HOST + '/' } };
+      const url = await pickPlayUrl(reqIn, src, pageUrl);
+      return { parse: 0, url, header: { 'User-Agent': UA, 'Referer': HOST + '/' } };
     }
     return { parse: 0, url: src, header: { 'User-Agent': UA, 'Referer': HOST + '/' } };
   }
@@ -478,10 +531,8 @@ async function play(reqIn) {
   const api = await fetchPlayback(path);
   if (api && api.url) {
     if (/\.m3u8(\?|#|$)/i.test(api.url)) {
-      const relay = pgRelayPlaylist(api.url, pageUrl);
-      if (relay) return { parse: 0, url: relay, header: playHeader(api.cdn) };
-      const proxy = proxyUrl(reqIn, api.url, pageUrl);
-      return { parse: 0, url: proxy || api.url, header: playHeader(api.cdn) };
+      const url = await pickPlayUrl(reqIn, api.url, pageUrl);
+      return { parse: 0, url, header: playHeader(api.cdn) };
     }
     return { parse: 0, url: api.url, header: playHeader(api.cdn) };
   }
