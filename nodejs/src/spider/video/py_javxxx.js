@@ -1258,8 +1258,20 @@ async function play(reqIn) {
         let pick = null;
         for (const cand of ordered.slice(0, 6)) {
           try {
-            const probe = await jxFetchBytes(cand.url, refFor(cand.url), 'bytes=0-1023', 8000, 1);
-            if (probe && probe.buf && probe.buf.length) { pick = cand; break; }
+            const probe = await jxFetchBytes(cand.url, refFor(cand.url), 'bytes=0-8191', 8000, 1);
+            if (probe && probe.buf && probe.buf.length) {
+              // HLS 还要探首个分片：播单通、分片 403 是 maxstream 类死链
+              if (cand.type === 'hls') {
+                const txt = probe.buf.toString('utf8');
+                const segLine = txt.split(/\r?\n/).find((x) => x.trim() && !x.trim().startsWith('#'));
+                if (segLine && !txt.includes('#EXT-X-STREAM-INF')) {
+                  const segUrl = jxResolveKeepQuery(segLine.trim(), cand.url);
+                  const sp = await jxFetchBytes(segUrl, refFor(cand.url), 'bytes=0-1023', 8000, 1);
+                  if (!sp || !sp.buf || !sp.buf.length) continue;
+                }
+              }
+              pick = cand; break;
+            }
           } catch (e) {}
         }
         if (!pick) pick = ordered[0];
