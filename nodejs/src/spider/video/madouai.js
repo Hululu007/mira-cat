@@ -1,6 +1,8 @@
 // 麻豆AI (https://madouai.xyz / https://2048ai.xyz) -> CatPawOpen spider
 // Vue SPA + JSON API: 列表 /api/v1/videos, 搜索 /api/v1/videos/search, 详情 /api/v1/videos/{id}
-// 播放走站方 m3u8 代理 /api/v1/m3u8/proxy?path= ; 封面走 /api/v1/image/proxy?path=
+// 播放: jpd/jpg 及相对路径走站方资源池解码 gwbe.jw5cqzrc.work/api/resource-pool/m3u8/decode/by/path
+// (站方前端 videoPlayback.js 现行逻辑; 旧 mdaiapi 代理对大批旧片回 502), short-drama-preview 与其余绝对地址走 mdaiapi 代理;
+// 封面走 /api/v1/image/proxy?path=
 // 单档 (清单无多码率变体), 不编造清晰度
 //
 // 2026-11-11 实测结论 (见 madouai_audit):
@@ -11,6 +13,11 @@
 //    分片全部 200 可播。蜘蛛因此过滤掉 spg/ 条目 (列表/搜索不显示, 详情不给播放地址),
 //    只剩可播的; AV-中文字幕 / AV-无码流出每页只剩约 7-8 条 (其余是死 spg/), 这是站方
 //    片源死了, 不是分类空了。
+// 3) 2026-12-06 复测: 站方存储又丢了一批旧片 (含 jpd), mdaiapi 代理回 502 与
+//    资源池分片 403 一一对应 (抽样 12 部全对上), 站方自己也播不了这些。改法:
+//    播放改走资源池解码地址 (站方前端现行), 列表/详情先探活 (代理清单 Range
+//    探针 200=可播), 死片不进列表、详情标片源失效; spg 不再一刀切过滤,
+//    同样探活决定去留。
 // 2) 封面: 图片代理支持 size 参数 (X-Image-Size: original/small/thumbnail/medium)。
 //    默认 original 是原图 (PNG 2-5MB, GIF 动图 9-16MB, 加载 3-13 秒, 手机上常超时空白)。
 //    改要 size=medium (800x450 JPEG, 约 80-150KB), 封面加载大幅提速; 91大神与麻豆原创AI
@@ -112,21 +119,52 @@ function coverUrl(u) {
   return url;
 }
 
-/** spg/ 前缀的视频站方分片已死 (全 403, 约半数清单还 502), 播不了, 直接过滤 */
-function isPlayable(videoUrl) {
-  videoUrl = t(videoUrl);
-  if (!videoUrl) return false;
-  if (/^https?:\/\//i.test(videoUrl)) return true;
-  return videoUrl.indexOf('spg/') !== 0;
+/** 站方存储丢了一批旧片: 代理清单 502 与资源池分片 403 一一对应, 死片站方
+    自己也播不了。探活: 代理清单 Range 探针回 200 且含 #EXT = 可播 (结果缓存 10 分钟) */
+const DECODE = 'https://gwbe.jw5cqzrc.work/api/resource-pool/m3u8/decode/by/path';
+const probeCache = new Map();
+function m3u8Path(videoUrl) {
+  return t(videoUrl).replace(/^https?:\/\/[^/]+\//i, '').replace(/^\/+/, '');
+}
+async function probePlayable(videoUrl) {
+  const vu = t(videoUrl);
+  if (!vu) return false;
+  if (!/\.m3u8(\?|$)/i.test(vu)) return true; // mp4 等直链不探
+  const hit = probeCache.get(vu);
+  if (hit && Date.now() - hit.at < 600000) return hit.ok;
+  const p = m3u8Path(vu).split('?')[0];
+  let ok = false;
+  try {
+    const { data } = await req.get(API + '/api/v1/m3u8/proxy?path=' + encodeURIComponent(p), {
+      headers: { ...headers(), Range: 'bytes=0-2047' },
+      timeout: 6000,
+    });
+    const body = typeof data === 'string' ? data : '';
+    ok = body.indexOf('#EXT') >= 0;
+  } catch (e) { ok = false; }
+  probeCache.set(vu, { ok, at: Date.now() });
+  return ok;
+}
+async function probeBatch(items) {
+  const out = new Array(items.length).fill(false);
+  for (let i = 0; i < items.length; i += 8) {
+    const slice = items.slice(i, i + 8);
+    const res = await Promise.all(slice.map(it => probePlayable(it && it.videoUrl).catch(() => false)));
+    for (let j = 0; j < res.length; j++) out[i + j] = res[j];
+  }
+  return out;
 }
 
-/** 播放地址: .m3u8 相对路径走站方 m3u8 代理 (直接拼主域取回的是 SPA 空壳);
-    .mp4 直接用原地址 */
+/** 播放地址 (照站方前端 videoPlayback.js): jpd/jpg 及相对路径走资源池解码;
+    short-drama-preview 走 mdaiapi 代理; 其余绝对地址走 mdaiapi 代理; .mp4 用原地址 */
 function playUrl(videoUrl) {
   videoUrl = t(videoUrl);
   if (!videoUrl) return '';
   if (/\.m3u8(\?|$)/i.test(videoUrl)) {
-    const p = videoUrl.replace(/^https?:\/\/[^/]+\//i, '');
+    const p = m3u8Path(videoUrl);
+    const bare = p.split('?')[0];
+    if (bare.indexOf('short-drama-preview/') === 0) return API + '/api/v1/m3u8/proxy?path=' + encodeURIComponent(p);
+    if (/^(jpd|jpg)\//i.test(bare) || !/^https?:\/\//i.test(videoUrl)) return DECODE + '?path=' + encodeURIComponent(bare);
     return API + '/api/v1/m3u8/proxy?path=' + encodeURIComponent(p);
   }
   if (/^https?:\/\//i.test(videoUrl)) return videoUrl;
@@ -148,7 +186,6 @@ function fmtDur(sec) {
 
 function toVod(it) {
   if (!it || it.id == null) return null;
-  if (!isPlayable(it.videoUrl)) return null; // spg/ 站方已死, 不显示 (点开也播不了)
   const dur = fmtDur(it.durationSec);
   const remarks = [dur, it.categoryName].filter(Boolean).join(' · ');
   return {
@@ -192,9 +229,11 @@ async function category(reqIn) {
   }
   const json = await apiGet(path);
   const { items, total, totalPages } = parseListData(json);
+  const okFlags = await probeBatch(items);
   const list = [];
-  for (const it of items) {
-    const v = toVod(it);
+  for (let i = 0; i < items.length; i++) {
+    if (!okFlags[i]) continue; // 站方死片不进列表
+    const v = toVod(items[i]);
     if (v) list.push(v);
   }
   return {
@@ -216,8 +255,8 @@ async function detail(reqIn) {
   const it = json ? (json.data || json) : null;
   if (!it || it.id == null) return { list: [] };
 
-  // spg/ 站方片源已死 (分片全 403): 不给播放地址, 避免点开无限转圈; 备注明示
-  if (!isPlayable(it.videoUrl)) {
+  // 站方死片 (探活不过): 不给播放地址, 避免点开无限转圈; 备注明示
+  if (!(await probePlayable(it.videoUrl))) {
     return {
       list: [{
         vod_id: String(it.id),
@@ -274,9 +313,11 @@ async function search(reqIn) {
   const size = 30;
   const json = await apiGet('/api/v1/videos/search?q=' + encodeURIComponent(wd) + '&page=' + page + '&size=' + size);
   const { items, total, totalPages } = parseListData(json);
+  const okFlags = await probeBatch(items);
   const list = [];
-  for (const it of items) {
-    const v = toVod(it);
+  for (let i = 0; i < items.length; i++) {
+    if (!okFlags[i]) continue; // 站方死片不进列表
+    const v = toVod(items[i]);
     if (v) list.push(v);
   }
   return {
