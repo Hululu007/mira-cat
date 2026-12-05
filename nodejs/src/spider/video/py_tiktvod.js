@@ -2,7 +2,8 @@
 // 结构（2026-12-05 实测）：4 分类 /vodtype/<slug>/（国产传媒/日本AV/无码视频/中文字幕），
 // 翻页 /vodtype/<slug>/page/<n>/；列表卡 .thumbnail.group，链接 /vodplay/<slug>，
 // 封面 img[data-src]；播放页 player_aaaa JSON 含转义 m3u8 url 与 vod_name/actor/class。
-// 首页广告外链不收录，只镜像站内 /vodplay/。搜索 /vodsearch/<关键词>/ 站方当前回空。
+// 首页广告外链不收录，只镜像站内 /vodplay/。搜索真路由 /vodsearch/?wd=<kw>&page=N（2026-12-06 实测，路径形忽略关键词）。
+// 关键词分类走搜索路由（无码破解/无码流出/大屁股/巨乳等站方无原生分类，搜索结果真实且互不相同）。
 // 有番号接字幕芯。
 import req from '../../util/req.js';
 import * as cheerio from 'cheerio';
@@ -12,10 +13,19 @@ const NAME = 'tiktok成人版';
 const HOST = 'https://tiktvod01.xyz';
 const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
 const CLASSES = [
+  { type_id: 'kw:无码破解', type_name: '无码破解' },
+  { type_id: 'kw:无码流出', type_name: '无码流出' },
+  { type_id: 'kw:大屁股', type_name: '大屁股' },
+  { type_id: 'kw:巨乳', type_name: '巨乳' },
   { type_id: 'domestic-media', type_name: '国产传媒' },
   { type_id: 'japanese-av', type_name: '日本AV' },
   { type_id: 'uncensored-video', type_name: '无码视频' },
   { type_id: 'chinese-subtitles', type_name: '中文字幕' },
+  { type_id: 'kw:人妻', type_name: '人妻' },
+  { type_id: 'kw:熟女', type_name: '熟女' },
+  { type_id: 'kw:素人', type_name: '素人' },
+  { type_id: 'kw:中出', type_name: '中出' },
+  { type_id: 'kw:制服', type_name: '制服' },
 ];
 
 function cleanText(s) { return String(s || '').replace(/\s+/g, ' ').trim(); }
@@ -57,6 +67,11 @@ async function category(reqIn) {
   const body = (reqIn && reqIn.body) || {};
   const tid = String(Array.isArray(body.id) ? body.id[0] : body.id || '').trim();
   const pg = Math.max(1, parseInt(body.page, 10) || 1);
+  if (tid.indexOf('kw:') === 0) {
+    const kw = tid.slice(3);
+    const kwList = parseCards(await getText(HOST + '/vodsearch/?wd=' + encodeURIComponent(kw) + '&page=' + pg));
+    return { page: pg, pagecount: kwList.length >= 30 ? pg + 1 : pg, total: 999999, list: kwList };
+  }
   const slug = CLASSES.some((c) => c.type_id === tid) ? tid : 'domestic-media';
   const url = HOST + '/vodtype/' + slug + '/' + (pg > 1 ? 'page/' + pg + '/' : '');
   const list = parseCards(await getText(url));
@@ -134,8 +149,8 @@ async function search(reqIn) {
   const wd = String(Array.isArray(body.wd) ? body.wd[0] : body.wd || '').trim();
   const pg = Math.max(1, parseInt(body.page, 10) || 1);
   if (!wd) return { page: pg, pagecount: 1, list: [] };
-  const list = parseCards(await getText(HOST + '/vodsearch/' + encodeURIComponent(wd) + '/'));
-  return { page: pg, pagecount: pg, list };
+  const list = parseCards(await getText(HOST + '/vodsearch/?wd=' + encodeURIComponent(wd) + '&page=' + pg));
+  return { page: pg, pagecount: list.length >= 30 ? pg + 1 : pg, list };
 }
 
 async function reqRaw(url, headers, timeoutMs) {
