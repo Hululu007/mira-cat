@@ -809,16 +809,18 @@ function subWarm(durl) {
 // 其中 無碼破解（57部）、巨乳（18066部）为实测标题“类别A片在綫免費播放”。
 // 用户点名的 無碼流出 / 减码 / 减少马赛克 在站方索引里无完全对应名，未硬凑（最接近为 無碼破解 +
 // 無碼A片菜单，见 NOTES.md）；大屁股无完全对应名，站方自有近义项为 美臀 / 巨尻，已列出。
+const ACTORS = [["波多野结衣", "/actor/detail/016e83ea-b63e-4cf8-a748-7bb56c9bffce.html"], ["天馬唯", "/actor/detail/440d1a24-b2dd-413c-a52a-50cf0834bff5.html"], ["皆月光", "/actor/detail/0b04ad70-0270-41a0-9e55-2b80c6976d07.html"], ["美園和花", "/actor/detail/fec76bf7-8eb1-47c1-8ee2-405ffa28c8bb.html"], ["柏木小夏", "/actor/detail/fbd6ee54-8d58-4097-9f8e-1e7d80e6bdd4.html"], ["逢澤美優", "/actor/detail/87fd319c-32ec-4906-831c-239275ef8fcf.html"], ["北岡果林", "/actor/detail/515e6fe7-db4b-460a-a537-3778d9dbd7b1.html"], ["椿莉香", "/actor/detail/504ff1e9-c5f1-4fe8-a146-1a095ede95ca.html"], ["倉本菫", "/actor/detail/be3e9ac8-6292-4c18-9979-5a187e12dd73.html"], ["森澤佳奈", "/actor/detail/93acd093-8426-4f23-8ab7-e5d01e779640.html"], ["羽月乃蒼", "/actor/detail/64308d16-fbc8-4f76-bbcf-08bc08082b43.html"], ["北野未奈", "/actor/detail/176f9884-fa22-4a41-9ccd-4f0362a96252.html"], ["松本一香", "/actor/detail/c8a5534f-fc89-43c3-82b7-786f8283d036.html"], ["小野坂唯香", "/actor/detail/b989e5fa-8d6f-45eb-9ce8-47ec6c9e2ffd.html"], ["新村朱里", "/actor/detail/c5f75552-4a91-4712-aeff-70446bea92c1.html"], ["宍戸里帆", "/actor/detail/a2019727-1401-4dae-9f25-774e7db09c7f.html"], ["宮西光", "/actor/detail/a65c48be-cdc6-4734-b5e0-a0038f36db58.html"], ["木下日葵", "/actor/detail/d0c7d22d-523a-4674-811e-82e61dbfe013.html"], ["都月楓", "/actor/detail/e3473277-c3e3-44ec-ab65-ec478e2182e9.html"], ["虹村由美", "/actor/detail/8e042491-ab71-4ecc-8ac6-712b23104f9a.html"], ["美咲佳奈", "/actor/detail/975403e7-ec1c-4aa2-8466-db4b70ef5f0d.html"], ["末広純", "/actor/detail/e60efc02-f07f-4286-8297-f76be5129b20.html"], ["乙愛麗絲", "/actor/detail/5e08d44e-7c8b-494b-8004-a029ca8ae107.html"], ["由良佳奈", "/actor/detail/e288d7e6-198e-4e91-bb11-ea1c17a2737e.html"], ["沙月惠奈", "/actor/detail/5f16b823-f1dd-4a22-8e61-aabae4ac5d96.html"], ["彌生美月", "/actor/detail/69b3598d-c849-478d-85c1-741315e9c223.html"], ["森日向子", "/actor/detail/0088514c-2da9-45f1-bf62-3ff74b052edf.html"], ["小那海綾", "/actor/detail/4f2a90f9-e2ec-4bf9-ae6f-bbf34e940715.html"], ["胡桃櫻花", "/actor/detail/1d2c168e-46df-4306-ab42-b430381831dc.html"], ["五日市芽依", "/actor/detail/d74cd012-470c-43a1-8ec8-f9a93acaaf10.html"], ["小鳥遊渚", "/actor/detail/b387be67-c15d-4b9e-9e02-e85d955d80d6.html"], ["佳乃瑞穗", "/actor/detail/85d0f97c-2a6e-4dac-af84-604680a88d5c.html"], ["井上詩央里", "/actor/detail/e0cb7054-c913-4214-9213-cc8986eac9f3.html"], ["幸田希穗", "/actor/detail/56f4f4ea-820e-4574-8b4d-eb720c942b0a.html"]];
 const CATS = [
-  { id: 'kw_wumapojie', name: '無碼破解', kind: 'kw', path: '無碼破解' },
-  { id: 'kw_jujiri', name: '巨尻', kind: 'kw', path: '巨尻' },
+  { id: 'kw_wumapojie', name: '無碼破解', kind: 'path', path: '/movie/demosaic' },
+  { id: 'hot', name: '热门', kind: 'path', path: '/movie/new/3-2-{page}/' },
+  { id: 'best', name: '热门A片', kind: 'path', path: '/best' },
+  { id: 'actors', name: 'AV女优', kind: 'actors', path: '/actor/list' },
+  { id: 'kw_dapigu', name: '大屁股', kind: 'merge', path: '大屁股', parts: ['美臀', '巨尻'] },
   { id: 'kw_juru', name: '巨乳', kind: 'kw', path: '巨乳' },
   { id: 'menu_censored', name: '日本A片', kind: 'menu', path: 'censored' },
   { id: 'menu_uncensored', name: '無碼A片', kind: 'menu', path: 'uncensored' },
   { id: 'menu_chinese', name: '國產AV', kind: 'menu', path: 'chinese' },
   { id: 'kw_meitun', name: '美臀', kind: 'kw', path: '美臀' },
-  { id: 'kw_juqiao', name: '巨尻', kind: 'kw', path: '巨尻' },
-  { id: 'kw_meiru', name: '美乳', kind: 'kw', path: '美乳' },
   { id: 'kw_zhongwen', name: '中文字幕', kind: 'kw', path: '中文字幕' },
   { id: 'kw_4k', name: '4K', kind: 'kw', path: '4k' },
   { id: 'kw_zhifu', name: '制服', kind: 'kw', path: '制服' },
@@ -1440,6 +1442,10 @@ const CAT_MAP = {};
 for (const c of CATS) CAT_MAP[c.id] = c;
 
 function catUrl(cat, page) {
+  if (cat.kind === 'path' || cat.kind === 'actors') {
+    if (cat.path.indexOf('{page}') >= 0) return cat.path.replace('{page}', String(page));
+    return page <= 1 ? cat.path : (cat.path + '/1-2-' + page);
+  }
   if (cat.kind === 'menu') {
     return page <= 1 ? ('/menu/' + cat.path) : ('/menu/' + cat.path + '/5-2-' + page);
   }
@@ -1458,6 +1464,7 @@ async function home() {
   const kwOpts = KW_ALL.map(function (p) { return { n: p[1], v: p[0] }; });
   const filters = {};
   for (const c of classes) filters[c.type_id] = [{ key: 'kw', name: '关键词', value: kwOpts }];
+  filters['actors'] = [{ key: 'actor', name: 'AV女优', value: ACTORS.map(function (a) { return { n: a[0], v: a[1] }; }) }];
   let list = [];
   try {
     const html = await getHtml('/');
@@ -1472,6 +1479,12 @@ async function category(reqIn) {
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   // v13：筛选卡片选中的关键词（App 传 body.extend.kw 或 body.filters.kw，值为关键词 path）；
   // 选中即进该关键词页（与当前顶级分类无关，关键词页本身即内容）。
+  const selActor = String((body.extend && body.extend.actor) || (body.filters && body.filters.actor) || '').trim();
+  if (selActor) {
+    const htmlA = await getHtml(selActor);
+    const listA = lastFetch.kind === 'md' ? parseCardsMd(htmlA, HOST) : parseCards(htmlA, HOST);
+    return { page: 1, pagecount: 1, list: listA };
+  }
   const selKw = String((body.extend && body.extend.kw) || (body.filters && body.filters.kw) || '').trim();
   if (selKw) {
     const cat = { kind: 'kw', path: selKw };
