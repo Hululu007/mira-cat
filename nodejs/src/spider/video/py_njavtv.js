@@ -87,6 +87,11 @@ async function getText(url) {
     }
   } catch (e) {}
   try {
+    const r = await req.get('https://r.jina.ai/' + url, { headers: { 'User-Agent': UA, 'x-return-format': 'html' }, timeout: 30000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+    const t = typeof r.data === 'string' ? r.data : '';
+    if (r.status >= 200 && r.status < 300 && t.length > 2000 && !isChallenge(t)) return t;
+  } catch (e) {}
+  try {
     const relay = 'https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(url);
     const r = await req.get(relay, { headers, timeout: 30000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
     const t = typeof r.data === 'string' ? r.data : '';
