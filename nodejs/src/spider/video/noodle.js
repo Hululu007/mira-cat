@@ -61,9 +61,34 @@ async function fetchViaRelay(url, referer) {
 }
 // 2026-12-06：站方上了 Cloudflare 验证，直连回验证页（或挂到超时把 App 预算吃光，
 // 中转轮不到），中转实测 6/6 通（约 1.2s、24 条）。改中转优先：中转→中转重试→直连兜底。
+// 2026-12-06 二修：真机诊断卡显示 html-relay 中转回 403——CF 按 Worker 出口 colo 拦，
+// VM 所在 colo 通、手机所在 colo 被拦。改走 Vercel 出口中转（f4-sess /api/dfetch，
+// 出口固定，VM 实测 GET 24 条 + POST 翻页 24 条新内容全通）为第一腿，
+// html-relay 降为第二腿，直连兜底。
+const VRELAY = 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=';
+async function fetchViaVercel(url, referer) {
+  const t0 = Date.now();
+  try {
+    const res = await req.get(VRELAY + encodeURIComponent(url), { headers: H(referer), timeout: 20000, maxRedirects: 10 });
+    const data = (res && res.data !== undefined) ? res.data : res;
+    const txt = String(data || '');
+    DIAG += 'V中转:' + (res && res.status) + '/' + txt.length + '字/' + parseList(txt).length + '卡/' + (Date.now() - t0) + 'ms ';
+    return txt;
+  } catch (e) {
+    DIAG += 'V中转:异常' + ((e && e.response && e.response.status) || (e && e.message) || '') + '/' + (Date.now() - t0) + 'ms ';
+    return '';
+  }
+}
 async function listSmart(url, referer) {
+  let vh = await fetchViaVercel(url, referer);
+  let list = parseList(vh);
+  if (!list.length) {
+    vh = await fetchViaVercel(url, referer);
+    list = parseList(vh);
+  }
+  if (list.length) return { list, html: vh };
   let rh = await fetchViaRelay(url, referer);
-  let list = parseList(rh);
+  list = parseList(rh);
   if (!list.length) {
     rh = await fetchViaRelay(url, referer);
     list = parseList(rh);
@@ -153,6 +178,13 @@ async function relayGetFull(url, referer) {
     return { html: String(data || ''), cookie: parseSetCookie(res && res.headers) };
   } catch { return { html: '', cookie: '' }; }
 }
+async function vGetFull(url, referer) {
+  try {
+    const res = await req.get(VRELAY + encodeURIComponent(url), { headers: H(referer), timeout: 20000, maxRedirects: 10 });
+    const data = (res && res.data !== undefined) ? res.data : res;
+    return { html: String(data || ''), cookie: parseSetCookie(res && res.headers) };
+  } catch { return { html: '', cookie: '' }; }
+}
 async function postWithCookie(url, form, cookie, referer) {
   try {
     const headers = { ...H(referer), 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' };
@@ -167,6 +199,15 @@ async function relayPostFull(url, form, cookie, referer) {
     const headers = { ...H(referer), 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' };
     if (cookie) { headers['Cookie'] = cookie; headers['X-Cookie'] = cookie; }
     const res = await req.post(RELAY + '?url=' + encodeURIComponent(url), form, { headers, timeout: 20000, maxRedirects: 10 });
+    const data = (res && res.data !== undefined) ? res.data : res;
+    return String(data || '');
+  } catch { return ''; }
+}
+async function vPostFull(url, form, cookie, referer) {
+  try {
+    const headers = { ...H(referer), 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' };
+    if (cookie) { headers['Cookie'] = cookie; headers['X-Cookie'] = cookie; }
+    const res = await req.post(VRELAY + encodeURIComponent(url), form, { headers, timeout: 20000, maxRedirects: 10 });
     const data = (res && res.data !== undefined) ? res.data : res;
     return String(data || '');
   } catch { return ''; }
@@ -203,17 +244,25 @@ async function category(reqIn) {
     // App 认为已加载全部、不再请求第 2 页；limit 改为真实页大小 24。
     return { page: 1, pagecount: 9999, limit: 24, total: list.length ? 999999 : 0, list };
   }
-  // 第 2 页起：中转 GET 先行同取 csrf token 与 cookie（中转 x-set-cookie 透传，
-  // 2026-12-06 实测 POST 回 24 条新内容），中转 POST 先行；直连只作兜底。
-  let base = await relayGetFull(url, HOST);
+  // 第 2 页起：Vercel 中转 GET 先行同取 csrf token 与 cookie（x-set-cookie 透传，
+  // 2026-12-06 实测 POST 回 24 条新内容），Vercel POST 先行；html-relay 与直连兜底。
+  let base = await vGetFull(url, HOST);
+  if (!parseList(base.html).length) {
+    const rb = await relayGetFull(url, HOST);
+    if (parseList(rb.html).length) base = rb;
+  }
   if (!parseList(base.html).length) {
     const db = await getWithCookies(url, HOST);
     if (parseList(db.html).length) base = db;
   }
   const token = parseCsrf(base.html);
   const form = pageForm(tid, page, token);
-  let html = await relayPostFull(url, form, base.cookie, HOST);
+  let html = await vPostFull(url, form, base.cookie, HOST);
   let list = parseList(html);
+  if (!list.length) {
+    html = await relayPostFull(url, form, base.cookie, HOST);
+    list = parseList(html);
+  }
   if (!list.length) {
     const dh = await postWithCookie(url, form, base.cookie, HOST);
     list = parseList(dh);
@@ -284,8 +333,13 @@ async function detail(reqIn) {
   const list = [];
   for (const raw of ids.filter(Boolean)) {
     const url = /^https?:\/\//i.test(raw) ? raw : HOST + String(raw).replace(/^\/+/, '');
-    let html = await fetchViaRelay(url, HOST);
+    let html = await fetchViaVercel(url, HOST);
     let playUrl = await detailPlayUrl(html, raw);
+    if (playUrl.startsWith('未找到视频源')) {
+      const rh = await fetchViaRelay(url, HOST);
+      const playUrlR = await detailPlayUrl(rh, raw);
+      if (!playUrlR.startsWith('未找到视频源')) { html = rh; playUrl = playUrlR; }
+    }
     if (playUrl.startsWith('未找到视频源')) {
       const dh = await getText(url, HOST);
       const playUrl2 = await detailPlayUrl(dh, raw);
