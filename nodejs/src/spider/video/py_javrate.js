@@ -221,6 +221,10 @@ async function getPage(path, opts) {
     // 全部跳过；jina-req 只回 Markdown、无 payload/iframe）。x-respond-with: html
     // 回完整渲染 HTML（含 /player/v2?payload=），详情终于能拿到 payload。
     { via: 'jina-html-req', ms: 25000, kind: 'html', u: JINA + url, transport: 'req', jinaHtml: true },
+    // 2026-12-06 再修：手机 req 直连 r.jina.ai 未必通（App 的 req 栈/出口所致，
+    // 真机仍拿不到 payload）；加 jfetch req 腿——Vercel 出口取 jina HTML（整页含
+    // payload 已验），手机只跟 Vercel 说话（javxxx 中转先行已证 req→Vercel 通）。
+    { via: 'jfetch-req', ms: 25000, kind: 'html', u: 'https://f4-sess-acme-a76e1.vercel.app/api/jfetch?u=' + encodeURIComponent(url), transport: 'req' },
   ];
   // jina 双通道（2026-11-08 VM 实测）：仓库 req.js 是 axios.create 配自定义 https.Agent，
   // 该 Agent 不走 VM 出口代理（NODE_USE_ENV_PROXY 只对 globalAgent 生效），直连 r.jina.ai
