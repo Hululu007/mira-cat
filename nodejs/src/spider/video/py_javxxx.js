@@ -101,6 +101,15 @@ function isCfBlock(t) {
 // 取页：直连优先，失败/被 CF 拦则走 jina 兜底（直连被拦时设备上 5G 移动 IP 也常被拦）。
 // 直连回 HTML，jina 回 Markdown；列表解析两种都认，详情仍需直连 HTML 才有 data-ts-live。
 async function getText(url, referer) {
+  // ⓪ Worker 服务端直取（2026-12-05：手机直连被拦、jina 缓存旧页致列表不最新；
+  //    Worker 直连站方实测拿到与首页一致的最新列表）
+  try {
+    const r = await req.get('https://javxxx-fetch.li768435813.workers.dev/fetch?u=' + encodeURIComponent(url), {
+      headers: { 'User-Agent': UA }, timeout: 20000,
+    });
+    const t = typeof r.data === 'string' ? r.data : '';
+    if (isRealHtml(t)) return t;
+  } catch (e) {}
   // ①② 直连与 jina HTML 并行竞速，先到先用（串行等直连超时太慢）
   const legDirect = (async () => {
     try {
