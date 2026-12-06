@@ -628,7 +628,7 @@ const TAGS = [
   [571, '電梯'],
 ];
 const TAG_IDS = new Set(TAGS.map(([id]) => String(id)));
-const TAG_FILTER = TAGS.map(([id, name]) => ({ n: name, v: String(id) }));
+const TAG_FILTER = [{ n: '全部', v: '' }, ...TAGS.map(([id, name]) => ({ n: name, v: String(id) }))];
 
 // 首页精选女優 (id, 名称)
 const MODELS = [
@@ -647,10 +647,13 @@ const CATS = [
   ...NEW_TOP_TAGS.map(([id, name]) => ({ type_id: 't_' + id, type_name: name, kind: 'tag', cid: id })),
   ...SECTIONS.slice(2).map(s => ({ ...s, kind: 'search' })),
   ...MAIN_CTG.map(([id, name]) => ({ type_id: 'c_' + id, type_name: name, kind: 'main', cid: id })),
+  // 標籤是全站扁平维度（站内列表页无子标签、标签页为全站页），不是各分类的子分类：
+  // 独立成顶级分类并在此挂筛选卡片，其余分类不再挂（2026-12-07 用户令）
+  { type_id: 'tags', type_name: '標籤', kind: 'taghome' },
   ...MODELS.map(([id, name]) => ({ type_id: 'm_' + id, type_name: name, kind: 'model', cid: id })),
 ];
-// 筛选卡片挂在除女優外的全部顶级分类上 (女優页不挂标签筛选)
-const FILTER_CATS = CATS.filter(c => c.kind !== 'model');
+// 筛选卡片只挂標籤分类（真子分类才做筛选卡片，没有的不硬加）
+const FILTER_CATS = CATS.filter(c => c.kind === 'taghome');
 
 function t(v) {
   return String(v == null ? '' : v).trim();
@@ -698,8 +701,9 @@ async function getHtml(url, timeoutMs) {
 function parseCards(html) {
   const out = [];
   const seen = new Set();
-  // 注意: 必须带尾随空格切分，video-item-title / video-item-rating 是同卡内的子 div，不能误切
-  const blocks = html.split('<div class="video-item ');
+  // 站方 2026-12 改版: 卡片 div 去掉尾随空格 (<div class="video-item">)，旧切分全灭；
+  // 用前瞻切分兼容两种形态，且不误切 video-item-title / video-item-rating 子 div
+  const blocks = html.split(/<div class="video-item(?=[\s">])/);
   for (let i = 1; i < blocks.length; i++) {
     const b = blocks[i];
     const idM = b.match(/href="\/video\?id=(\d+)"/);
@@ -718,7 +722,7 @@ function parseCards(html) {
       if (altM) title = clean(altM[1]);
     }
     let remarks = '';
-    const vM = b.match(/fa-eye"[^>]*><\/i>\s*<span[^>]*>([^<]+)<\/span>/);
+    const vM = b.match(/fa-eye"[^>]*><\/i>\s*<span[^>]*>([^<]+)<\/span>/) || b.match(/fa-eye"[^>]*><\/i>\s*([^<]+)</);
     if (vM) remarks = clean(vM[1]) + ' 播放';
     out.push({ vod_id: id, vod_name: title || id, vod_pic: pic, vod_remarks: remarks });
   }
@@ -743,6 +747,7 @@ function catUrl(cat, page) {
   if (cat.kind === 'search') return `${SITE}/search?type=${cat.type}&order=${cat.order}&p=${page}`;
   if (cat.kind === 'main') return `${SITE}/main_ctg?id=${cat.cid}&p=${page}`;
   if (cat.kind === 'tag') return `${SITE}/ctg?id=${cat.cid}&p=${page}`;
+  if (cat.kind === 'taghome') return `${SITE}/search?type=all&order=latest&p=${page}`;
   return `${SITE}/model?id=${cat.cid}&p=${page}`;
 }
 
