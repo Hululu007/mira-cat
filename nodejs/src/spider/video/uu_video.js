@@ -452,17 +452,22 @@ async function getCategories() {
   try {
     const data = await apiCall('/api/v2/home/public/video/cate/list', { type: 'long' });
     if (data && data.list && data.list.length > 0) {
-      _categories = data.list
+      _categories = [
+        // 最新：type=last 全站最新（实测当日更新），置顶保证实时内容第一眼可见
+        { type_id: 'last', type_name: '最新' },
+        ...data.list
         .map(c => ({
           type_id: String(c.id),
           type_name: c.title || c.name,
         }))
-        .filter(c => !HIDDEN.has(c.type_id));
+        .filter(c => !HIDDEN.has(c.type_id)),
+      ];
       return _categories;
     }
   } catch { /* 降级到硬编码 */ }
   // 降级：硬编码（2026-10-19 从 API 实测，已剔除隐藏的 4 个分类）
   _categories = [
+    { type_id: 'last', type_name: '最新' },
     { type_id: '268', type_name: '热门' },
     { type_id: '262', type_name: '国产' },
     { type_id: '263', type_name: '日本AV' },
@@ -479,6 +484,15 @@ async function getCategories() {
     { type_id: '345', type_name: '女主播' },
   ];
   return _categories;
+}
+
+// 站方页内顺序不稳（旧片会顶在前面看着像没更新），列表统一按发布时间倒序
+function sortByTime(list) {
+  return (list || []).slice().sort((a, b) => {
+    const ta = String(a.createdAt || ''), tb = String(b.createdAt || '');
+    if (ta !== tb) return ta < tb ? 1 : -1;
+    return (Number(b.id) || 0) - (Number(a.id) || 0);
+  });
 }
 
 function formatVideo(v) {
@@ -509,12 +523,12 @@ async function init(reqIn) {
 
 async function home(reqIn) {
   const cats = await getCategories();
-  // 首页用第一个有内容的分类，优先用 国产262
-  const firstCat = cats.find(c => c.type_id === '262') || cats[0];
+  // 首页用最新（type=last）保证实时更新内容第一眼可见
+  const firstCat = cats.find(c => c.type_id === 'last') || cats[0];
   const data = await apiCall('/api/v2/home/public/video/list', {
-    page: '1', limit: '20', type: 'cate', typeId: firstCat.type_id, videoType: 'long',
+    page: '1', limit: '20', type: 'last', videoType: 'long',
   });
-  const list = data && data.list ? await fillPics(data.list.map(formatVideo)) : [];
+  const list = data && data.list ? await fillPics(sortByTime(data.list).map(formatVideo)) : [];
   return {
     class: cats.map(c => ({ type_id: c.type_id, type_name: c.type_name })),
     list,
@@ -532,7 +546,9 @@ async function category(reqIn) {
   // 热门(268) 用 type=hot 接口（851条，可翻页）；用 type=cate+typeId=268 只能拿到20条
   // 站点前端 type 参数可选值：cate/label/collect/last/hot/good（从前端 JS 逆向）
   let params;
-  if (cat.type_id === '268') {
+  if (cat.type_id === 'last') {
+    params = { page: String(page), limit: '20', type: 'last', videoType: 'long' };
+  } else if (cat.type_id === '268') {
     params = { page: String(page), limit: '20', type: 'hot', videoType: 'long' };
   } else {
     params = { page: String(page), limit: '20', type: 'cate', typeId: cat.type_id, videoType: 'long' };
@@ -544,7 +560,7 @@ async function category(reqIn) {
   if (total > 0 && (page - 1) * 20 >= total) {
     return { page, pagecount: Math.ceil(total / 20) || 1, limit: 20, total, list: [] };
   }
-  const list = data && data.list ? await fillPics(data.list.map(formatVideo)) : [];
+  const list = data && data.list ? await fillPics(sortByTime(data.list).map(formatVideo)) : [];
   return {
     page,
     pagecount: Math.ceil(total / 20) || 1,
