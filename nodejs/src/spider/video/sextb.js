@@ -1374,8 +1374,10 @@ function slugVariants(durl) {
 const SX_CROSS_CACHE = new Map();
 async function crossEmbeds(durl, hint) {
   const hit = SX_CROSS_CACHE.get(durl);
-  if (hit && Date.now() - hit.ts < 600000) return hit.list;
+  // 2026-12-06 修竞态: 预热在途时先等在途结果, 不能先回空 list——
+  // 旧序 (先查 ts 回 list) 让详情预热未完时点播放直接拿到 [], 整轮跨源被跳过只剩嗅探转圈。
   if (hit && hit.pending) return hit.pending;
+  if (hit && Date.now() - hit.ts < 600000) return hit.list;
   const p = (async () => {
     // 候选种子：真番号优先（乱码 slug 标题靠它），slug 兜底；两组变体合并去重
     const slug = slugOf(durl);
@@ -1499,7 +1501,7 @@ async function playFromEmbed(embed) {
         const out = await playFromEmbed(cem);
         if (out && out.parse === 0 && out.url) { sxStage('CROSS_OK'); return out; }
       }
-      if (!cems.length) break;
+      if (!cems.length && round > 0) break;
     }
     sxStage('CROSS_EMBED_FAIL');
   } catch (e) { /* 落到 ajax/嗅探 */ }
