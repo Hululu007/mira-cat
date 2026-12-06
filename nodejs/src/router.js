@@ -97,7 +97,6 @@ import chineseav from './spider/video/chineseav.js';
 import littlepervert from './spider/video/littlepervert.js';
 import madouai from './spider/video/madouai.js';
 import px8x from './spider/video/px8x.js';
-import wukong from './spider/video/wukong.js';
 import javass from './spider/video/javass.js';
 import pubjav from './spider/video/pubjav.js';
 import huangvideo from './spider/video/huangvideo.js';
@@ -245,7 +244,6 @@ const spiders = [
     topjav,
     ultra,
     uu_video,
-    wukong,
     xingmengasmr,
     xnxx,
     xojav,
