@@ -1,4 +1,7 @@
 // KanAV (https://kanav.info) - AppleCMS 站, XPTV kanav.js 转换而来
+// 2026-12-07：无码流出分类改无码——查实本站无 JAV 无码流出/RM/LTX/减码内容（搜「流出」
+//   全是国产标题带「流出」二字），真无码只有日韩无码类 tid 3（HEYZO/FC2 等原生无码）；
+//   原「无码流出」搜「流出」内容不对版已废，改指 tid 3 并去重删原日韩无码条目。
 import req from '../../util/req.js';
 import * as cheerio from 'cheerio';
 import CryptoJS from 'crypto-js';
@@ -10,12 +13,11 @@ const UA =
   'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2_1 like Mac OS X)AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1';
 
 const CLASSES = [
-  { type_id: 'leak', type_name: '无码流出' },
+  { type_id: '3', type_name: '无码' },
   { type_id: 'wd:大屁股', type_name: '大屁股' },
   { type_id: 'wd:巨乳', type_name: '巨乳' },
   { type_id: '1', type_name: '中文字幕' },
   { type_id: '2', type_name: '日韩有码' },
-  { type_id: '3', type_name: '日韩无码' },
   { type_id: '4', type_name: '国产AV' },
   { type_id: '30', type_name: '自拍泄密' },
   { type_id: '31', type_name: '探花约炮' },
@@ -124,6 +126,18 @@ async function init() {
   return {};
 }
 
+// 分类列表走类型页 HTML——实测 ajax/data.html 已忽略 tid（各分类回同一最新列表），
+// 类型页 /vod/type/id/{tid}/page/{p}.html 按分类正确出条（cat3=HEYZO、cat1=SNOS 实测）
+async function fetchTypeList(tid, page) {
+  const url = HOST + '/index.php/vod/type/id/' + tid + '/page/' + page + '.html';
+  const html = await getHtml(url);
+  const cards = parseCards(html);
+  const pcM = html.match(/\/page\/(\d+)\.html/g);
+  let pc = page;
+  if (pcM) for (const s of pcM) { const n = parseInt(s.match(/(\d+)/)[1], 10); if (n > pc) pc = n; }
+  return { list: cards, pagecount: cards.length ? Math.max(pc, page) : page, total: cards.length };
+}
+
 // 列表走 MacCMS AJAX（/index.php/ajax/data.html），比 HTML 解析稳
 async function fetchAjaxList(tid, page, wd) {
   const url = HOST + '/index.php/ajax/data.html?mid=1&page=' + page + '&limit=24' + (wd ? '&wd=' + encodeURIComponent(wd) : '&tid=' + encodeURIComponent(tid));
@@ -160,7 +174,7 @@ async function category(reqIn) {
   const body = reqIn?.body || {};
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   const tid = String(body.id || '1');
-  const aj = tid === 'leak' ? await fetchSearchList('流出', page) : (tid.startsWith('wd:') ? await fetchSearchList(tid.slice(3), page) : await fetchAjaxList(tid, page, ''));
+  const aj = tid.startsWith('wd:') ? await fetchSearchList(tid.slice(3), page) : await fetchTypeList(tid, page);
   return {
     page,
     pagecount: Math.max(aj.pagecount, page),
