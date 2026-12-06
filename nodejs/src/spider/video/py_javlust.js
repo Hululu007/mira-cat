@@ -15,6 +15,11 @@
 //    "size":720,"label":"720p"}],"defaultQuality":720}；src 为相对地址须补 javtiful.com
 //    绝对地址，302 跳 R2 直链 MP4（CKCK-020/MIDA-348/LULU-405 三部实测皆单档 720p，
 //    无 fallbackSrc，站内无多档可供选择，故只出单行「720p」，不编造档位）。
+// 2026-12-07 修播放只出「网页播放」：JavTiful embed 改版——playback 对象不再带
+//   ticket，endpoint 变 /playback/token=<hex>，旧正则落空。新链：POST endpoint
+//   （有 ticket 才带体）取 sources，409 renewTicket 续票一次；详情行带主地址+
+//   ?e=<endpointToken>，play 时手机侧探活（Range 探首字节），探不过走站方
+//   WAF 重试（failedMedia 换 retrySrc，120 秒有效故点播现铸），多档按 size 倒序全列。
 // 字幕：接定版字幕芯（Layer A，见文件尾），有番号一律接。
 import req from '../../util/req.js';
 
@@ -475,32 +480,87 @@ async function search(reqIn) {
   return { page, pagecount: parsePagecount(html), limit: 90, total: list.length, list };
 }
 
-// 详情页 -> embed 页 -> playback POST 取 sources（现取现投，票据约 30 分钟）
+// 探活：Range 探首字节判真媒体（req 自动跟跳；403/空/挑战页判不过）
+async function probeMedia(url, referer) {
+  try {
+    const r = await req.get(url, {
+      headers: { 'User-Agent': UA, 'Referer': referer || TIFUL + '/', 'Range': 'bytes=0-2047', 'Accept': '*/*' },
+      timeout: 12000,
+    });
+    const data = r && r.data != null ? String(r.data) : '';
+    const status = (r && r.status) || 0;
+    if (status && status >= 400) return false;
+    if (data.slice(4, 8) === 'ftyp' || data.indexOf('#EXTM3U') === 0 || data.charCodeAt(0) === 0x47) return true;
+    const ct = String((r && r.headers && (r.headers['content-type'] || r.headers['Content-Type'])) || '').toLowerCase();
+    return /video|mpegurl|octet-stream/.test(ct) && data.length > 16;
+  } catch { return false; }
+}
+
+// 详情页 -> embed 页 -> playback POST 取 sources（现取现投）
+// 2026-12-07 新链：endpoint=/playback/token=<hex>（ticket 可选）；409 renewTicket 续票一次。
+// 返回 { sources:[{src,size,label,fallbackSrc,wafAliasRetry}], embedUrl, endpoint, ticket }
 async function fetchPlayback(durl, html) {
   const em = html.match(/javtiful\.com\/embed\/(\d+)/i);
   if (!em) return null;
   const embedUrl = TIFUL + '/embed/' + em[1];
   const ehtml = await getText(embedUrl, durl);
-  if (!ehtml) return null;
-  const pm = ehtml.match(/"playback"\s*:\s*\{\s*"endpoint"\s*:\s*"([^"]+)"\s*,\s*"ticket"\s*:\s*"([^"]+)"/i);
-  if (!pm) return null;
-  const endpoint = pm[1].indexOf('http') === 0 ? pm[1] : TIFUL + pm[1];
-  try {
-    const { data } = await req.post(endpoint, 'ticket=' + encodeURIComponent(pm[2]), {
-      headers: {
-        'User-Agent': UA,
-        'Content-Type': 'application/x-www-form-urlencoded',
-        'X-Requested-With': 'XMLHttpRequest',
-        'Referer': embedUrl,
-      },
-      timeout: 15000,
-    });
-    const j = typeof data === 'string' ? JSON.parse(data) : data;
-    if (j && j.success && Array.isArray(j.sources) && j.sources.length) {
-      return { sources: j.sources, embedUrl };
+  if (!ehtml) return { sources: null, embedUrl };
+  const pb = ehtml.match(/"playback"\s*:\s*\{([^}]*)\}/i);
+  const scope = pb ? pb[1] : ehtml;
+  const epM = scope.match(/"endpoint"\s*:\s*"([^"]+)"/i);
+  if (!epM) return { sources: null, embedUrl };
+  let endpoint = epM[1].indexOf('http') === 0 ? epM[1] : TIFUL + epM[1];
+  const tkM = scope.match(/"ticket"\s*:\s*"([^"]+)"/i);
+  let ticket = tkM ? tkM[1] : '';
+  const postSources = async (ep, tk, failedToken) => {
+    let body = tk ? 'ticket=' + encodeURIComponent(tk) : '';
+    if (failedToken) body += (body ? '&' : '') + 'failedMedia=' + encodeURIComponent(failedToken);
+    try {
+      const { data } = await req.post(ep, body, {
+        headers: {
+          'User-Agent': UA,
+          'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+          'Accept': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+          'Referer': embedUrl,
+        },
+        timeout: 15000,
+      });
+      return typeof data === 'string' ? JSON.parse(data) : data;
+    } catch { return null; }
+  };
+  let j = await postSources(endpoint, ticket, '');
+  if (j && j.renewTicket) {
+    if (ticket) ticket = String(j.renewTicket);
+    else endpoint = TIFUL + '/playback/token=' + encodeURIComponent(String(j.renewTicket));
+    j = await postSources(endpoint, ticket, '');
+  }
+  if (j && j.success && Array.isArray(j.sources) && j.sources.length) {
+    return { sources: j.sources, embedUrl, endpoint, ticket, postSources };
+  }
+  return { sources: null, embedUrl, endpoint, ticket, postSources };
+}
+
+// 单源选路：探主地址，探不过走 WAF 重试换 retrySrc 再探；全不过回主地址给播放器试
+async function resolvePlayable(pb, s) {
+  const abs = (u) => {
+    u = String(u || '');
+    if (!u) return u;
+    if (/^https?:\/\//i.test(u)) return u;
+    return TIFUL + (u.startsWith('/') ? u : '/' + u);
+  };
+  const cand = abs(s.src);
+  if (await probeMedia(cand, pb.embedUrl)) return cand;
+  const tokM = cand.match(/\/playback\/token=([0-9a-f]+)/i);
+  if (tokM && (s.wafAliasRetry || s.retryCdnOrigin) && pb.postSources) {
+    const rr = await pb.postSources(pb.endpoint, pb.ticket, tokM[1]);
+    if (rr && rr.success && rr.retrySrc) {
+      const retryUrl = abs(rr.retrySrc);
+      if (await probeMedia(retryUrl, pb.embedUrl)) return retryUrl;
+      return retryUrl;
     }
-  } catch {}
-  return { sources: null, embedUrl };
+  }
+  return cand;
 }
 
 async function detail(reqIn) {
@@ -528,11 +588,13 @@ async function detail(reqIn) {
         if (/^https?:\/\//i.test(u)) return u;
         return TIFUL + (u.startsWith('/') ? u : '/' + u);
       };
-      for (const s of pb.sources) {
-        if (!s.src) continue;
+      // 行地址带 ?e=<endpoint>（play 时 WAF 重试要用；play 会剥掉再探活/交播放器）
+      const eSuffix = pb.endpoint ? ('?e=' + encodeURIComponent(pb.endpoint) + (pb.ticket ? '&t=' + encodeURIComponent(pb.ticket) : '')) : '';
+      const sorted = pb.sources.filter((s) => s && s.src).slice().sort((a, b) => (parseInt(b.size, 10) || 0) - (parseInt(a.size, 10) || 0));
+      for (const s of sorted) {
         const lm = String(s.src).match(/\/(\d+)p\//);
         const label = lm ? lm[1] + 'p' : (s.label || (s.size ? s.size + 'p' : '正片'));
-        lines.push(label + '$' + abs(s.src));
+        lines.push(label + '$' + abs(s.src) + eSuffix);
         lineUrls.push(abs(s.src));
       }
       const fb = pb.sources.find((s) => s.fallbackSrc);
@@ -559,30 +621,58 @@ async function play(reqIn) {
   let id = String((reqIn && reqIn.body && reqIn.body.id) || '').trim();
   id = subNormKey(id);
   if (!id) return { parse: 1, url: '' };
-  const isVideo = /\.(m3u8|mp4)/i.test(id) || /\/media\/video\//i.test(id);
+  // 剥详情行带的 ?e=<endpoint>&t=<ticket>（WAF 重试用），干净地址才探活/交播放器
+  let epParam = '';
+  let tkParam = '';
+  const eM = id.match(/[?&]e=([^&#]+)/);
+  if (eM) { try { epParam = decodeURIComponent(eM[1]); } catch { epParam = eM[1]; } }
+  const tM = id.match(/[?&]t=([^&#]+)/);
+  if (tM) { try { tkParam = decodeURIComponent(tM[1]); } catch { tkParam = tM[1]; } }
+  if (eM || tM) id = id.replace(/[?&](e|t)=[^&#]*/g, '').replace(/[?&]$/, '');
+  const isVideo = /\.(m3u8|mp4)/i.test(id) || /\/media\/video\//i.test(id) || /\/playback\/token=/i.test(id) || /\/v\/token=/i.test(id) || /cdn\.jav\.si/i.test(id);
   if (isVideo) {
+    let url = id;
+    // 令牌地址：手机侧探活，探不过走 WAF 重试现铸 retrySrc（120 秒有效）
+    if (/\/playback\/token=/i.test(id)) {
+      const ok = await probeMedia(id, TIFUL + '/');
+      if (!ok && epParam) {
+        const tokM = id.match(/\/playback\/token=([0-9a-f]+)/i);
+        if (tokM) {
+          try {
+            let body = tkParam ? 'ticket=' + encodeURIComponent(tkParam) : '';
+            body += (body ? '&' : '') + 'failedMedia=' + encodeURIComponent(tokM[1]);
+            const { data } = await req.post(epParam, body, {
+              headers: { 'User-Agent': UA, 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8', 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest', 'Referer': TIFUL + '/' },
+              timeout: 15000,
+            });
+            const rr = typeof data === 'string' ? JSON.parse(data) : data;
+            if (rr && rr.success && rr.retrySrc) url = rr.retrySrc.indexOf('http') === 0 ? rr.retrySrc : TIFUL + rr.retrySrc;
+          } catch {}
+        }
+      }
+    }
     const subs = await subSearchAll(id).catch(() => []);
     const result = {
       parse: 0,
-      url: id,
+      url,
       header: { 'User-Agent': UA, 'Referer': TIFUL + '/' },
     };
     if (subs && subs.length) result.subs = subs;
     return result;
   }
   if (/javtiful\.com\/embed\//i.test(id)) return { parse: 1, url: id };
-  // 详情 URL：现取现投（票据约 30 分钟，play 时新鲜取）
+  // 详情 URL：现取现投（play 时新鲜取）+ 探活选路
   if (/javlust\.net\/video\//i.test(id)) {
     const html = await getText(id, HOST + '/');
     const pb = html ? await fetchPlayback(id, html) : null;
     if (pb && pb.sources && pb.sources.length) {
-      const s0 = pb.sources[0];
-      const abs = String(s0.src || '').indexOf('http') === 0 ? s0.src : TIFUL + s0.src;
+      const sorted = pb.sources.filter((s) => s && s.src).slice().sort((a, b) => (parseInt(b.size, 10) || 0) - (parseInt(a.size, 10) || 0));
+      const url = await resolvePlayable(pb, sorted[0]);
       const subs = await subSearchAll(id).catch(() => []);
       const result = {
         parse: 0,
-        url: abs,
-        header: { 'User-Agent': UA, 'Referer': TIFUL + '/' },
+        url,
+        header: { 'User-Agent': UA, 'Referer': pb.embedUrl || TIFUL + '/' },
       };
       if (subs && subs.length) result.subs = subs;
       return result;
