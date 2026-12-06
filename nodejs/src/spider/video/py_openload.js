@@ -59,6 +59,12 @@ function escHtml(s) {
 const CLASSES = [
   { type_id: 'latest', type_name: '最新', path: '' },
   { type_id: 'mosaic', type_name: 'モザイク除去', path: '/%e3%83%a2%e3%82%b6%e3%82%a4%e3%82%af%e9%99%a4%e5%8e%bb' },
+  { type_id: 'tag:kyojiri', type_name: '巨尻', path: '/tag/%e5%b7%a8%e5%b0%bb' },
+  { type_id: 'tag:kyonyu', type_name: '巨乳', path: '/tag/%e5%b7%a8%e4%b9%b3' },
+  { type_id: 'tag:binyu', type_name: '美乳', path: '/tag/%e7%be%8e%e4%b9%b3' },
+  { type_id: 'tag:jukujo', type_name: '熟女', path: '/tag/%e7%86%9f%e5%a5%b3' },
+  { type_id: 'tag:hitozuma', type_name: '人妻', path: '/tag/%e4%ba%ba%e5%a6%bb' },
+  { type_id: 'tag:nakadashi', type_name: '中出し', path: '/tag/%e4%b8%ad%e5%87%ba%e3%81%97' },
   { type_id: 'av', type_name: 'アダルトビデオ', path: '/av' },
   { type_id: 'uncensored', type_name: '無修正', path: '/uncensored' },
   { type_id: 'amav', type_name: '素人AV', path: '/amav' },
@@ -70,6 +76,7 @@ const CLASSES = [
 const PATH_BY_ID = {};
 for (const c of CLASSES) PATH_BY_ID[c.type_id] = c.path;
 
+// 2026-12-07：分类列表第三位起新增标签分类 巨尻/巨乳/美乳/熟女/人妻/中出し（站内真实 WP 标签，与热门标签同链）
 // 标签筛选卡片（WP tags 接口前 60，2026-11-15 实测；榜单页不挂）
 const TAG_FILTER = [
   { n: '全部', v: '' },
@@ -136,7 +143,7 @@ const TAG_FILTER = [
 ];
 
 function filtersFor(id) {
-  if (id === 'soaring' || id === 'popularity') return {};
+  if (id === 'soaring' || id === 'popularity' || String(id).startsWith('tag:')) return {};
   return { tag: [{ key: 'tag', name: '標籤', value: TAG_FILTER }] };
 }
 
