@@ -677,6 +677,17 @@ async function doodGet(url, referer, cookie, timeoutMs) {
 }
 let DD_STAGE = '';
 const DD_CACHE = new Map();
+// 中转现铸腿：f4-sess dfetch dood 模式（服务端直取+镜像+jina 三路，任一通即回 mp4）
+async function doodRelay(embed, durl) {
+  try {
+    const u = 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?mode=dood&u=' + encodeURIComponent(embed) + '&r=' + encodeURIComponent(durl || '');
+    const r = await req.get(u, { headers: { 'User-Agent': UA }, timeout: 25000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+    const o = JSON.parse(String(r.data || '{}'));
+    if (o && o.ok && o.mp4) return String(o.mp4);
+    if (o && o.stage) DD_STAGE = 'RELAY_' + o.stage;
+  } catch (e) { /* 中转失败落其他腿 */ }
+  return '';
+}
 async function resolveDood(embed, durl) {
   try {
     const codeM = String(embed).match(/\/e\/([A-Za-z0-9_-]+)/);
@@ -687,30 +698,34 @@ async function resolveDood(embed, durl) {
         candidates.push('https://' + mir + '/e/' + code);
       }
     }
-    let html = '';
-    let finalUrl = embed;
-    let cookie = '';
-    let m = null;
-    for (const cand of candidates) {
+    // 2026-12-07：playmogo 全镜像被 CF 托管挑战锁死（真浏览器亦难过），
+    // 候选并行竞速（先出 pass_md5 者胜）+ 中转腿并行，总耗时=最慢一腿而非串行叠加
+    const tryCand = async (cand) => {
       let url = cand;
       let ck = '';
       let page = '';
       let fin = cand;
       for (let hop = 0; hop < 5; hop++) {
-        const r = await doodGet(url, durl || HOST + '/', ck, 6000);
+        const r = await doodGet(url, durl || HOST + '/', ck, 8000);
         ck = r.cookie;
         fin = url;
         if (r.status >= 300 && r.status < 400 && r.location) { url = new URL(r.location, url).href; continue; }
         page = r.body;
-        if (r.status === 403) DD_STAGE = 'EMBED_403';
         break;
       }
       const mm = page && page.match(/\/pass_md5\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+)/);
-      if (mm) { html = page; finalUrl = fin; cookie = ck; m = mm; break; }
+      if (mm) return { fin, ck, m: mm };
       if (page && /Just a moment|Attention Required|challenges\.cloudflare/i.test(page)) DD_STAGE = 'EMBED_CF';
       else if (page) DD_STAGE = 'NO_PASS';
-    }
-    if (!m) return '';
+      return null;
+    };
+    const legs = candidates.map((c) => tryCand(c).catch(() => null));
+    legs.push(doodRelay(embed, durl).then((mp4) => (mp4 ? { relayMp4: mp4 } : null)).catch(() => null));
+    const settled = await Promise.all(legs);
+    const hit = settled.find((x) => x && (x.m || x.relayMp4));
+    if (!hit) return '';
+    if (hit.relayMp4) return hit.relayMp4;
+    const { fin: finalUrl, ck: cookie, m } = hit;
     const origin = new URL(finalUrl).origin;
     const pm = await doodGet(origin + '/pass_md5/' + m[1] + '/' + m[2], finalUrl, cookie);
     const base = String(pm.body || '').trim();
@@ -795,19 +810,40 @@ async function play(reqIn) {
         if (subs && subs.length) result.subs = subs;
         return result;
       }
-      // CF 验证墙兜底：WebView 嗅探嵌页（真浏览器过验证，页内取流）
+      // CF 验证墙兜底：WebView 嗅探嵌页（真浏览器过验证，页内取流）。
+      // 规则含 pass_md5：播放器自动请求 pass_md5 时嗅探先抓住它，
+      // 再带嗅探头（含 cookie）现取 mp4 基址拼直链；直接嗅到 mp4 则直用。
       try {
         const sniffer = await reqIn.server.messageToDart({
           action: 'sniff',
-          opt: { url: embed, timeout: 25000, rule: 'http((?!http).){12,}?\\.(mp4|m3u8)' },
+          opt: { url: embed, timeout: 45000, rule: 'pass_md5|http((?!http).){12,}?\\.(mp4|m3u8)' },
         });
         if (sniffer && sniffer.url) {
           const sref = (sniffer.headers && (sniffer.headers['referer'] || sniffer.headers['Referer'])) || (new URL(embed).origin + '/');
-          const result = { parse: 0, url: sniffer.url, header: { 'User-Agent': UA, 'Referer': sref } };
-          if (subs && subs.length) result.subs = subs;
-          return result;
+          const scookie = (sniffer.headers && (sniffer.headers['cookie'] || sniffer.headers['Cookie'])) || '';
+          if (/\/pass_md5\//.test(sniffer.url)) {
+            const pmM = sniffer.url.match(/\/pass_md5\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+)/);
+            const pm = await doodGet(sniffer.url, embed, scookie, 10000);
+            const base = String(pm.body || '').trim();
+            if (pmM && /^https?:\/\//i.test(base)) {
+              let rnd = '';
+              const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+              for (let i = 0; i < 10; i++) rnd += chars.charAt(Math.floor(Math.random() * chars.length));
+              const mp4 = base + rnd + '?token=' + pmM[2] + '&expiry=' + Date.now();
+              const result = { parse: 0, url: mp4, header: { 'User-Agent': UA, 'Referer': sref } };
+              if (subs && subs.length) result.subs = subs;
+              DD_CACHE.set(embed, { mp4, ts: Date.now() });
+              return result;
+            }
+            DD_STAGE = (DD_STAGE || 'FAIL') + '+SNIFF_PM_FAIL';
+          } else {
+            const result = { parse: 0, url: sniffer.url, header: { 'User-Agent': UA, 'Referer': sref } };
+            if (subs && subs.length) result.subs = subs;
+            return result;
+          }
+        } else {
+          DD_STAGE = (DD_STAGE || 'FAIL') + '+SNIFF0';
         }
-        DD_STAGE = (DD_STAGE || 'FAIL') + '+SNIFF0';
       } catch (e) { DD_STAGE = (DD_STAGE || 'FAIL') + '+SNIFF_EXC'; }
       // 最后兜底：App 内置浏览器打开嵌页播（站内播放器）
       const wresult = { parse: 1, jx: 0, url: embed, header: { 'User-Agent': UA, 'Referer': durl } };
