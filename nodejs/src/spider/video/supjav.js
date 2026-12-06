@@ -13,7 +13,8 @@ const CATS = [
   ['latest', '最新', '/'],
   ['popular', '热门', '/popular'],
   ['uncensored-leaked', '无码流出', '/category/uncensored-leaked'],
-  ['big-ass', '屁股', '/search?s=big%20ass'],
+  ['big-ass', '大屁股', '/category/big-ass'],
+  ['big-breasts', '巨乳', '/category/big-breasts'],
   ['english-subtitle', '英文字幕', '/category/english-subtitle'],
   ['chinese-av', '国产AV', '/category/chinese-av'],
   ['censored', '有码', '/category/censored'],
@@ -21,7 +22,6 @@ const CATS = [
   ['individual', '个人', '/category/individual'],
   ['creampie', '中出', '/category/creampie'],
   ['exclusive', '独占', '/category/exclusive'],
-  ['big-breasts', '巨乳', '/category/big-breasts'],
   ['uncensored', '无码', '/category/uncensored'],
   ['wife', '人妻', '/category/wife'],
   ['mature-woman', '熟女', '/category/mature-woman'],
@@ -102,8 +102,9 @@ function parseCards(html) {
 function parsePagecount(html, page, listLen) {
   let max = 0;
   const re = /[?&]page=(\d+)/g;
+  const norm = String(html || '').replace(/&amp;/g, '&');
   let m;
-  while ((m = re.exec(html)) !== null) max = Math.max(max, parseInt(m[1], 10));
+  while ((m = re.exec(norm)) !== null) max = Math.max(max, parseInt(m[1], 10));
   if (max > 0) return max;
   return listLen >= 24 ? page + 1 : page;
 }
