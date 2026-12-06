@@ -813,10 +813,13 @@ async function play(reqIn) {
       // CF 验证墙兜底：WebView 嗅探嵌页（真浏览器过验证，页内取流）。
       // 规则含 pass_md5：播放器自动请求 pass_md5 时嗅探先抓住它，
       // 再带嗅探头（含 cookie）现取 mp4 基址拼直链；直接嗅到 mp4 则直用。
+      // 2026-12-07 真浏览器实测：playmogo 流只在点播放+页内 Turnstile 通过后才取，
+      // 被动嗅探抓不到——超时只给 15 秒，抓不到立刻落站内播放（用户点播放即可播），
+      // 不让用户干等。
       try {
         const sniffer = await reqIn.server.messageToDart({
           action: 'sniff',
-          opt: { url: embed, timeout: 45000, rule: 'pass_md5|http((?!http).){12,}?\\.(mp4|m3u8)' },
+          opt: { url: embed, timeout: 15000, rule: 'pass_md5|http((?!http).){12,}?\\.(mp4|m3u8)' },
         });
         if (sniffer && sniffer.url) {
           const sref = (sniffer.headers && (sniffer.headers['referer'] || sniffer.headers['Referer'])) || (new URL(embed).origin + '/');
