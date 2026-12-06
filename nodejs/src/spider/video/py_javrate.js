@@ -1467,12 +1467,16 @@ function catUrl(cat, page) {
 
 async function home() {
   const classes = [{ type_id: 'new', type_name: '最新更新' }];
-  for (const c of CATS) classes.push({ type_id: c.id, type_name: c.name });
-  // v13：全部关键词做筛选小卡片（KW_ALL 601 条），挂在每个顶级分类下；
-  // App 点卡后 category() 从 body.extend.kw（或 body.filters.kw）取 path 进关键词页。
-  const kwOpts = KW_ALL.map(function (p) { return { n: p[1], v: p[0] }; });
+  for (const c of CATS) {
+    classes.push({ type_id: c.id, type_name: c.name });
+    // 关键词是全站扁平维度（站方 /keywords/movie 索引），不是各分类的子分类：
+    // 独立成顶级分类并在此挂筛选卡片，其余分类不再挂（2026-12-07 用户令）
+    if (c.id === 'actors') classes.push({ type_id: 'keywords', type_name: '关键词' });
+  }
+  const kwOpts = [{ n: '全部', v: '' }, ...KW_ALL.map(function (p) { return { n: p[1], v: p[0] }; })];
   const filters = {};
-  for (const c of classes) filters[c.type_id] = [{ key: 'kw', name: '关键词', value: kwOpts }];
+  // 筛选卡片只挂真有子分类的分类：关键词（601 关键词）、AV女优（演员表）
+  filters['keywords'] = [{ key: 'kw', name: '关键词', value: kwOpts }];
   filters['actors'] = [{ key: 'actor', name: 'AV女优', value: ACTORS.map(function (a) { return { n: a[0], v: a[1] }; }) }];
   let list = [];
   try {
@@ -1525,7 +1529,8 @@ async function category(reqIn) {
     }
     return { page, pagecount, list };
   }
-  if (!tid || tid === 'new') {
+  if (!tid || tid === 'new' || tid === 'keywords') {
+    // 关键词分类未选卡时默认最新更新（有合理默认列表，选卡后走上方 selKw 分支）
     const html = await getHtml('/movie/new');
     return { page: 1, pagecount: 1, list: lastFetch.kind === 'md' ? parseCardsMd(html, HOST) : parseCards(html, HOST) };
   }
