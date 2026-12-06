@@ -509,6 +509,32 @@ async function subAttach(res, subsP) {
 const SUB_TTL = 10 * 60 * 1000;
 const subNameCache = new Map();   // durl -> 片名 (detail 时 best-effort 写入)
 const subResultCache = new Map(); // durl -> {ts, subs}
+const SUB_UA = (typeof UA !== 'undefined' && UA) ? UA : 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/604.1.14 (KHTML, like Gecko)';
+
+function subCleanText(s) {
+  return String(s || '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+}
+
+// subHttp: 状态码不抛错、仅 2xx 给正文、文本恒等变换防自动 JSON 解析, 底层框架 req。
+async function subHttp(url, headers, timeoutMs) {
+  try {
+    const r = await req.request({
+      method: 'GET',
+      url,
+      headers: headers || {},
+      timeout: timeoutMs || 10000,
+      responseType: 'text',
+      transformResponse: [(d) => d],
+      validateStatus: () => true,
+      maxRedirects: 5,
+    });
+    const text = typeof r.data === 'string' ? r.data : (r.data == null ? '' : String(r.data));
+    const ok = r.status >= 200 && r.status < 300;
+    return { status: r.status || 0, body: ok ? text : '' };
+  } catch (e) {
+    return { status: 0, body: '' };
+  }
+}
 
 function subCacheName(durl, name) {
   if (!durl || !name) return;
@@ -526,6 +552,7 @@ function subExtractCode(text) {
   const s = String(text || '').toUpperCase().replace(/[._]/g, ' ').replace(/\s+/g, ' ');
   const pats = [
     /\bFC2(?:[- ]?PPV)?[- ]?\d{5,8}\b/,
+    /\bCARIBBEANCOM[- ]?\d{6}[- ]?\d{3}\b/,
     /\bCARIB(?:PR)?[- ]?\d{6,8}\b/,
     /\b1PONDO[- ]?\d{6,8}\b/,
     /\bHEYZO[- ]?\d{3,6}\b/,
@@ -534,7 +561,12 @@ function subExtractCode(text) {
   ];
   for (const re of pats) {
     const m = s.match(re);
-    if (m) return m[0].replace(/\s+/g, '-').replace(/-+/g, '-');
+    if (m) {
+      let code = m[0].replace(/\s+/g, '-').replace(/-+/g, '-');
+      // Caribbeancom 番号本体是日期码 (022009-991), 字幕源按日期码索引
+      if (code.indexOf('CARIBBEANCOM-') === 0) code = code.slice('CARIBBEANCOM-'.length);
+      return code;
+    }
   }
   return '';
 }
