@@ -120,13 +120,13 @@ async function crossLines(code, durl) {
       for (let i = 0; i < ml.length; i++) {
         const mm = ml[i].match(/RESOLUTION=(\d+)x(\d+)/i);
         const nl = (ml[i + 1] || '').trim();
-        if (nl && nl.charAt(0) !== '#') vars.push({ h: mm ? parseInt(mm[2], 10) : 0 });
+        if (nl && nl.charAt(0) !== '#') vars.push({ h: mm ? parseInt(mm[2], 10) : 0, url: new URL(nl, wu).href });
       }
       if (vars.length) {
         const hi = vars.filter((v) => v.h >= 720);
         const use = hi.length ? hi : vars.slice().sort((a, b) => b.h - a.h).slice(0, 1);
         use.sort((a, b) => b.h - a.h);
-        for (const v of use) lines.push([v.h ? v.h + 'p' : 'HLS', wu]);
+        for (const v of use) lines.push([v.h ? v.h + 'p' : 'HLS', v.url]);
       } else lines.push(['HLS', wu]);
       if (lines.length) break;
     } catch (e) { /* 下一嵌页 */ }
