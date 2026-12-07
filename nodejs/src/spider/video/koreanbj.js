@@ -133,7 +133,7 @@ function parseList(html) {
     videos.push({
       vod_id: vodId,
       vod_name: name.replace(/\s+/g, ' ').slice(0, 120),
-      vod_pic: pic,
+      vod_pic: proxyPic(pic),
       vod_remarks: 'Korean BJ',
     });
   }
@@ -150,7 +150,7 @@ function parseList(html) {
     seen.add(vodId);
     const titleM = inner.match(/alt="([^"]+)"/i) || inner.match(/title="([^"]+)"/i);
     const name = (titleM ? t(titleM[1]) : vodId.replace(/\/$/, '').split('/').pop()).replace(/\s*[–\-]\s*KoreanBJ.*$/i, '').replace(/&amp;/g, '&');
-    videos.push({ vod_id: vodId, vod_name: name.replace(/\s+/g, ' ').slice(0, 120), vod_pic: absUrl(picM[1]), vod_remarks: 'Korean BJ' });
+    videos.push({ vod_id: vodId, vod_name: name.replace(/\s+/g, ' ').slice(0, 120), vod_pic: proxyPic(absUrl(picM[1])), vod_remarks: 'Korean BJ' });
   }
   return videos;
 }
@@ -247,6 +247,12 @@ async function resolveVoe(embedUrl, referer) {
       return { m3u8: u, direct: '' };
     }
   }
+  // trial.php Plyr：var src = "/hdv2/<postid>.m3u8"（2026-12-08 补，此前这类全回落原页）
+  const vsM = html.match(/var\s+src\s*=\s*"([^"]+\.m3u8[^"]*)"/i);
+  if (vsM) {
+    const u = absUrl(vsM[1].replace(/&amp;/g, '&'), embedUrl);
+    if (/^https?:\/\//i.test(u)) return { m3u8: u, direct: '' };
+  }
   const cfg = voeDecode(html);
   const src = t(cfg.source);
   if (/\.m3u8/i.test(src) || /^https?:\/\//i.test(src)) {
@@ -293,25 +299,107 @@ function parseMasterText(txt, baseUrl) {
     const rm = attrs.match(/RESOLUTION=(\d+)x(\d+)/i);
     const bm = attrs.match(/BANDWIDTH=(\d+)/i);
     let label = '';
+    let hh = 0;
     if (rm) {
-      const h = parseInt(rm[2], 10);
-      label = h >= 1080 ? '1080p' : h >= 720 ? '720p' : h >= 480 ? '480p' : (rm[2] + 'p');
-    } else if (bm) {
-      label = Math.round(parseInt(bm[1], 10) / 1000) + 'k';
-    } else {
+      hh = parseInt(rm[2], 10);
+      label = hh + 'p';
+    } else if (!bm) {
       continue;
     }
     let u = rel;
     try { u = new URL(rel, baseUrl).toString(); } catch {}
-    out.push([label, u]);
+    out.push([label, u, hh]);
   }
-  const order = { '1080p': 0, '720p': 1, '480p': 2 };
-  out.sort((a, b) => (order[a[0]] ?? 9) - (order[b[0]] ?? 9));
+  out.sort((a, b) => (b[2] || 0) - (a[2] || 0));
   return out;
 }
 
 // master 档位展开：取不到（死链，如随机快闪域名已死/被墙）返回 live:false，
 // 调用方不得推死线；取到但无变体返回 live:true, vars:[]（单码流，已验可达）。
+const IMG_PROXY = 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?mode=img&u=';
+function proxyPic(u) {
+  const s = t(u);
+  if (/(^|\/\/)([^/]*\.)?(kbjclub\.club|koreanbj\.club)\//i.test(s) && /\/wp-content\/uploads\//.test(s)) return IMG_PROXY + encodeURIComponent(s);
+  return s;
+}
+
+// TS 分片探高：扫 start code 找 H.264 SPS，Exp-Golomb 解 pic_height（hdv2 为 PNG 前缀+TS）
+function spsHeight(buf) {
+  try {
+    for (let i = 0; i + 4 < buf.length; i++) {
+      if (buf[i] !== 0 || buf[i + 1] !== 0 || buf[i + 2] !== 1) continue;
+      const nalType = buf[i + 3] & 0x1f;
+      if (nalType !== 7) continue;
+      // RBSP 去防竞争字节
+      const rbsp = [];
+      for (let j = i + 4; j < Math.min(buf.length, i + 200); j++) {
+        if (j + 2 < buf.length && buf[j] === 0 && buf[j + 1] === 0 && buf[j + 2] === 3) { rbsp.push(0, 0); j += 2; continue; }
+        if (buf[j] === 0 && buf[j + 1] === 0 && buf[j + 2] === 1) break;
+        rbsp.push(buf[j]);
+      }
+      let bitPos = 0;
+      const u1 = () => { const v = (rbsp[bitPos >> 3] >> (7 - (bitPos & 7))) & 1; bitPos++; return v; };
+      const ue = () => { let z = 0; while (u1() === 0) z++; let v = 1; for (let k = 0; k < z; k++) v = (v << 1) | u1(); return v - 1; };
+      const profileIdc = rbsp[0];
+      bitPos = 24; // profile(8)+constraint(8)+level(8)
+      ue(); // sps id
+      if ([100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134].includes(profileIdc)) {
+        const chroma = ue();
+        if (chroma === 3) u1();
+        ue(); ue(); u1();
+        if (u1()) { const n = chroma !== 3 ? 8 : 12; for (let k = 0; k < n; k++) { if (u1()) { const size = k < 6 ? 16 : 64; let last = 8, next = 8; for (let j = 0; j < size; j++) { if (next !== 0) { const d = ue(); next = (last + (d % 2 ? (d + 1) / 2 : -d / 2) + 256) % 256; } last = next === 0 ? last : next; } } } }
+      }
+      ue(); // log2_max_frame_num
+      const pocType = ue();
+      if (pocType === 0) ue();
+      else if (pocType === 1) { u1(); ue(); ue(); const n = ue(); for (let k = 0; k < n; k++) ue(); }
+      ue(); // max_num_ref_frames
+      u1(); // gaps
+      const wMbs = ue() + 1;
+      const hMap = ue() + 1;
+      const frameMbsOnly = u1();
+      if (!frameMbsOnly) u1();
+      u1(); // direct_8x8
+      let cropL = 0, cropR = 0, cropT = 0, cropB = 0;
+      if (u1()) { cropL = ue(); cropR = ue(); cropT = ue(); cropB = ue(); }
+      const h = hMap * 16 * (2 - frameMbsOnly) - (cropT + cropB) * 2 * (2 - frameMbsOnly);
+      if (h > 100 && h < 5000) return h;
+      return 0;
+    }
+    return 0;
+  } catch (e) { return 0; }
+}
+
+// 单档无 RESOLUTION 时探真实高度：fMP4 走 tkhd，TS 走 SPS（hdv2 为 PNG 前缀+TS）
+async function probeHeight(variantUrl, referer) {
+  try {
+    const txt = await getText(variantUrl, referer, (s) => s && s.indexOf('#EXTM3U') >= 0);
+    if (!txt) return 0;
+    let initUrl = '';
+    let range = 'bytes=0-65535';
+    const mapM = txt.match(/#EXT-X-MAP:URI="([^"]+)"/);
+    if (mapM) initUrl = new URL(mapM[1], variantUrl).href;
+    else {
+      const segLine = txt.split('\n').map((x) => x.trim()).filter((x) => x && x.charAt(0) !== '#')[0];
+      if (!segLine) return 0;
+      initUrl = new URL(segLine, variantUrl).href;
+      const brM = txt.match(/#EXT-X-BYTERANGE:(\d+)@(\d+)/);
+      // hdv2 的 Drive 文件带 PNG 前缀，init 在首分片 BYTERANGE 偏移处（3112），不在 0
+      if (brM && parseInt(brM[2], 10) > 0) range = 'bytes=' + brM[2] + '-' + (parseInt(brM[2], 10) + 131071);
+    }
+    const r = await req.get(initUrl, { headers: { 'User-Agent': UA, 'Referer': referer || HOST + '/', 'Range': range }, timeout: 8000, responseType: 'arraybuffer', validateStatus: () => true });
+    const buf = r && r.data ? Buffer.from(r.data) : null;
+    if (!buf || buf.length < 100) return 0;
+    const idx = buf.indexOf('tkhd');
+    if (idx < 0) return spsHeight(buf);
+    const size = buf.readUInt32BE(idx - 4);
+    const w = buf.readUInt32BE(idx - 4 + size - 8) / 65536;
+    const h = buf.readUInt32BE(idx - 4 + size - 4) / 65536;
+    if (w > 0 && h > 0 && h < 5000) return Math.round(h);
+    return 0;
+  } catch (e) { return 0; }
+}
+
 async function expandMaster(masterUrl, referer) {
   try {
     const txt = await getText(masterUrl, referer, (s) => s && s.indexOf('#EXTM3U') >= 0);
@@ -383,54 +471,87 @@ async function detail(reqIn) {
     if (om) pic = absUrl(om[1], url);
 
     const embeds = extractEmbedUrls(html, url);
-    const plays = [];
+    const plays = []; // [线名, 地址]，每档一条线（2026-12-08 用户令：不要自动线，只要分辨率线）
     for (const emb of embeds) {
       const { m3u8, direct } = await resolveVoe(emb, url);
       if (m3u8) {
         if (/\.(m3u8|txt)(\?|$)/i.test(m3u8)) {
           const r = await expandMaster(m3u8, emb);
           if (r.live && r.vars.length) {
-            plays.push(['自动', m3u8]);
-            for (const [lab, u] of r.vars) plays.push([lab, u]);
-            break; // 第一条可用线路即停，不再解剩余嵌套（旧版慢的主因）
+            const isKbjHost = /(^|\/\/)([^/]*\.)?(kbjclub\.club|koreanbj\.club)\//i.test(m3u8);
+            if (isKbjHost) {
+              // hdv2：master 带独立音频轨且站方域名手机直连被拦，整单走中转改写（分片 Drive 直连）
+              let name = '';
+              for (const [lab, u, hh] of r.vars) { if (hh) { name = lab; break; } }
+              if (!name) {
+                const ph = await probeHeight(r.vars[0][1], emb);
+                name = ph ? ph + 'p' : 'HLS';
+              }
+              plays.push([name, 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?mode=kbjm3u8&u=' + encodeURIComponent(m3u8)]);
+              break;
+            }
+            for (const [lab, u, hh] of r.vars) {
+              let name = lab;
+              if (!hh) {
+                const ph = await probeHeight(u, emb);
+                name = ph ? ph + 'p' : 'HLS';
+              }
+              plays.push([name, u]);
+            }
+            break;
           }
-          if (r.live) { plays.push(['自动', m3u8]); break; } // 单码流，已验可达
-          continue; // 死链：不推死线，试下一个嵌套
+          if (r.live) {
+            const ph = await probeHeight(m3u8, emb);
+            plays.push([ph ? ph + 'p' : 'HLS', m3u8]);
+            break;
+          }
+          continue;
         }
-        if (/\.mp4(\?|$)/i.test(m3u8)) { plays.push(['自动', m3u8]); break; }
-        // 其它形式（如 oct4 的 .php 播放列表）：现取现验，确为 m3u8 才推。
+        if (/\.mp4(\?|$)/i.test(m3u8)) { plays.push(['MP4', m3u8]); break; }
         const txt = await getText(m3u8, emb, (s) => s && s.indexOf('#EXTM3U') >= 0);
         if (txt && txt.includes('#EXTM3U')) {
           const vars = parseMasterText(txt, m3u8);
-          plays.push(['自动', m3u8]);
-          for (const [lab, u] of vars) plays.push([lab, u]);
+          if (vars.length) {
+            for (const [lab, u, hh] of vars) {
+              let name = lab;
+              if (!hh) {
+                const ph = await probeHeight(u, emb);
+                name = ph ? ph + 'p' : 'HLS';
+              }
+              plays.push([name, u]);
+            }
+          } else {
+            const ph = await probeHeight(m3u8, emb);
+            plays.push([ph ? ph + 'p' : 'HLS', m3u8]);
+          }
           break;
         }
-        continue; // 验不出播放列表，试下一个嵌套
+        continue;
       }
       if (direct) {
         plays.push(['MP4', direct]);
         break;
       }
-      // 未解出：继续试下一个嵌套
     }
     if (!plays.length) plays.push(['原页', url]);
 
     const seen = new Set();
-    const uniq = [];
+    const lineNames = [];
+    const lineUrls = [];
     for (const [n, u] of plays) {
       if (seen.has(u)) continue;
       seen.add(u);
-      uniq.push(n + '$' + u);
+      lineNames.push(n);
+      lineUrls.push(n + '$' + u);
     }
     list.push({
       vod_id: url,
       vod_name: name || 'Korean BJ',
-      vod_pic: pic,
+      vod_pic: proxyPic(pic),
       vod_remarks: '',
       vod_content: '',
-      vod_play_from: 'Korean BJ',
-      vod_play_url: uniq.join('#'),
+      vod_play_from: lineNames.join('$$$'),
+      vod_play_url: lineUrls.join('$$$'),
     });
   }
   return { list };
