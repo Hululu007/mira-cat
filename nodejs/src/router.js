@@ -76,6 +76,7 @@ import tojav from './spider/video/py_tojav.js';
 import javplayer from './spider/video/py_javplayer.js';
 import ero from './spider/video/py_ero.js';
 import javcc from './spider/video/py_javcc.js';
+import javdock from './spider/video/py_javdock.js';
 import javfeed from './spider/video/py_javfeed.js';
 import qimao from './spider/video/py_7mao.js';
 import mogu from './spider/video/py_mogu.js';
@@ -182,6 +183,7 @@ const spiders = [
     javcc,
     javct,
     javday,
+    javdock,
     javfeed,
     javgg,
     javhd,
