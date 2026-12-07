@@ -496,8 +496,24 @@ async function detail(reqIn) {
       const resp = await postPlay(sources, 1, 'direct') || await postPlay(sources, 1, 'dfetch');
       if (resp && resp.eps) epCount = Math.min(12, Math.max(1, parseInt(resp.eps, 10) || 1));
     }
+    let typeLabel = '播放';
+    try {
+      const resp1 = await postPlay(sources, 1, 'dfetch');
+      if (resp1 && resp1.data) {
+        const purl1 = absUrl(fme(tsId, resp1.data, false));
+        if (/video\.javdock\.com/i.test(purl1)) {
+          const ph1 = await dfetchText(purl1);
+          const blob1 = ((ph1 || '').match(/data-config="([^"]+)"/) || [])[1] || '';
+          const cfg1 = blob1 ? configDecrypt(blob1, purl1) : null;
+          if (cfg1 && cfg1.src) {
+            const srcs1 = JSON.parse(bytesToStr(b64ToBytes(String(cfg1.src))));
+            if (srcs1.length) typeLabel = /\.m3u8(\?|$)/i.test(String(srcs1[0].file || '')) ? 'HLS' : 'MP4';
+          }
+        }
+      }
+    } catch (e) { /* 判型失败用「播放」 */ }
     for (let ep = 1; ep <= epCount; ep++) {
-      eps.push((epCount > 1 ? '第' + ep + '集' : 'MP4') + '$' + slug + '|' + ep);
+      eps.push((epCount > 1 ? '第' + ep + '集' : typeLabel) + '$' + slug + '|' + ep);
     }
   }
   if (!eps.length) eps = ['正片$' + durl];
@@ -533,16 +549,25 @@ async function mintPhoneFinal(slug, ep) {
   const candidates = [];
   if (resp.data) candidates.push(resp.data);
   if (resp.reserve) candidates.push(resp.reserve);
+  let purlSeen = '';
+  let sawHls = false;
   for (const enc of candidates) {
     const purl = absUrl(fme(tsId, enc, false));
     if (!/video\.javdock\.com/i.test(purl)) continue;
+    purlSeen = purl;
+    const purlS = purl.replace(/(\/p\/[A-Za-z0-9]+)(\?)/, '$1/$2');
+    // 播放页取数：手机直连（无斜杠→尾斜杠）优先；直连被拦时中转取页只为判型/兜底，
+    // 中转铸的 HLS 令牌绑中转出口、手机直取必 403，故 HLS 中转取页后走站内播放。
     let phtml = '';
+    let viaRelay = false;
     try { phtml = await reqText(purl, ZH + '/'); } catch (e) { phtml = ''; }
     let blob = ((phtml || '').match(/data-config="([^"]+)"/) || [])[1] || '';
     if (!blob) {
-      // 部分出口对无斜杠 /p/<code> 路径回拦截页，带尾斜杠可达（2026-12-08 浏览器实测）
-      const purlS = purl.replace(/(\/p\/[A-Za-z0-9]+)(\?)/, '$1/$2');
       try { phtml = await reqText(purlS, ZH + '/'); } catch (e) { phtml = ''; }
+      blob = ((phtml || '').match(/data-config="([^"]+)"/) || [])[1] || '';
+    }
+    if (!blob) {
+      try { phtml = await dfetchText(purl); viaRelay = true; } catch (e) { phtml = ''; }
       blob = ((phtml || '').match(/data-config="([^"]+)"/) || [])[1] || '';
       if (!blob) continue;
     }
@@ -558,22 +583,31 @@ async function mintPhoneFinal(slug, ep) {
       if (!best || h > best.h) best = { file, h };
     }
     if (!best) continue;
+    const isHlsFile = /\.m3u8(\?|$)/i.test(best.file);
+    if (isHlsFile) sawHls = true;
+    if (isHlsFile && viaRelay) return 'PURL:' + purlS;
     const final = await resolveStreamtape(best.file, 'direct');
     if (!/^https?:\/\//i.test(final)) continue;
     const isHls = /\.m3u8(\?|$)/i.test(final);
-    const pref = isHls ? 'https://video.javdock.com/' : 'https://streamtape.com/';
+    const pheaders = isHls
+      ? { 'User-Agent': UA, 'Referer': purl, 'Origin': 'https://video.javdock.com' }
+      : { 'User-Agent': UA, 'Referer': 'https://streamtape.com/' };
     try {
       const pr = await req.get(final, {
-        headers: { 'User-Agent': UA, 'Referer': pref, 'Range': 'bytes=0-1023' },
+        headers: Object.assign({}, pheaders, { 'Range': 'bytes=0-1023' }),
         timeout: 8000, responseType: 'arraybuffer', validateStatus: () => true,
       });
-      if (pr && (pr.status === 200 || pr.status === 206)) return final;
-      // HLS 直链探活失败：回播放页地址走站内播放（WebView 全链同出口，浏览器实测可播）
-      if (isHls) return 'PURL:' + purl.replace(/(\/p\/[A-Za-z0-9]+)(\?)/, '$1/$2');
+      if (pr && (pr.status === 200 || pr.status === 206)) {
+        return isHls ? ('HREF:' + purl + '\x00' + final) : final;
+      }
+      if (isHls) return 'PURL:' + purlS;
     } catch (e) {
-      if (isHls) return 'PURL:' + purl.replace(/(\/p\/[A-Za-z0-9]+)(\?)/, '$1/$2');
+      if (isHls) return 'PURL:' + purlS;
     }
   }
+  // HLS 播放页地址已拿到但直链全灭：站内播放兜底（WebView 全链同出口）。
+  // MP4 不走这里——回 '' 落 jdplay 中转流（原生播放器直出，中转已验 206）。
+  if (purlSeen && sawHls) return 'PURL:' + purlSeen.replace(/(\/p\/[A-Za-z0-9]+)(\?)/, '$1/$2');
   return '';
 }
 
@@ -595,6 +629,12 @@ async function play(reqIn) {
     if (url && url.indexOf('PURL:') === 0) {
       const res = { parse: 1, url: url.slice(5), header: headers };
       return subAttach(res, subsP);
+    }
+    if (url && url.indexOf('HREF:') === 0) {
+      const parts2 = url.slice(5).split('\x00');
+      headers.Referer = parts2[0];
+      headers.Origin = 'https://video.javdock.com';
+      url = parts2[1] || '';
     }
     if (!url) {
       url = 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?mode=jdplay&u='
