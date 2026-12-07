@@ -97,18 +97,19 @@ async function loadTaxonomy(kind) {
   const base = kind === 'stars' ? SITE + '/pornstars/' : SITE + '/categories/';
   const all = [];
   const seen = {};
-  for (let p = 1; p <= 4; p++) {
+  for (let p = 1; p <= 10; p++) {
     const terms = await fetchParsed(base + (p > 1 ? 'page/' + p + '/' : ''), (h) => parseTax(h, kind));
     let added = 0;
     for (const it of terms || []) { if (seen[it.value]) continue; seen[it.value] = true; all.push(it); added++; }
     if (!added) break;
   }
-  return all.slice(0, 160);
+  return all.slice(0, 320);
 }
 function listUrl(id, page, filters) {
   const p = page > 1 ? 'page/' + page + '/' : '';
-  if (id === 'stars') return SITE + '/Pornstar/' + t(filters.star) + '/' + p;
-  if (id === 'cats') return SITE + '/Category/' + t(filters.cat) + '/' + p;
+  if (id === 'stars') return t(filters.star) ? SITE + '/Pornstar/' + t(filters.star) + '/' + p : SITE + '/' + p + '?filter=latest';
+  if (id === 'cats') return t(filters.cat) ? SITE + '/Category/' + t(filters.cat) + '/' + p : SITE + '/' + p + '?filter=latest';
+  if (id.indexOf('cat:') === 0) return SITE + '/Category/' + id.slice(4) + '/' + p;
   const f = id === 'popular' ? 'popular' : id === 'mostviewed' ? 'most-viewed' : id === 'longest' ? 'longest' : 'latest';
   return SITE + '/' + p + '?filter=' + f;
 }
@@ -219,6 +220,16 @@ export default function createSpider() {
             { type_id: 'popular', type_name: '热门' },
             { type_id: 'mostviewed', type_name: '最多观看' },
             { type_id: 'longest', type_name: '最长' },
+            { type_id: 'cat:big-ass', type_name: '大屁股' },
+            { type_id: 'cat:big-tits', type_name: '巨乳' },
+            { type_id: 'cat:onlyfans', type_name: 'OnlyFans' },
+            { type_id: 'cat:leaked', type_name: '泄漏' },
+            { type_id: 'cat:milf', type_name: 'MILF' },
+            { type_id: 'cat:asian', type_name: '亚洲' },
+            { type_id: 'cat:amateur', type_name: '业余' },
+            { type_id: 'cat:cosplay', type_name: 'Cosplay' },
+            { type_id: 'cat:pawg', type_name: 'PAWG' },
+            { type_id: 'cat:bbw', type_name: 'BBW' },
             { type_id: 'stars', type_name: '模特' },
             { type_id: 'cats', type_name: '分类' },
           ],
