@@ -96,8 +96,8 @@ async function loadActors() {
 }
 function listUrl(id, page, filters) {
   const p = page > 1 ? 'page/' + page + '/' : '';
-  if (id === 'cats') return SITE + '/category/' + t(filters.cat) + '/' + p;
-  if (id === 'actors') return SITE + '/actors/' + t(filters.actor) + '/' + p;
+  if (id === 'cats') return t(filters.cat) ? SITE + '/category/' + t(filters.cat) + '/' + p : SITE + '/' + p + '?filter=latest';
+  if (id === 'actors') return t(filters.actor) ? SITE + '/actors/' + t(filters.actor) + '/' + p : SITE + '/' + p + '?filter=latest';
   const f = id === 'popular' ? 'popular' : id === 'mostviewed' ? 'most-viewed' : id === 'longest' ? 'longest' : 'latest';
   return SITE + '/' + p + '?filter=' + f;
 }
