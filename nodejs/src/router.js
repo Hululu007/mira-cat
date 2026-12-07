@@ -86,6 +86,7 @@ import mogu from './spider/video/py_mogu.js';
 import lissav from './spider/video/py_lissav.js';
 import siguaspw from './spider/video/py_siguaspw.js';
 import py_saucesenpai from './spider/video/py_saucesenpai.js';
+import py_pornavhd from './spider/video/py_pornavhd.js';
 import javportals from './spider/video/py_javportals.js';
 import javmit from './spider/video/py_javmit.js';
 import ipornbase from './spider/video/py_ipornbase.js';
@@ -242,6 +243,7 @@ const spiders = [
     podjav,
     popjav,
     pornhub,
+    py_pornavhd,
     porncgw,
     ppp,
     pubjav,
