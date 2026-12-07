@@ -74,7 +74,7 @@ function parseCards(html) {
     if (seen[id]) continue;
     const inner = m[2];
     const picM = inner.match(/<img[^>]+src="([^"]+)"/i);
-    const titleM = inner.match(/home-rows-videos-title">([\s\S]*?)<\/div>/i);
+    const titleM = inner.match(/home-rows-videos-title">([\s\S]*?)<\/div>/i) || inner.match(/<div class="title">([\s\S]*?)<\/div>/i);
     if (!titleM && !picM) continue;
     seen[id] = 1;
     list.push({
