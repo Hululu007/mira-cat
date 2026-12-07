@@ -31,17 +31,24 @@ const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/6
 const PLAY_HEADERS = { 'User-Agent': UA }; // 播放头不要 Referer（helvid apple 类配方）
 
 // 顶级分类 10 个：最新更新、新片发布、8 个栏目（/en/<cat>/ 下全部，实测 200）。
+// 2026-12-08 重排：无码流出放新片发布后，大屁股/巨尻/巨乳随其后（站方 genre 归档，
+// Big Butt/Huge Butt/Large Breasts 逐个实测出对应内容）；厂牌/题材独立顶级分类带筛选卡
 const CLASSES = [
   { type_id: 'latest', type_name: '最新更新', path: '/recent-update/' },
   { type_id: 'release', type_name: '新片发布', path: '/new-release/' },
+  { type_id: 'uncensored-leaked', type_name: '无码流出', path: '/uncensored-leaked/' },
+  { type_id: 'big-butt', type_name: '大屁股', path: '/genre/Big Butt' },
+  { type_id: 'huge-butt', type_name: '巨尻', path: '/genre/Huge Butt' },
+  { type_id: 'large-breasts', type_name: '巨乳', path: '/genre/Large Breasts' },
   { type_id: 'censored', type_name: '有码', path: '/censored/' },
   { type_id: 'uncensored', type_name: '无码', path: '/uncensored/' },
-  { type_id: 'uncensored-leaked', type_name: '无码流出', path: '/uncensored-leaked/' },
   { type_id: 'amateur', type_name: '素人', path: '/amateur/' },
   { type_id: 'chinese-av', type_name: '国产AV', path: '/chinese-av/' },
   { type_id: 'chinese-live', type_name: '国产直播', path: '/chinese-live/' },
   { type_id: 'korean-live', type_name: '韩国直播', path: '/korean-live/' },
   { type_id: 'english-subtitle', type_name: '英文字幕', path: '/english-subtitle/' },
+  { type_id: 'brands', type_name: '厂牌', path: '/tags/SIRO' },
+  { type_id: 'genres', type_name: '题材', path: '/genre/Creampie' },
 ];
 
 // 厂牌 18 个（首页导航实测，与 REX 模块一致；值即站内 tag 名，建 URL 时 encode）。
@@ -52,7 +59,7 @@ const GENRES = [
   { n: '口交', v: 'Blowjob' }, { n: '主观视角', v: 'POV' }, { n: '单体', v: 'Solowork' },
   { n: '人妻', v: 'Married Woman' }, { n: '主妇', v: 'Housewife' }, { n: 'NTR', v: 'Ntr' },
   { n: '剧情', v: 'Drama' }, { n: '不伦', v: 'Affair' }, { n: '出轨妻', v: 'Cheating Wife' },
-  { n: '近亲', v: 'Incest' }, { n: '巨乳', v: 'Large Breasts' }, { n: '贫乳', v: 'Small Breasts' },
+  { n: '近亲', v: 'Incest' }, { n: '巨乳', v: 'Large Breasts' }, { n: '大屁股', v: 'Big Butt' }, { n: '巨尻', v: 'Huge Butt' }, { n: '贫乳', v: 'Small Breasts' },
   { n: '学生', v: 'School Girls' }, { n: '义姐妹', v: 'Step Sister' }, { n: '乳交', v: 'Tits Fuck' },
   { n: '自慰', v: 'Masturbation' }, { n: '野外', v: 'Public Sex' }, { n: '无码', v: 'Uncensored' },
   { n: '高清', v: 'Hi-Def' }, { n: '长片4H+', v: 'Over 4 Hours' },
@@ -340,11 +347,13 @@ function listUrlFor(id, page, flt) {
   const genre = t(flt.genre || (flt.genre && flt.genre.value) || '');
   let base;
   let noSlash = false;
-  if (tag) { base = EN + '/tags/' + encodeURIComponent(tag); noSlash = true; }
-  else if (genre) { base = EN + '/genre/' + encodeURIComponent(genre); noSlash = true; }
+  // 厂牌/题材为独立顶级分类：选卡走对应归档，未选走默认卡（SIRO / 中出）
+  if (id === 'brands') { base = EN + '/tags/' + encodeURIComponent(tag || 'SIRO'); noSlash = true; }
+  else if (id === 'genres') { base = EN + '/genre/' + encodeURIComponent(genre || 'Creampie'); noSlash = true; }
   else {
     const c = CLASSES.find((x) => x.type_id === id) || CLASSES[0];
-    base = EN + c.path.replace(/\/$/, '');
+    if (c.path.indexOf('/genre/') === 0) { base = EN + '/genre/' + encodeURIComponent(c.path.slice('/genre/'.length)); noSlash = true; }
+    else base = EN + c.path.replace(/\/$/, '');
   }
   const p = Math.max(1, parseInt(page, 10) || 1);
   // 厂牌/题材页：末尾斜杠即 404（2026-11-16 实测：/en/tags/SIRO 200，/en/tags/SIRO/ 404）；
@@ -359,12 +368,11 @@ async function init() {
 
 async function home() {
   const cls = CLASSES.map((c) => ({ type_id: c.type_id, type_name: c.type_name }));
-  const filters = {};
-  const groups = [
-    { key: 'tag', name: '厂牌', value: TAGS.map((x) => ({ n: x, v: x })) },
-    { key: 'genre', name: '题材', value: GENRES.map((g) => ({ n: g.n, v: g.v })) },
-  ];
-  for (const c of CLASSES) filters[c.type_id] = groups;
+  // 筛选卡只挂在厂牌/题材两个顶级分类下，其余分类不挂卡（2026-12-08 用户令：不要硬加）
+  const filters = {
+    brands: [{ key: 'tag', name: '厂牌', value: TAGS.map((x) => ({ n: x, v: x })) }],
+    genres: [{ key: 'genre', name: '题材', value: GENRES.map((g) => ({ n: g.n, v: g.v })) }],
+  };
   return { class: cls, filters };
 }
 
