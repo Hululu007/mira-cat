@@ -51,6 +51,7 @@ import mmtv from './spider/video/7mmtv.js';
 import javideo from './spider/video/javideo.js';
 import chaturbate from './spider/video/chaturbate.js';
 import asmrba from './spider/video/asmrba.js';
+import hanime1 from './spider/video/py_hanime1.js';
 import hlbdy from './spider/video/hlbdy.js';
 import shipin51 from './spider/video/51shipin.js';
 import javneon from './spider/video/javneon.js';
