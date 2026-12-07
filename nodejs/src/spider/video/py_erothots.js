@@ -1,4 +1,4 @@
-import req from 'req.js';
+import req from '../../util/req.js';
 
 // EroThots (py_erothots) — erothots1.com OnlyFans 泄漏站
 // 2026-12-08 新增：热门/最新 + 分类/模特筛选卡（站方 /videos/<词条> 词条页）；
