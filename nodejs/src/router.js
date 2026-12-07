@@ -130,6 +130,7 @@ import javxxx from './spider/video/py_javxxx.js';
 const spiders = [
     missav,
     av123,
+    supjav,
     sextb,
     chigua51,
     av01,
@@ -239,7 +240,6 @@ const spiders = [
     rou,
     siguaspw,
     stripchat,
-    supjav,
     taiav,
     tiktvod,
     tinyav,
