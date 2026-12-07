@@ -1,13 +1,16 @@
-// Hanime1 (py_hanime1) — 2026-12-07 新增：hanime1.me 動畫站。
-// 列表 /search?genre=&tags[]=&sort=&page=，卡片 watch?v=<id>；
-// 详情 /watch?v=<id> 内 <source src="vdownload.hembed.com/<id>-<size>p.mp4?secure=...">
-// 多档真实分辨率（1080/720/480 按站方实际给出）；系列走 playlist?list=。
-// 站方对机房出口 403，手机直连为主腿，jina 渲染作兜底腿。
+// Hanime1 (py_hanime1) — 2026-12-08 修：hanime1.me 動畫站。
+// 根因（真机 暂无数据）：旧版猫源只有直连+jina 两腿，jina 回的是 markdown，
+// HTML 锚点正则解析为 0；直连被拦时回的拦截页又被长度判定误收。
+// 修法：直连→dfetch 中转→jina 三腿，按「解析出内容」验收每一腿；
+// jina markdown 卡片/详情单独解析。分类按用户令：只有真子分类才挂筛选卡——
+// 標籤是全站扁平维度，独立成顶级分类只挂标签卡；排序做成排行分类；
+// 類型即各 genre 分类本身，不再重复挂卡。
 import req from '../../util/req.js';
 
 const KEY = 'py_hanime1';
 const NAME = 'Hanime1';
 const SITE = 'https://hanime1.me';
+const DFETCH = 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=';
 const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
 
 // [id, 名称, genre, 固定tag, 固定sort]
@@ -25,13 +28,17 @@ const CATS = [
   ['aigen', 'AI生成', 'AI生成', '', ''],
   ['mmd', 'MMD', 'MMD', '', ''],
   ['cosplay', 'Cosplay', 'Cosplay', '', ''],
+  ['rankday', '本日排行', '', '', '本日排行'],
+  ['rankweek', '本週排行', '', '', '本週排行'],
+  ['rankmonth', '本月排行', '', '', '本月排行'],
+  ['views', '觀看次數', '', '', '觀看次數'],
+  ['likes', '讚好比例', '', '', '讚好比例'],
+  ['longest', '時長最長', '', '', '時長最長'],
   ['watching', '他們在看', '', '', '他們在看'],
-  ['previews', '新番預告', '', '', ''],
+  ['previews', '新番預告', '新番預告', '', ''],
+  ['tags', '標籤', '', '', '最新上市'],
 ];
 
-const GENRES = ['裏番', '泡麵番', 'Motion Anime', '3DCG', '2.5D', '2D動畫', 'AI生成', 'MMD', 'Cosplay'];
-const SORTS = ['最新上市', '最新上傳', '本日排行', '本週排行', '本月排行', '觀看次數', '讚好比例', '時長最長', '他們在看'];
-const DURATIONS = [['', '全部時長'], ['0-10分鐘', '0-10分鐘'], ['10-20分鐘', '10-20分鐘'], ['20-30分鐘', '20-30分鐘'], ['30-60分鐘', '30-60分鐘'], ['60分鐘以上', '60分鐘以上']];
 const TAGS = ['無碼', 'AI解碼', '中文字幕', '英文字幕', '中英字幕', '日語', '1080p', '4K', '60FPS', '新作', '舊作',
   '巨乳', '美乳', '女僕', '御姐', '人妻', '熟女', '姐', '妹', '學園', '純愛', '後宮', '百合', '扶他', '觸手',
   '催眠', '3P', '內射', '口交', '乳交', '肛交', '中出', '顏射', '潮吹', '調教', 'NTR', '出軌', '溫泉', '泳裝', '制服', '眼鏡', '黑絲', '獸耳', '女教師', '護士', '巫女', '魔法少女', '異世界', '復仇', '凌辱', '強制', '痴漢', '電車', '野外', '人外', '怪物', '機械', '孕婦', '母乳'];
@@ -47,21 +54,31 @@ function enc(s) { return encodeURIComponent(s); }
 async function fetchText(url, referer) {
   const headers = { 'User-Agent': UA, 'Accept': 'text/html,application/xhtml+xml,*/*;q=0.8', 'Accept-Language': 'zh-TW,zh;q=0.9' };
   if (referer) headers.Referer = referer;
-  const r = await req.get(url, { headers, timeout: 15000, responseType: 'text' });
+  const r = await req.get(url, { headers, timeout: 20000, responseType: 'text' });
   return typeof r === 'string' ? r : t(r && r.data != null ? r.data : r);
 }
 
-async function getHtml(url) {
-  let html = '';
-  try { html = await fetchText(url, SITE + '/'); } catch (e) { html = ''; }
-  if (!html || html.indexOf('watch?v=') < 0 && html.indexOf('<source') < 0 && html.length < 5000) {
-    // 直连被拦/异常时走 jina 渲染兜底
-    try {
-      const j = await fetchText('https://r.jina.ai/' + url, '');
-      if (j && j.length > html.length) html = j;
-    } catch (e) { /* keep direct result */ }
+// 三腿取数，按解析结果验收：parser(html) 非空才收这一腿
+async function fetchParsed(url, parser) {
+  const legs = [
+    () => fetchText(url, SITE + '/'),
+    () => fetchText(DFETCH + enc(url), ''),
+    () => fetchText('https://r.jina.ai/' + url, ''),
+  ];
+  let lastHtml = '';
+  let lastParsed = null;
+  for (let i = 0; i < legs.length; i++) {
+    let html = '';
+    try { html = await legs[i](); } catch (e) { html = ''; }
+    if (!html) continue;
+    lastHtml = html;
+    let parsed = null;
+    try { parsed = parser(html); } catch (e) { parsed = null; }
+    lastParsed = parsed;
+    const ok = Array.isArray(parsed) ? parsed.length > 0 : !!parsed;
+    if (ok) return { html, parsed };
   }
-  return html || '';
+  return { html: lastHtml, parsed: lastParsed };
 }
 
 function parseCards(html) {
@@ -79,10 +96,28 @@ function parseCards(html) {
     seen[id] = 1;
     list.push({
       vod_id: id,
-      vod_name: clean(titleM ? titleM[1] : ('Hanime1 ' + id)),
+      vod_name: clean(titleM ? titleM[1] : ('Hanime1 ' + id)).replace(/^ssrbtn\s+/i, ''),
       vod_pic: picM ? picM[1].replace(/&amp;/g, '&') : '',
       vod_remarks: '',
     });
+  }
+  if (list.length) return list;
+  // jina markdown 卡片：[![Image N](thumb) 04:15 _thumb_up_ 100% 108次 ssrbtn 标题](https://hanime1.me/watch?v=ID)
+  const mre = /\[\!\[Image \d+\]\(([^)]+)\)([^\]]*)\]\(https:\/\/hanime1\.me\/watch\?v=(\d+)\)/g;
+  while ((m = mre.exec(html)) !== null) {
+    const id = m[3];
+    if (seen[id]) continue;
+    seen[id] = 1;
+    const name = clean(m[2]).replace(/^[\d:]+\s+_thumb\\?_up_\s+\d+%\s+\S+次\s+ssrbtn\s*/i, '');
+    list.push({ vod_id: id, vod_name: name || ('Hanime1 ' + id), vod_pic: m[1], vod_remarks: '' });
+  }
+  if (list.length) return list;
+  const pre = /\[([^\]]{2,})\]\(https:\/\/hanime1\.me\/watch\?v=(\d+)\)/g;
+  while ((m = pre.exec(html)) !== null) {
+    const id = m[2];
+    if (seen[id]) continue;
+    seen[id] = 1;
+    list.push({ vod_id: id, vod_name: clean(m[1]) || ('Hanime1 ' + id), vod_pic: '', vod_remarks: '' });
   }
   return list;
 }
@@ -97,44 +132,30 @@ function parsePagecount(html) {
 
 function buildSearchUrl(cat, page, filters) {
   const f = filters || {};
-  const genre = f.genre != null && f.genre !== '' ? f.genre : (cat ? cat[2] : '');
-  const tag = f.tag != null && f.tag !== '' ? f.tag : (cat ? cat[3] : '');
-  const sort = f.sort != null && f.sort !== '' ? f.sort : (cat ? cat[4] : '');
-  const duration = f.duration || '';
+  let tag = cat ? cat[3] : '';
+  if (cat && cat[0] === 'tags' && f.tag) tag = f.tag;
   let u = SITE + '/search?query=&type=';
-  u += '&genre=' + enc(genre);
+  u += '&genre=' + enc(cat ? cat[2] : '');
   u += '&tags%5B%5D=' + enc(tag);
-  u += '&sort=' + enc(sort);
-  u += '&date=&duration=' + enc(duration);
+  u += '&sort=' + enc(cat ? cat[4] : '');
+  u += '&date=&duration=';
   if (page > 1) u += '&page=' + page;
   return u;
-}
-
-function filtersFor(cat) {
-  const out = [];
-  if (!cat[2]) {
-    out.push({ key: 'genre', name: '類型', init: '', value: [{ n: '全部類型', v: '' }].concat(GENRES.map((g) => ({ n: g, v: g }))) });
-  }
-  if (!cat[3]) {
-    out.push({ key: 'tag', name: '標籤', init: '', value: [{ n: '全部標籤', v: '' }].concat(TAGS.map((x) => ({ n: x, v: x }))) });
-  }
-  out.push({ key: 'sort', name: '排序', init: cat[4] || '', value: SORTS.map((s) => ({ n: s, v: s })) });
-  out.push({ key: 'duration', name: '時長', init: '', value: DURATIONS.map((d) => ({ n: d[1], v: d[0] })) });
-  return out;
 }
 
 async function init() { return {}; }
 
 async function home() {
   const cls = CATS.map((c) => ({ type_id: c[0], type_name: c[1] }));
-  const filters = {};
-  CATS.forEach((c) => { if (c[0] !== 'previews') filters[c[0]] = filtersFor(c); });
+  const filters = {
+    tags: [{ key: 'tag', name: '標籤', init: '', value: [{ n: '全部標籤', v: '' }].concat(TAGS.map((x) => ({ n: x, v: x }))) }],
+  };
   return { class: cls, filters };
 }
 
 async function homeVod() {
-  const html = await getHtml(buildSearchUrl(CATS[0], 1, {}));
-  return { list: parseCards(html).slice(0, 24) };
+  const r = await fetchParsed(buildSearchUrl(CATS[0], 1, {}), parseCards);
+  return { list: (r.parsed || []).slice(0, 24) };
 }
 
 async function category(reqIn) {
@@ -142,14 +163,11 @@ async function category(reqIn) {
   const page = Math.max(1, parseInt(reqIn && reqIn.page, 10) || 1);
   const extend = (reqIn && (reqIn.filters || reqIn.extend)) || {};
   const cat = CATS.find((c) => c[0] === id) || CATS[0];
-  let html;
-  if (cat[0] === 'previews') {
-    html = await getHtml(SITE + '/previews' + (page > 1 ? '?page=' + page : ''));
-  } else {
-    html = await getHtml(buildSearchUrl(cat, page, extend));
-  }
-  const list = parseCards(html);
-  return { page, pagecount: parsePagecount(html), limit: 24, total: list.length, list };
+  const r = await fetchParsed(buildSearchUrl(cat, page, extend), parseCards);
+  const list = r.parsed || [];
+  let pc = parsePagecount(r.html || '');
+  if (list.length >= 24 && pc <= page) pc = page + 1;
+  return { page, pagecount: pc, limit: 24, total: list.length, list };
 }
 
 async function search(reqIn) {
@@ -157,9 +175,9 @@ async function search(reqIn) {
   const page = Math.max(1, parseInt(reqIn && reqIn.page, 10) || 1);
   let u = SITE + '/search?query=' + enc(kw) + '&type=&genre=&tags%5B%5D=&sort=&date=&duration=';
   if (page > 1) u += '&page=' + page;
-  const html = await getHtml(u);
-  const list = parseCards(html);
-  return { page, pagecount: parsePagecount(html), limit: 24, total: list.length, list };
+  const r = await fetchParsed(u, parseCards);
+  const list = r.parsed || [];
+  return { page, pagecount: parsePagecount(r.html || ''), limit: 24, total: list.length, list };
 }
 
 function parseSources(html) {
@@ -176,14 +194,24 @@ function parseSources(html) {
       out.push({ size: sm ? parseInt(sm[1], 10) : 0, url: m[1].replace(/&amp;/g, '&') });
     }
   }
+  if (!out.length) {
+    // jina markdown 详情：[Video N](https://vdownload.hembed.com/<id>-<size>p.mp4?secure=...)
+    const re3 = /\[Video \d+\]\((https:\/\/vdownload\.hembed\.com\/[^)]+\.mp4[^)]*)\)/gi;
+    while ((m = re3.exec(html)) !== null) {
+      const sm = m[1].match(/-(\d+)p\.mp4/i);
+      out.push({ size: sm ? parseInt(sm[1], 10) : 0, url: m[1] });
+    }
+  }
   out.sort((a, b) => b.size - a.size);
   return out;
 }
 
 async function detail(reqIn) {
   const id = t(reqIn && reqIn.id).replace(/[^\d]/g, '');
-  const html = await getHtml(SITE + '/watch?v=' + id);
-  const titleM = html.match(/<title>([^<]+)<\/title>/i);
+  const r = await fetchParsed(SITE + '/watch?v=' + id, parseSources);
+  const html = r.html || '';
+  const sources = r.parsed || [];
+  const titleM = html.match(/<title>([^<]+)<\/title>/i) || html.match(/###\s*(?:\[[^\]]*\]\s*)?([^\n]+)/);
   let name = titleM ? clean(titleM[1]).replace(/\s*-\s*H動漫.*$/i, '').replace(/\s*-\s*Hanime1.*$/i, '') : ('Hanime1 ' + id);
   const ogM = html.match(/property="og:image" content="([^"]+)"/i);
   const pic = ogM ? ogM[1].replace(/&amp;/g, '&') : '';
@@ -199,19 +227,17 @@ async function detail(reqIn) {
   const tags = Object.keys(tagSet).slice(0, 12);
   const descM = html.match(/property="og:description" content="([^"]+)"/i);
 
-  const sources = parseSources(html);
   const lines = [];
   const urls = [];
   if (sources.length) {
     lines.push('播放');
     urls.push(sources.map((s) => (s.size ? s.size + 'p' : '正片') + '$' + s.url).join('#'));
   }
-  // 系列播放清單 → 系列線（集 url 为 watch id，play 时现解析该集最高档）
   const plM = html.match(/playlist\?list=(\d+)/);
   if (plM) {
     try {
-      const plHtml = await getHtml(SITE + '/playlist?list=' + plM[1] + '&sort=oldest');
-      const eps = parseCards(plHtml);
+      const pr = await fetchParsed(SITE + '/playlist?list=' + plM[1] + '&sort=oldest', parseCards);
+      const eps = pr.parsed || [];
       if (eps.length > 1) {
         lines.push('系列');
         urls.push(eps.map((e, i) => ('第' + (i + 1) + '集') + '$' + e.vod_id).join('#'));
@@ -243,8 +269,8 @@ async function play(reqIn) {
     return { parse: 0, url: id, header };
   }
   const vid = id.replace(/[^\d]/g, '');
-  const html = await getHtml(SITE + '/watch?v=' + vid);
-  const sources = parseSources(html);
+  const r = await fetchParsed(SITE + '/watch?v=' + vid, parseSources);
+  const sources = r.parsed || [];
   if (sources.length) return { parse: 0, url: sources[0].url, header };
   return { parse: 0, url: '', header };
 }
