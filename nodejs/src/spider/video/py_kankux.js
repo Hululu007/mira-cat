@@ -104,7 +104,7 @@ async function masterLines(master) {
     const hi = vars.filter((v) => v.h >= 720);
     const use = hi.length ? hi : vars.slice().sort((a, b) => b.h - a.h).slice(0, 1);
     use.sort((a, b) => b.h - a.h);
-    for (const v of use) lines.push([v.h ? v.h + 'p' : 'HLS', master]);
+    for (const v of use) lines.push([v.h ? v.h + 'p' : 'HLS', v.url]);
   } catch (e) { /* 主单探活失败 */ }
   return lines;
 }
