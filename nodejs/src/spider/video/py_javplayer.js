@@ -826,16 +826,20 @@ async function play(reqIn) {
       // 被动嗅探抓不到——超时只给 15 秒，抓不到立刻落站内播放（用户点播放即可播），
       // 不让用户干等。
       try {
+        // 嗅探改打 canonical doodstream 嵌页 + 25 秒：playmogo 镜像在 WebView 里
+        // Turnstile 更难过；canonical 页播放器自动取流概率更高（2026-12-08 真机 SNIFF0 后调整）
+        const cmS = String(embed || '').match(/\/e\/([A-Za-z0-9_-]+)/);
+        const sniffUrl = cmS ? 'https://doodstream.com/e/' + cmS[1] : embed;
         const sniffer = await reqIn.server.messageToDart({
           action: 'sniff',
-          opt: { url: embed, timeout: 15000, rule: 'pass_md5|http((?!http).){12,}?\\.(mp4|m3u8)' },
+          opt: { url: sniffUrl, timeout: 25000, rule: 'pass_md5|http((?!http).){12,}?\\.(mp4|m3u8)' },
         });
         if (sniffer && sniffer.url) {
           const sref = (sniffer.headers && (sniffer.headers['referer'] || sniffer.headers['Referer'])) || (new URL(embed).origin + '/');
           const scookie = (sniffer.headers && (sniffer.headers['cookie'] || sniffer.headers['Cookie'])) || '';
           if (/\/pass_md5\//.test(sniffer.url)) {
             const pmM = sniffer.url.match(/\/pass_md5\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+)/);
-            const pm = await doodGet(sniffer.url, embed, scookie, 10000);
+            const pm = await doodGet(sniffer.url, sniffUrl, scookie, 10000);
             const base = String(pm.body || '').trim();
             if (pmM && /^https?:\/\//i.test(base)) {
               let rnd = '';
