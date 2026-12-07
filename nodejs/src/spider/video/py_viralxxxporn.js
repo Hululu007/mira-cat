@@ -113,14 +113,19 @@ async function loadFilters() {
   const parseAnchors = (html, kind) => {
     const out = [];
     const seen = {};
-    const re = new RegExp('href="https://viralxxxporn\\.com/zh/' + kind + '/([^"/]+)/"[^>]*>([\\s\\S]{0,200}?)</a>', 'gi');
+    const re = new RegExp('<a\\s+[^>]*href="(?:https?://[^"/]+)?' + (ZH.replace(SITE, '') || '') + '/' + kind + '/([^"/]+)/"[^>]*>', 'gi');
     let m;
     while ((m = re.exec(html)) !== null) {
       const slug = m[1];
-      if (seen[slug]) continue;
+      if (seen[slug] || /^\d+$/.test(slug)) continue;
+      const tag = m[0];
+      const win = html.slice(m.index, m.index + 900);
+      let name = (tag.match(/title="([^"]*)"/i) || [])[1] || '';
+      if (!name) name = (win.match(/<strong[^>]*>([^<]+)<\/strong>/i) || [])[1] || '';
+      if (!name) name = clean(win.slice(0, win.indexOf('</a>') > 0 ? win.indexOf('</a>') : 200));
+      name = clean(name).replace(/\s*\d[\d,]*\s*$/, '').replace(/\d+\s*(个)?视频.*$/, '').replace(/\d+\s*videos?.*$/i, '').trim();
       seen[slug] = true;
-      const name = clean(m[2]).replace(/\s*\d[\d,]*\s*$/, '').replace(/\d+\s*(个)?视频.*$/, '').trim() || slug;
-      out.push({ name: name.slice(0, 40), value: slug });
+      out.push({ name: (name || slug).slice(0, 40), value: slug });
     }
     return out;
   };
@@ -193,6 +198,41 @@ async function search(reqIn) {
   return { list: parsed || [], page, pagecount: Math.max(page, parsePagecount(html)), limit: 24, total: 0 };
 }
 
+
+function kvsKey(license) {
+  const d = String(license || '');
+  if (d.length < 10) return '';
+  let f = '';
+  for (let g = 1; g < d.length; g++) { const n = parseInt(d[g], 10); f += n ? n : 1; }
+  const j = parseInt(f.length / 2, 10);
+  const k = parseInt(f.substring(0, j + 1), 10);
+  const l = parseInt(f.substring(j), 10);
+  let g = Math.abs(l - k); f = g; g = Math.abs(k - l); f += g; f *= 2; f = '' + f;
+  const i = 10;
+  let m = '';
+  for (let gg = 0; gg < j + 1; gg++) for (let h = 1; h <= 4; h++) { let n = parseInt(d[gg + h], 10) + parseInt(f[gg], 10); if (n >= i) n -= i; m += n; }
+  return m;
+}
+function kvsDecode(url, license) {
+  if (!/^function\//.test(url)) return url;
+  const g = url.replace(/^function\//, '').split('/');
+  const key = kvsKey(license);
+  if (!key || !g[6]) return g.slice(1).join('/');
+  let h = g[6].substring(0, 32);
+  const j0 = h;
+  for (let k = h.length - 1; k >= 0; k--) {
+    let l = k;
+    for (let m = k; m < key.length; m++) l += parseInt(key[m], 10);
+    while (l >= h.length) l -= h.length;
+    let n = '';
+    for (let o = 0; o < h.length; o++) n += o === k ? h[l] : o === l ? h[k] : h[o];
+    h = n;
+  }
+  g[6] = g[6].replace(j0, h);
+  g.splice(0, 1);
+  return g.join('/');
+}
+
 function fvVal(html, key) {
   const m = html.match(new RegExp(key + ":\\s*'([^']*)'"));
   return m ? m[1] : '';
@@ -204,7 +244,7 @@ async function detail(reqIn) {
   for (const raw of ids.filter(Boolean)) {
     let url = t(raw);
     if (!/^https?:\/\//i.test(url)) url = absUrl(url);
-    const { html, parsed } = await fetchParsed(url, (h) => (h.includes('flashvars') ? h : null));
+    const { html, parsed } = await fetchParsed(url, (h) => (h.includes('video_url') ? h : null));
     if (!html || !parsed) {
       list.push({ vod_id: url, vod_name: 'ViralXXXPorn', vod_play_from: '原页', vod_play_url: '原页$' + url });
       continue;
@@ -216,9 +256,10 @@ async function detail(reqIn) {
     // 档位：video_url + video_alt_url* + event_reporting2 基档
     const cands = [];
     const pushU = (u) => { u = absUrl(u); if (u && /\.mp4/i.test(u) && !cands.includes(u)) cands.push(u); };
-    pushU(fvVal(html, 'video_url'));
-    for (let i = 1; i <= 4; i++) pushU(fvVal(html, 'video_alt_url' + (i === 1 ? '' : i)));
-    pushU(fvVal(html, 'event_reporting2'));
+    const lic = fvVal(html, 'license_code');
+    pushU(kvsDecode(fvVal(html, 'video_url'), lic));
+    for (let i = 1; i <= 4; i++) pushU(kvsDecode(fvVal(html, 'video_alt_url' + (i === 1 ? '' : i)), lic));
+    pushU(kvsDecode(fvVal(html, 'event_reporting2'), lic));
     const lines = [];
     const seenFile = {};
     for (const u of cands) {
