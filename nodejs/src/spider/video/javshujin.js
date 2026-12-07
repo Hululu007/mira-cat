@@ -29,24 +29,58 @@ const CLASSES = [
   { type_id: 'category/censored', type_name: '有碼' },
   { type_id: 'category/english-subtitle', type_name: '英字' },
   { type_id: 'category/reducing-mosaic', type_name: '減碼' },
+  { type_id: 'actors', type_name: '女優' },
   { type_id: 'tag/masturbation', type_name: '自慰' },
   { type_id: 'tag/creampie', type_name: '中出' },
   { type_id: 'tag/big-tits', type_name: '巨乳' },
   { type_id: 'tag/married-woman', type_name: '人妻' },
   { type_id: 'tag/mature-woman', type_name: '熟女' },
   { type_id: 'tag/cuckold', type_name: '出軌' },
+  { type_id: 'tags', type_name: '標籤' },
+  { type_id: 'studios', type_name: '廠商' },
 ];
 
-// 标签筛选卡片（站方原生标签，文章 class / 标签页实测存在；
-// ltx-decensored = LTX Decensored，必须保留）
+// 女優卡片（站方 /actor/{slug}/ 歸檔，2026-12-08 逐個實測出列表；默認波多野結衣 yui-hatano 94 頁）
+const ACTOR_FILTER = [
+  { n: '波多野結衣', v: 'yui-hatano' },
+  { n: 'JULIA', v: 'julia' },
+  { n: '田中寧寧', v: 'nene-tanaka' },
+  { n: '蒼井空', v: 'aoi-sora' },
+  { n: '葉山小百合', v: 'sayuri-hayama' },
+  { n: '蘭華', v: 'ranka' },
+  { n: '河北彩花', v: 'saika-kawakita' },
+  { n: '涼森玲夢', v: 'remu-suzumori' },
+  { n: '二宮由美', v: 'yumi-nijimura' },
+  { n: '江波崎碧', v: 'ao-ebisaki' },
+  { n: '千葉由加', v: 'yuka-chiba' },
+  { n: '高橋聖子', v: 'shoko-takahashi' },
+  { n: '坂道美琉', v: 'miru-sakamichi' },
+  { n: '真木惠', v: 'megumi-maki' },
+  { n: '相澤南', v: 'aizawa-minami' },
+  { n: '雪村泉', v: 'izuki-yukimura' },
+  { n: '深田詠美', v: 'fukada-eimi' },
+  { n: '天海翼', v: 'amami-tsubasa' },
+  { n: '夢乃愛華', v: 'yumeno-aika' },
+];
+
+// 標籤卡片（站方原生標籤歸檔；ltx-decensored = LTX Decensored，默認卡；
+// 2026-12-08 實測新增 lesbian/anal/pov/uncensored/gym-clothes/vr/gyaru 均出列表）
 const TAG_FILTER = [
   { n: 'LTX Decensored', v: 'ltx-decensored' },
   { n: '減碼', v: 'reducing-mosaic' },
+  { n: '無碼', v: 'uncensored' },
   { n: '巨乳', v: 'big-tits' },
   { n: '大屁股', v: 'huge-butt' },
   { n: '人妻', v: 'married-woman' },
   { n: '角色扮演', v: 'cosplay' },
   { n: '自慰', v: 'masturbation' },
+  { n: '中出', v: 'creampie' },
+  { n: '肛交', v: 'anal' },
+  { n: '女同', v: 'lesbian' },
+  { n: 'POV', v: 'pov' },
+  { n: 'VR', v: 'vr' },
+  { n: '辣妹', v: 'gyaru' },
+  { n: '運動服', v: 'gym-clothes' },
   { n: '妓女', v: 'prostitutes' },
   { n: '女學生', v: 'school-girls' },
   { n: '苗條', v: 'slender' },
@@ -58,7 +92,6 @@ const TAG_FILTER = [
   { n: '姐妹', v: 'sister' },
   { n: '情趣用品', v: 'sex-toys' },
   { n: '主觀', v: 'subjectivity' },
-  { n: '中出', v: 'creampie' },
   { n: '熟女', v: 'mature-woman' },
   { n: '出軌', v: 'cuckold' },
   { n: '顏射', v: 'facials' },
@@ -77,38 +110,35 @@ const TAG_FILTER = [
   { n: '其他戀物', v: 'other-fetishes' },
   { n: '硬核', v: 'hardcore' },
 ];
-// 厂商筛选卡片（站方 /studio/{slug}/ 归档，2026-11-28 逐个验过 200 且每页 20 条，
-// 按近 90 篇文章里出现频次取前 10；显示名用站方英文品牌名）
+// 廠商卡片（站方 /studio/{slug}/ 歸檔，2026-12-08 逐個實測出列表，按頁數降序；默認 Attackers）
 const STUDIO_FILTER = [
-  { n: 'Attackers', v: 'attackers' },
-  { n: 'IdeaPocket', v: 'idea-pocket' },
-  { n: 'Fitch', v: 'fitch' },
-  { n: 'Venus', v: 'venus' },
-  { n: 'Moodyz', v: 'moodyz' },
   { n: 'Madonna', v: 'madonna' },
-  { n: 'Center Village', v: 'center-village' },
-  { n: 'Go Go Zu', v: 'go-go-zu' },
-  { n: 'Wanz Factory', v: 'wanz-factory' },
+  { n: 'Moodyz', v: 'moodyz' },
+  { n: 'Attackers', v: 'attackers' },
   { n: 'Prestige', v: 'prestige' },
+  { n: 'IdeaPocket', v: 'idea-pocket' },
+  { n: 'Venus', v: 'venus' },
+  { n: 'Fitch', v: 'fitch' },
+  { n: 'Glory Quest', v: 'glory-quest' },
+  { n: 'Center Village', v: 'center-village' },
+  { n: 'DAS', v: 'das' },
+  { n: 'Wanz Factory', v: 'wanz-factory' },
+  { n: 'Planet Plus', v: 'planet-plus' },
+  { n: 'Faleno', v: 'faleno' },
+  { n: 'Kawaii', v: 'kawaii' },
+  { n: 'TMA', v: 'tma' },
+  { n: 'Go Go Zu', v: 'go-go-zu' },
+  { n: 'Bibian', v: 'bibian' },
+  { n: 'Kirakira', v: 'kirakira' },
+  { n: 'Urakin', v: 'urakin' },
 ];
-// 女优筛选卡片（站方 /actor/{slug}/ 归档，2026-11-28 逐个验过 200 且每页 20 条，
-// 按近 90 篇文章里出现频次取前 6；显示名用站方罗马音）
-const ACTOR_FILTER = [
-  { n: 'Izuki Yukimura', v: 'izuki-yukimura' },
-  { n: 'Remu Suzumori', v: 'remu-suzumori' },
-  { n: 'Megumi Maki', v: 'megumi-maki' },
-  { n: 'Yumi Nijimura', v: 'yumi-nijimura' },
-  { n: 'Sayuri Hayama', v: 'sayuri-hayama' },
-  { n: 'Ao Ebisaki', v: 'ao-ebisaki' },
-];
-const FILTERS = {};
-for (const c of CLASSES) {
-  FILTERS[c.type_id] = [
-    { key: 'tag', name: '标签', value: TAG_FILTER },
-    { key: 'studio', name: '厂商', value: STUDIO_FILTER },
-    { key: 'actor', name: '女优', value: ACTOR_FILTER },
-  ];
-}
+// 篩選卡只掛在真有子分類的頂級分類下（女優/標籤/廠商各自獨立分類），
+// 其餘分類不掛任何卡片行（2026-12-08 用戶令：不要硬加）
+const FILTERS = {
+  actors: [{ key: 'actor', name: '女優', value: ACTOR_FILTER }],
+  tags: [{ key: 'tag', name: '標籤', value: TAG_FILTER }],
+  studios: [{ key: 'studio', name: '廠商', value: STUDIO_FILTER }],
+};
 
 const embedCache = new Map(); // variantUrl -> embedUrl（play 时作 Referer）
 
@@ -648,14 +678,15 @@ async function category(reqIn) {
   const id = String(body.id || 'latest').trim();
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   const extend = body.filters || body.extend || {};
-  // 筛选卡片：选中的标签/厂商/女优地址优先，未选走顶级分类
+  // 女優/標籤/廠商為獨立頂級分類：選卡走對應歸檔，未選卡走默認卡
+  // （女優默認波多野結衣、標籤默認 LTX Decensored、廠商默認 Attackers）
   let base;
-  if (extend.tag && String(extend.tag).trim()) {
-    base = '/tag/' + String(extend.tag).trim();
-  } else if (extend.studio && String(extend.studio).trim()) {
-    base = '/studio/' + String(extend.studio).trim();
-  } else if (extend.actor && String(extend.actor).trim()) {
-    base = '/actor/' + String(extend.actor).trim();
+  if (id === 'actors') {
+    base = '/actor/' + (String(extend.actor || '').trim() || 'yui-hatano');
+  } else if (id === 'tags') {
+    base = '/tag/' + (String(extend.tag || '').trim() || 'ltx-decensored');
+  } else if (id === 'studios') {
+    base = '/studio/' + (String(extend.studio || '').trim() || 'attackers');
   } else if (id === 'latest') {
     base = '/';
   } else {
