@@ -10,7 +10,7 @@ import pornhub from './spider/video/pornhub.js';
 import ppp from './spider/video/ppp.js';
 import xvideos from './spider/video/xvideos.js';
 import xxxfollow from './spider/video/xxxfollow.js';
-import spankbang from './spider/video/spankbang_new.js';
+import eporner from './spider/video/py_eporner.js';
 import huangguo from './spider/video/huangguo.js';
 import av123 from './spider/video/av123.js';
 import chigua57 from './spider/video/chigua57.js';
@@ -169,7 +169,7 @@ const spiders = [
     chaturbate,
     chengguo,
     chineseav,
-    spankbang,
+    eporner,
     ero,
     py_erome,
     feiye,
