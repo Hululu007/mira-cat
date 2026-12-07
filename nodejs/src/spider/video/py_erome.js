@@ -2,7 +2,9 @@
 // 结构（实测）：/explore 热门、/explore/new 最新，?page=N 翻页，36 相册/页；
 // 相册页 media-group 逐个媒体：视频为 <video><source src="v*.erome.com/..._<res>p.mp4" res="720">，
 // 直链带 Referer 探活 206；图片为 img-front 全图。搜索 /search?q=。
-// 详情按真实分辨率分线（站方给几档列几档），集为相册内视频；纯图片相册给网页查看。
+// 详情按真实分辨率分线（站方给几档列几档），集为相册内视频。
+// 2026-12-08 二修（用户令）：纯图片相册打不开，列表/搜索只取含视频的相册
+// （卡片 album-videos 徽章计数为据，实测每卡必有徽章）；混合相册保留、详情只播视频。
 // 取数：直连优先（实测 200 无墙），失败落 jina HTML 渲染，按解析结果验收。
 import req from '../../util/req.js';
 
@@ -74,6 +76,9 @@ function parseCards(html) {
     title = clean(title).replace(/\s+#[A-Za-z0-9]+$/, '');
     const vids = (b.match(/album-videos[\s\S]{0,240}?(\d+)\s*</i) || [])[1];
     const imgs = (b.match(/album-images[\s\S]{0,240}?(\d+)\s*</i) || [])[1];
+    // 纯图片相册过滤：有图片徽章且无视频徽章（或视频数为 0）→ 不进列表
+    const vCount = vids ? parseInt(vids, 10) : 0;
+    if (imgs && !(vCount > 0)) continue;
     const remarks = [vids ? ('视频' + vids) : '', imgs ? ('图片' + imgs) : ''].filter(Boolean).join(' · ');
     list.push({
       vod_id: SITE + '/a/' + id,
