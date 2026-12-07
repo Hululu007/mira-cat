@@ -4,6 +4,8 @@
 // 封面 img[data-src]；播放页 player_aaaa JSON 含转义 m3u8 url 与 vod_name/actor/class。
 // 首页广告外链不收录，只镜像站内 /vodplay/。搜索真路由 /vodsearch/?wd=<kw>&page=N（2026-12-06 实测，路径形忽略关键词）。
 // 关键词分类走搜索路由（无码破解/无码流出/大屁股/巨乳等站方无原生分类，搜索结果真实且互不相同）。
+// 2026-12-08 复核：站方无码破解仅 8 部、无码流出仅 11 部（原生无码视频 22 页全扫一致），
+// 加载不出更多是站方就这么多；pagecount 改读站方分页末页号，不再靠条数猜。
 // 有番号接字幕芯。
 import req from '../../util/req.js';
 import * as cheerio from 'cheerio';
@@ -61,6 +63,24 @@ function parseCards(html) {
   return list;
 }
 
+function parsePagecount(html, listLen, pg, fullPage) {
+  const h = String(html || '');
+  // 站方分页末页号写在注释表单的 price-currency「/ N」里，最权威。
+  const totalM = h.match(/id="price-currency">\/\s*(\d{1,6})</);
+  if (totalM) return Math.max(pg, parseInt(totalM[1], 10) || pg);
+  let max = pg;
+  let m;
+  const pats = [/\/vodsearch\/page\/(\d+)\//g, /\/vodtype\/[A-Za-z0-9-]+-(\d+)\//g];
+  for (const re of pats) {
+    while ((m = re.exec(h)) !== null) {
+      const n = parseInt(m[1], 10);
+      if (n > max && n < 100000) max = n;
+    }
+  }
+  if (max === pg && listLen >= fullPage) return pg + 1;
+  return max;
+}
+
 async function home() { return { class: CLASSES }; }
 
 async function category(reqIn) {
@@ -69,13 +89,15 @@ async function category(reqIn) {
   const pg = Math.max(1, parseInt(body.page, 10) || 1);
   if (tid.indexOf('kw:') === 0) {
     const kw = tid.slice(3);
-    const kwList = parseCards(await getText(HOST + '/vodsearch/?wd=' + encodeURIComponent(kw) + '&page=' + pg));
-    return { page: pg, pagecount: kwList.length >= 30 ? pg + 1 : pg, total: 999999, list: kwList };
+    const kwHtml = await getText(HOST + '/vodsearch/?wd=' + encodeURIComponent(kw) + '&page=' + pg);
+    const kwList = parseCards(kwHtml);
+    return { page: pg, pagecount: parsePagecount(kwHtml, kwList.length, pg, 30), total: 999999, list: kwList };
   }
   const slug = CLASSES.some((c) => c.type_id === tid) ? tid : 'domestic-media';
   const url = HOST + '/vodtype/' + slug + '/' + (pg > 1 ? 'page/' + pg + '/' : '');
-  const list = parseCards(await getText(url));
-  return { page: pg, pagecount: list.length >= 20 ? pg + 1 : pg, list };
+  const html = await getText(url);
+  const list = parseCards(html);
+  return { page: pg, pagecount: parsePagecount(html, list.length, pg, 20), list };
 }
 
 function slugOf(id) {
@@ -131,7 +153,10 @@ async function play(reqIn) {
   const html = await getText(detailUrl);
   const pj = playerJson(html);
   const subsP = (async () => {
-    try { return subExtractCode(slug.toUpperCase()) ? await subSearchAll('tik:' + slug) : []; } catch (e) { return []; }
+    try {
+      const ctx = subCtx('tik:' + slug);
+      return (ctx.code || subExtractCode(slug.toUpperCase())) ? await subSearchAll('tik:' + slug) : [];
+    } catch (e) { return []; }
   })();
   const attach = async (result) => {
     const subs = await subsP;
@@ -149,8 +174,9 @@ async function search(reqIn) {
   const wd = String(Array.isArray(body.wd) ? body.wd[0] : body.wd || '').trim();
   const pg = Math.max(1, parseInt(body.page, 10) || 1);
   if (!wd) return { page: pg, pagecount: 1, list: [] };
-  const list = parseCards(await getText(HOST + '/vodsearch/?wd=' + encodeURIComponent(wd) + '&page=' + pg));
-  return { page: pg, pagecount: list.length >= 30 ? pg + 1 : pg, list };
+  const html = await getText(HOST + '/vodsearch/?wd=' + encodeURIComponent(wd) + '&page=' + pg);
+  const list = parseCards(html);
+  return { page: pg, pagecount: parsePagecount(html, list.length, pg, 30), list };
 }
 
 async function reqRaw(url, headers, timeoutMs) {
@@ -184,7 +210,8 @@ function subCacheName(durl, name) {
 function clean(s) { return String(s || '').replace(/\s+/g, ' ').trim(); }
 
 function subSlugTitle(durl) {
-  const slug = (String(durl || '').match(/\/video\/([^/]+)\//) || [])[1] || '';
+  const s = String(durl || '');
+  const slug = (s.match(/\/vodplay\/([A-Za-z0-9-]+)/) || s.match(/^tik:([A-Za-z0-9-]+)/) || s.match(/\/video\/([^/]+)\//) || [])[1] || '';
   return slug ? clean(slug.replace(/[-_]+/g, ' ')) : '';
 }
 
