@@ -55,19 +55,29 @@ function H(referer) {
 function looksRealHtml(t) {
   return !!t && t.length > 2000 && !/Your request was blocked|Just a moment|Checking your browser|Attention Required|cf-challenge|cf\.errors/i.test(t);
 }
+const DFETCH = 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=';
+// 2026-12-08 修：旧版三腿串行（site-fetch→jina→直连）+ 直连腿不验真假页，
+// site-fetch 对 javplayer 回 502、jina 限流波 403 时，直连的 WAF 拦截页被当真页收下，
+// 详情只剩「网页播放」；再叠 warmSession 预取与 DD 探针，详情超时一直加载。
+// 改四腿并行竞速（dfetch 中转优先同批），首个真 HTML 胜出，每腿都验 looksRealHtml。
 async function getText(url, referer) {
-  try {
-    const r = await req.get(SITE_FETCH + '/?u=' + encodeURIComponent(url), { headers: H(referer), timeout: 12000 });
-    if (r.status === 200 && looksRealHtml(String(r.data || ''))) return String(r.data);
-  } catch {}
-  try {
-    const r = await req.get('https://r.jina.ai/' + url, { headers: Object.assign(H(referer), { 'x-respond-with': 'html' }), timeout: 20000 });
-    if (r.status === 200 && looksRealHtml(String(r.data || ''))) return String(r.data);
-  } catch {}
-  try {
-    const { data } = await req.get(url, { headers: H(referer), timeout: 15000 });
-    return String(data || '');
-  } catch { return ''; }
+  const legs = [
+    req.get(DFETCH + encodeURIComponent(url), { headers: H(referer), timeout: 15000 }).then((r) => (r.status === 200 ? String(r.data || '') : '')).catch(() => ''),
+    req.get('https://r.jina.ai/' + url, { headers: Object.assign(H(referer), { 'x-respond-with': 'html' }), timeout: 15000 }).then((r) => (r.status === 200 ? String(r.data || '') : '')).catch(() => ''),
+    req.get(SITE_FETCH + '/?u=' + encodeURIComponent(url), { headers: H(referer), timeout: 8000 }).then((r) => (r.status === 200 ? String(r.data || '') : '')).catch(() => ''),
+    req.get(url, { headers: H(referer), timeout: 8000 }).then((r) => String(r.data || '')).catch(() => ''),
+  ];
+  return await new Promise((resolve) => {
+    let done = false;
+    let pending = legs.length;
+    legs.forEach((p) => {
+      Promise.resolve(p).then((v) => {
+        if (done) return;
+        if (looksRealHtml(v)) { done = true; resolve(v); }
+        else if (--pending === 0) resolve('');
+      }).catch(() => { if (!done && --pending === 0) resolve(''); });
+    });
+  });
 }
 
 function stripTags(s) {
@@ -400,12 +410,7 @@ async function kwItems(kw, page, size) {
   return { list: st.items.slice(from, from + size), more: !st.done || st.items.length > page * size };
 }
 
-let WARMED = false;
-async function warmSession() {
-  if (WARMED) return;
-  WARMED = true;
-  await getText(HOST + '/', HOST + '/');
-}
+async function warmSession() { /* 会话配对由 f4-sess 承担；旧版预取首页白烧一轮串行取数，已去掉 */ }
 
 async function init() { return {}; }
 
@@ -520,20 +525,24 @@ async function detail(reqIn) {
     if (cats.length) meta.push('分类：' + cats.join('、'));
     const desc = html.match(/<div class="card__description">([\s\S]{0,2000}?)<\/div>/i);
     const content = (meta.join('\n') + (desc ? '\n' + stripTags(desc[1]) : '')).trim();
-    // DD 探针：详情时先解 DD（缓存供播放复用），阶段写进备注供真机定位
-    let ddRemark = '';
+    // DD 探针改后台（2026-12-08）：旧版在详情里同步解 DD（ajax+镜像+中转可达数十秒），
+    // 详情被拖到超时一直加载。现详情立即返回线路，探针后台跑、结果进缓存供播放复用；
+    // 备注只带已有缓存的诊断（重进详情可见）。
+    let ddRemark = DD_STAGE ? ('DD诊断:' + DD_STAGE) : '';
     const ddLine = lines.find((l) => /^DD\$/i.test(l));
     if (ddLine) {
-      try {
-        const p = ddLine.split('$')[1].split('|');
-        const ar = await ajaxPlayer(p[0], p[1], p[2], durl, p[3]);
-        const emb = ar && ar.player_embed;
-        if (emb && isDoodHost(hostOf(emb))) {
-          const mp4 = await resolveDood(emb, durl);
-          if (mp4) { DD_CACHE.set(emb, { mp4, ts: Date.now() }); ddRemark = 'DD诊断:OK'; }
-          else ddRemark = 'DD诊断:' + (DD_STAGE || 'FAIL');
-        } else ddRemark = 'DD诊断:NO_EMBED';
-      } catch (e) { ddRemark = 'DD诊断:EXC'; }
+      const p = ddLine.split('$')[1].split('|');
+      (async () => {
+        try {
+          const ar = await ajaxPlayer(p[0], p[1], p[2], durl, p[3]);
+          const emb = ar && ar.player_embed;
+          if (emb && isDoodHost(hostOf(emb))) {
+            const mp4 = await resolveDood(emb, durl);
+            if (mp4) { DD_CACHE.set(emb, { mp4, ts: Date.now() }); DD_STAGE = 'OK'; }
+            else if (!DD_STAGE) DD_STAGE = 'FAIL';
+          } else DD_STAGE = 'NO_EMBED';
+        } catch (e) { DD_STAGE = 'EXC'; }
+      })().catch(() => {});
     }
     list.push({
       vod_id: durl,
@@ -567,7 +576,7 @@ const SESS_URL = 'https://f4-sess-acme-a76e1.vercel.app/api/sess';
 async function sessEmbedEp(durl, episode) {
   try {
     const r = await req.get(SESS_URL + '?u=' + encodeURIComponent(durl) + '&episode=' + encodeURIComponent(episode), {
-      headers: { 'User-Agent': UA, 'Accept': 'application/json' }, timeout: 30000,
+      headers: { 'User-Agent': UA, 'Accept': 'application/json' }, timeout: 12000,
     });
     const j = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
     if (j && j.ok && j.embed) return j.embed;
@@ -577,7 +586,7 @@ async function sessEmbedEp(durl, episode) {
 async function sessEmbedLine(durl, line) {
   try {
     const r = await req.get(SESS_URL + '?u=' + encodeURIComponent(durl) + '&line=' + encodeURIComponent(line), {
-      headers: { 'User-Agent': UA, 'Accept': 'application/json' }, timeout: 30000,
+      headers: { 'User-Agent': UA, 'Accept': 'application/json' }, timeout: 12000,
     });
     const j = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
     if (j && j.ok && j.embed) return j.embed;
@@ -681,7 +690,7 @@ const DD_CACHE = new Map();
 async function doodRelay(embed, durl) {
   try {
     const u = 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?mode=dood&u=' + encodeURIComponent(embed) + '&r=' + encodeURIComponent(durl || '');
-    const r = await req.get(u, { headers: { 'User-Agent': UA }, timeout: 25000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+    const r = await req.get(u, { headers: { 'User-Agent': UA }, timeout: 12000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
     const o = JSON.parse(String(r.data || '{}'));
     if (o && o.ok && o.mp4) return String(o.mp4);
     if (o && o.stage) DD_STAGE = 'RELAY_' + o.stage;
@@ -706,7 +715,7 @@ async function resolveDood(embed, durl) {
       let page = '';
       let fin = cand;
       for (let hop = 0; hop < 5; hop++) {
-        const r = await doodGet(url, durl || HOST + '/', ck, 8000);
+        const r = await doodGet(url, durl || HOST + '/', ck, 6000);
         ck = r.cookie;
         fin = url;
         if (r.status >= 300 && r.status < 400 && r.location) { url = new URL(r.location, url).href; continue; }
@@ -735,7 +744,7 @@ async function resolveDood(embed, durl) {
     for (let i = 0; i < 10; i++) rnd += chars.charAt(Math.floor(Math.random() * chars.length));
     const mp4 = base + rnd + '?token=' + m[2] + '&expiry=' + Date.now();
     try {
-      const pr = await req.get(mp4, { headers: { 'User-Agent': UA, 'Referer': origin + '/', 'Range': 'bytes=0-1023' }, timeout: 12000, responseType: 'arraybuffer', validateStatus: () => true });
+      const pr = await req.get(mp4, { headers: { 'User-Agent': UA, 'Referer': origin + '/', 'Range': 'bytes=0-1023' }, timeout: 8000, responseType: 'arraybuffer', validateStatus: () => true });
       if (pr.status === 403 || pr.status === 404) { DD_STAGE = 'PROBE_' + pr.status; return ''; }
     } catch (e) { /* 探活异常不否决 */ }
     return mp4;
@@ -849,7 +858,8 @@ async function play(reqIn) {
         }
       } catch (e) { DD_STAGE = (DD_STAGE || 'FAIL') + '+SNIFF_EXC'; }
       // 最后兜底：App 内置浏览器打开嵌页播（站内播放器）
-      const wresult = { parse: 1, jx: 0, url: embed, header: { 'User-Agent': UA, 'Referer': durl } };
+      const cm2 = String(embed || '').match(/\/e\/([A-Za-z0-9_-]+)/);
+      const wresult = { parse: 1, jx: 0, url: cm2 ? 'https://doodstream.com/e/' + cm2[1] : embed, header: { 'User-Agent': UA, 'Referer': durl } };
       if (subs && subs.length) wresult.subs = subs;
       return wresult;
     }
