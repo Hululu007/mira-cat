@@ -199,6 +199,62 @@ async function masterLines(master) {
   return lines;
 }
 const mintCache = new Map();
+
+// 跨源现解（照 SexTB 已验通路子）：本站 black.html 播放服务按出口封禁时，
+// 用番号去同族站（javct/javplayer/pubjav）经 f4-sess 现铸 F4 嵌页，再走 sextb-hls Worker /f4 出真实档位线。
+const SESS_URL = 'https://f4-sess-acme-a76e1.vercel.app/api/sess';
+const F4_WORKER = 'https://sextb-hls.li768435813.workers.dev';
+async function sessEmbedFast(u, line) {
+  try {
+    const r = await req.get(SESS_URL + '?u=' + encodeURIComponent(u) + '&line=' + encodeURIComponent(line), {
+      headers: { 'User-Agent': UA, 'Accept': 'application/json' }, timeout: 8000, responseType: 'text', validateStatus: () => true,
+    });
+    const j = JSON.parse(typeof r === 'string' ? r : String((r && r.data) || ''));
+    if (j && j.ok && j.embed) return j.embed;
+  } catch (e) { /* 落空 */ }
+  return '';
+}
+function codeVariants(code) {
+  const c = String(code || '').toLowerCase();
+  if (!c) return [];
+  const out = [c];
+  if (!/-rm$/.test(c)) out.push(c + '-rm');
+  return out;
+}
+async function crossLines(code, durl) {
+  const variants = codeVariants(code);
+  if (!variants.length) return [];
+  const details = [];
+  for (const v of variants) details.push('https://javct.net/v/' + v);
+  for (const v of variants) details.push('https://javplayer.org/v/' + v);
+  for (const v of variants) details.push('https://pubjav.com/play/' + v);
+  let embeds = (await Promise.all(details.map((du) => sessEmbedFast(du, 'F4')))).filter(Boolean);
+  embeds = [...new Set(embeds)];
+  const lines = [];
+  for (const em of embeds.slice(0, 2)) {
+    const wu = F4_WORKER + '/f4?u=' + encodeURIComponent(em) + '&r=' + encodeURIComponent(durl);
+    try {
+      const r = await req.get(wu, { headers: { 'User-Agent': UA }, timeout: 12000, responseType: 'text', validateStatus: () => true });
+      const mt = String((r && r.data) || '');
+      if (!r || r.status !== 200 || mt.indexOf('#EXTM3U') < 0) continue;
+      const ml = mt.split('\n');
+      const vars = [];
+      for (let i = 0; i < ml.length; i++) {
+        const mm = ml[i].match(/RESOLUTION=(\d+)x(\d+)/i);
+        const nl = (ml[i + 1] || '').trim();
+        if (nl && nl.charAt(0) !== '#') vars.push({ h: mm ? parseInt(mm[2], 10) : 0 });
+      }
+      if (vars.length) {
+        const hi = vars.filter((v) => v.h >= 720);
+        const use = hi.length ? hi : vars.slice().sort((a, b) => b.h - a.h).slice(0, 1);
+        use.sort((a, b) => b.h - a.h);
+        for (const v of use) lines.push([v.h ? v.h + 'p' : 'HLS', wu]);
+      } else lines.push(['HLS', wu]);
+      if (lines.length) break;
+    } catch (e) { /* 下一嵌页 */ }
+  }
+  return lines;
+}
 async function resolveDetail(durl) {
   const hit = mintCache.get(durl);
   if (hit && Date.now() - hit.ts < 120000) return hit.out;
@@ -226,8 +282,12 @@ async function resolveDetail(durl) {
         } else lines.push([name, u]);
       }
     }
-    if (!lines.length) lines.push(['站内播放', blackUrl]);
   }
+  const codeM = (title + ' ' + durl).match(/([A-Za-z]{2,6})[-_ ]?(\d{2,5})/);
+  const code = codeM ? (codeM[1] + '-' + codeM[2]).toLowerCase() : '';
+  const xl = code ? await crossLines(code, durl) : [];
+  if (xl.length) lines = xl.concat(lines.filter((l) => l[0] !== '站内播放'));
+  if (!lines.length && blackUrl) lines.push(['站内播放', blackUrl]);
   const out = { title, pic, lines, blackUrl };
   mintCache.set(durl, { ts: Date.now(), out });
   return out;
