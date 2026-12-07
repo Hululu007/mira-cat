@@ -1,0 +1,279 @@
+// ViralXXXPorn (py_viralxxxporn) — 2026-12-08 新增：KVS 站（viralxxxporn.com/zh）。
+// 结构（实测）：/zh/latest-updates/<p>/、/zh/most-popular/、/zh/top-rated/、
+// /zh/categories/<slug>/<p>/、/zh/models/<slug>/<p>/、搜索 /zh/search/<q>/<p>/。
+// 详情 flashvars：video_url（postfix _1080p 等）、video_alt_url*、event_reporting2 基档 mp4，
+// get_file 直链带 v-acctoken，Range 探活 206。线路按真实档位分线（1080p/720p/原画）。
+// 取数：直连→dfetch→jina HTML，按解析结果验收。
+import req from '../../util/req.js';
+
+const KEY = 'py_viralxxxporn';
+const NAME = 'ViralXXXPorn';
+const SITE = 'https://viralxxxporn.com';
+const ZH = SITE + '/zh';
+const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
+const DFETCH = 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=';
+
+const CATS = [
+  ['latest', '最新更新'],
+  ['popular', '热门'],
+  ['toprated', '高分'],
+  ['cats', '分类'],
+  ['models', '模特'],
+];
+
+function t(v) { return String(v == null ? '' : v).trim(); }
+function clean(s) {
+  return t(s).replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/\s+/g, ' ');
+}
+function enc(s) { return encodeURIComponent(s); }
+function absUrl(u) {
+  u = t(u).replace(/\\\//g, '/');
+  if (!u) return '';
+  if (u.startsWith('//')) return 'https:' + u;
+  if (/^https?:\/\//i.test(u)) return u;
+  if (u.startsWith('/')) return SITE + u;
+  return ZH + '/' + u;
+}
+
+async function fetchText(url, referer, jinaHtml) {
+  const headers = { 'User-Agent': UA, 'Accept': 'text/html,application/xhtml+xml,*/*;q=0.8', 'Accept-Language': 'zh-CN,zh;q=0.9' };
+  if (referer) headers.Referer = referer;
+  if (jinaHtml) headers['x-respond-with'] = 'html';
+  const r = await req.get(url, { headers, timeout: 20000, responseType: 'text' });
+  return typeof r === 'string' ? r : t(r && r.data != null ? r.data : r);
+}
+
+async function fetchParsed(url, parser) {
+  const legs = [
+    () => fetchText(url, ZH + '/'),
+    () => fetchText(DFETCH + enc(url), ''),
+    () => fetchText('https://r.jina.ai/' + url, '', true),
+  ];
+  let lastHtml = '';
+  let lastParsed = null;
+  for (let i = 0; i < legs.length; i++) {
+    let html = '';
+    try { html = await legs[i](); } catch (e) { html = ''; }
+    if (!html) continue;
+    lastHtml = html;
+    let parsed = null;
+    try { parsed = parser(html); } catch (e) { parsed = null; }
+    lastParsed = parsed;
+    const ok = Array.isArray(parsed) ? parsed.length > 0 : !!parsed;
+    if (ok) return { html, parsed };
+  }
+  return { html: lastHtml, parsed: lastParsed };
+}
+
+function parseCards(html) {
+  const list = [];
+  const seen = {};
+  const re = /<a\s+href="(https:\/\/viralxxxporn\.com\/zh\/video\/\d+\/[^"]+)"\s+title="([^"]*)"[^>]*>\s*<img[^>]+src="([^"]+)"/gi;
+  let m;
+  while ((m = re.exec(html)) !== null) {
+    const id = m[1];
+    if (seen[id]) continue;
+    seen[id] = true;
+    list.push({
+      vod_id: id,
+      vod_name: clean(m[2]) || 'ViralXXXPorn',
+      vod_pic: absUrl(m[3]),
+      vod_remarks: '',
+    });
+  }
+  if (!list.length) {
+    const re2 = /href="(https:\/\/viralxxxporn\.com\/zh\/video\/\d+\/[^"]+)"[^>]*>(?:\s*<img[^>]+src="([^"]+)")?/gi;
+    while ((m = re2.exec(html)) !== null) {
+      const id = m[1];
+      if (seen[id]) continue;
+      seen[id] = true;
+      list.push({ vod_id: id, vod_name: clean(id.split('/').filter(Boolean).pop().replace(/-/g, ' ')), vod_pic: absUrl(m[2] || ''), vod_remarks: '' });
+    }
+  }
+  return list;
+}
+
+function parsePagecount(html) {
+  let max = 1;
+  const re = /\/(?:latest-updates|most-popular|top-rated|categories\/[^/]+|models\/[^/]+|search\/[^/]+)\/(\d+)\//g;
+  let m;
+  while ((m = re.exec(html)) !== null) {
+    const n = parseInt(m[1], 10);
+    if (n > max && n < 100000) max = n;
+  }
+  return max;
+}
+
+// 分类/模特筛选卡：现取站方列表页（缓存 10 分钟）
+let filterCache = { ts: 0, cats: [], models: [] };
+async function loadFilters() {
+  if (Date.now() - filterCache.ts < 600000 && filterCache.cats.length) return filterCache;
+  const parseAnchors = (html, kind) => {
+    const out = [];
+    const seen = {};
+    const re = new RegExp('href="https://viralxxxporn\\.com/zh/' + kind + '/([^"/]+)/"[^>]*>([\\s\\S]{0,200}?)</a>', 'gi');
+    let m;
+    while ((m = re.exec(html)) !== null) {
+      const slug = m[1];
+      if (seen[slug]) continue;
+      seen[slug] = true;
+      const name = clean(m[2]).replace(/\s*\d[\d,]*\s*$/, '').replace(/\d+\s*(个)?视频.*$/, '').trim() || slug;
+      out.push({ name: name.slice(0, 40), value: slug });
+    }
+    return out;
+  };
+  const loadPaged = async (kind) => {
+    const all = [];
+    const seen = {};
+    for (let p = 1; p <= 12; p++) {
+      const { parsed } = await fetchParsed(ZH + '/' + kind + '/' + (p > 1 ? p + '/' : ''), (h) => parseAnchors(h, kind));
+      let added = 0;
+      for (const it of parsed || []) {
+        if (/^\d+$/.test(it.value) || seen[it.value]) continue;
+        seen[it.value] = true;
+        all.push(it);
+        added++;
+      }
+      if (!added) break;
+    }
+    return all;
+  };
+  try {
+    const cats = await loadPaged('categories');
+    const models = await loadPaged('models');
+    filterCache = { ts: Date.now(), cats: cats.slice(0, 200), models: models.slice(0, 200) };
+  } catch (e) { /* 保持旧缓存 */ }
+  return filterCache;
+}
+
+async function home(reqIn) {
+  const f = await loadFilters();
+  const classes = CATS.map(([id, name]) => ({ type_id: id, type_name: name }));
+  const filters = {};
+  if (f.cats.length) filters.cats = [{ key: 'cat', name: '分类', value: [{ n: '全部', v: '' }].concat(f.cats.map((c) => ({ n: c.name, v: c.value }))) }];
+  if (f.models.length) filters.models = [{ key: 'model', name: '模特', value: [{ n: '全部', v: '' }].concat(f.models.map((c) => ({ n: c.name, v: c.value }))) }];
+  return { class: classes, filters };
+}
+
+function listUrl(tid, page, filters) {
+  const p = page > 1 ? page + '/' : '';
+  if (tid === 'popular') return ZH + '/most-popular/' + p;
+  if (tid === 'toprated') return ZH + '/top-rated/' + p;
+  if (tid === 'cats') {
+    const v = t(filters.cat);
+    return v ? ZH + '/categories/' + v + '/' + p : ZH + '/latest-updates/' + p;
+  }
+  if (tid === 'models') {
+    const v = t(filters.model);
+    return v ? ZH + '/models/' + v + '/' + p : ZH + '/most-popular/' + p;
+  }
+  return ZH + '/latest-updates/' + p;
+}
+
+async function category(reqIn) {
+  const body = (reqIn && reqIn.body) || {};
+  const tid = t(body.id || 'latest');
+  const page = parseInt(body.page, 10) || 1;
+  const filters = body.filters || body.extend || {};
+  const url = listUrl(tid, page, filters);
+  const { html, parsed } = await fetchParsed(url, parseCards);
+  const list = parsed || [];
+  return { list, page, pagecount: Math.max(page, parsePagecount(html)), limit: 24, total: 0 };
+}
+
+async function search(reqIn) {
+  const body = (reqIn && reqIn.body) || {};
+  const wd = t(body.wd || body.keyword || '');
+  const page = parseInt(body.page, 10) || 1;
+  if (!wd) return { list: [], page, pagecount: 1, limit: 24, total: 0 };
+  const url = ZH + '/search/' + enc(wd) + '/' + (page > 1 ? page + '/' : '');
+  const { html, parsed } = await fetchParsed(url, parseCards);
+  return { list: parsed || [], page, pagecount: Math.max(page, parsePagecount(html)), limit: 24, total: 0 };
+}
+
+function fvVal(html, key) {
+  const m = html.match(new RegExp(key + ":\\s*'([^']*)'"));
+  return m ? m[1] : '';
+}
+
+async function detail(reqIn) {
+  const ids = Array.isArray(reqIn?.body?.id) ? reqIn.body.id : [reqIn?.body?.id];
+  const list = [];
+  for (const raw of ids.filter(Boolean)) {
+    let url = t(raw);
+    if (!/^https?:\/\//i.test(url)) url = absUrl(url);
+    const { html, parsed } = await fetchParsed(url, (h) => (h.includes('flashvars') ? h : null));
+    if (!html || !parsed) {
+      list.push({ vod_id: url, vod_name: 'ViralXXXPorn', vod_play_from: '原页', vod_play_url: '原页$' + url });
+      continue;
+    }
+    const name = clean(fvVal(html, 'video_title')) || clean((html.match(/<title>([^<]+)/i) || [])[1] || 'ViralXXXPorn');
+    const pic = absUrl(fvVal(html, 'preview_url') || (html.match(/property=["']og:image["'][^>]*content=["']([^"']+)/i) || [])[1] || '');
+    const cats = clean(fvVal(html, 'video_categories'));
+    const models = clean(fvVal(html, 'video_models'));
+    // 档位：video_url + video_alt_url* + event_reporting2 基档
+    const cands = [];
+    const pushU = (u) => { u = absUrl(u); if (u && /\.mp4/i.test(u) && !cands.includes(u)) cands.push(u); };
+    pushU(fvVal(html, 'video_url'));
+    for (let i = 1; i <= 4; i++) pushU(fvVal(html, 'video_alt_url' + (i === 1 ? '' : i)));
+    pushU(fvVal(html, 'event_reporting2'));
+    const lines = [];
+    const seenFile = {};
+    for (const u of cands) {
+      const fn = (u.match(/\/([^/]+\.mp4)/i) || [])[1] || u;
+      if (seenFile[fn]) continue;
+      seenFile[fn] = true;
+      const pm = u.match(/_(\d{3,4})p\.mp4/i);
+      const label = pm ? pm[1] + 'p' : '原画';
+      lines.push([label, u]);
+    }
+    lines.sort((a, b) => {
+      const ha = parseInt(a[0], 10) || 9999;
+      const hb = parseInt(b[0], 10) || 9999;
+      return hb - ha;
+    });
+    if (!lines.length) lines.push(['原页', url]);
+    list.push({
+      vod_id: url,
+      vod_name: name || 'ViralXXXPorn',
+      vod_pic: pic,
+      vod_actor: models,
+      vod_class: cats,
+      vod_remarks: '',
+      vod_content: cats,
+      vod_play_from: lines.map((l) => l[0]).join('$$$'),
+      vod_play_url: lines.map((l) => l[0] + '$' + l[1]).join('$$$'),
+    });
+  }
+  return { list };
+}
+
+async function play(reqIn) {
+  const body = (reqIn && reqIn.body) || {};
+  const id = t(body.id);
+  const headers = { 'User-Agent': UA, 'Referer': ZH + '/' };
+  if (/\.mp4/i.test(id)) {
+    try {
+      const r = await req.get(id, { headers: Object.assign({}, headers, { Range: 'bytes=0-1023' }), timeout: 8000, responseType: 'arraybuffer', validateStatus: () => true });
+      if (r && (r.status === 200 || r.status === 206)) return { parse: 0, url: id, header: headers };
+    } catch (e) { /* 探活失败仍交播放器 */ }
+    return { parse: 0, url: id, header: headers };
+  }
+  return { parse: 1, url: id, header: headers };
+}
+
+export default function createSpider() {
+  return {
+    meta: { key: KEY, name: NAME, type: 3 },
+    api: async (fastify) => {
+      fastify.post('/init', async () => ({}));
+      fastify.post('/home', home);
+      fastify.post('/category', category);
+      fastify.post('/detail', detail);
+      fastify.post('/play', play);
+      fastify.post('/search', search);
+    },
+  };
+}
