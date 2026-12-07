@@ -128,6 +128,9 @@ import tinyav from './spider/video/tinyav.js';
 
 import javxxx from './spider/video/py_javxxx.js';
 import viralxxxporn from './spider/video/py_viralxxxporn.js';
+import thothd from './spider/video/py_thothd.js';
+import camgirlfap from './spider/video/py_camgirlfap.js';
+import x1hub from './spider/video/py_x1hub.js';
 
 const spiders = [
     missav,
@@ -166,6 +169,7 @@ const spiders = [
     bigbuttshub,
     brazz,
     cableav,
+    camgirlfap,
     chaturbate,
     chengguo,
     chineseav,
@@ -244,6 +248,7 @@ const spiders = [
     siguaspw,
     stripchat,
     taiav,
+    thothd,
     tiktvod,
     tinyav,
     tojav,
@@ -251,6 +256,7 @@ const spiders = [
     ultra,
     uu_video,
     viralxxxporn,
+    x1hub,
     xingmengasmr,
     xnxx,
     xvideos,
