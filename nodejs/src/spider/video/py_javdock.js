@@ -487,15 +487,18 @@ async function detail(reqIn) {
   const tsLive = ((html || '').match(/data-ts-live="([^"]+)"/) || [])[1] || '';
   const tsId = ((html || '').match(/data-ts-id="([^"]+)"/) || [])[1] || '';
   let eps = [];
-  if (tsLive && tsId) {
-    // 先探 ep=1 拿集数
+  if (tsLive && tsId && slug) {
+    // 只探集数；集 id 用 slug|ep，播放时现铸（tapecontent 直链绑取播放页的出口 IP，
+    // 详情时铸的直链到播放时可能已失效/绑错出口——2026-12-08 真机「解析出 mp4 但播不了」根因）
     const sources = fme(tsId, tsLive, true);
     let epCount = 1;
     if (sources) {
       const resp = await postPlay(sources, 1, 'direct') || await postPlay(sources, 1, 'dfetch');
       if (resp && resp.eps) epCount = Math.min(12, Math.max(1, parseInt(resp.eps, 10) || 1));
     }
-    eps = await resolveEpisodes(tsLive, tsId, epCount);
+    for (let ep = 1; ep <= epCount; ep++) {
+      eps.push((epCount > 1 ? '第' + ep + '集' : 'MP4') + '$' + slug + '|' + ep);
+    }
   }
   if (!eps.length) eps = ['正片$' + durl];
   const vod = {
@@ -515,24 +518,79 @@ async function detail(reqIn) {
   return { list: [vod] };
 }
 
+// 手机出口现铸：播放页必须手机直连取（get_video 的 ip= 绑取播放页的出口），
+// 直链探活通才用直链；任一步失败落 jdplay 中转流（服务端同出口铸造+回媒体字节）
+async function mintPhoneFinal(slug, ep) {
+  const durl = HOST + '/zh/video/' + slug + '/';
+  const html = await getText(durl, ZH + '/');
+  const tsLive = ((html || '').match(/data-ts-live="([^"]+)"/) || [])[1] || '';
+  const tsId = ((html || '').match(/data-ts-id="([^"]+)"/) || [])[1] || '';
+  if (!tsLive || !tsId) return '';
+  const sources = fme(tsId, tsLive, true);
+  if (!sources) return '';
+  const resp = await postPlay(sources, ep, 'direct') || await postPlay(sources, ep, 'dfetch');
+  if (!resp || !resp.status) return '';
+  const candidates = [];
+  if (resp.data) candidates.push(resp.data);
+  if (resp.reserve) candidates.push(resp.reserve);
+  for (const enc of candidates) {
+    const purl = absUrl(fme(tsId, enc, false));
+    if (!/video\.javdock\.com/i.test(purl)) continue;
+    let phtml = '';
+    try { phtml = await reqText(purl, ZH + '/'); } catch (e) { phtml = ''; }
+    const blob = ((phtml || '').match(/data-config="([^"]+)"/) || [])[1] || '';
+    if (!blob) continue;
+    const cfg = configDecrypt(blob, purl);
+    if (!cfg || !cfg.src) continue;
+    let srcs = [];
+    try { srcs = JSON.parse(bytesToStr(b64ToBytes(String(cfg.src)))); } catch (e) { continue; }
+    let best = null;
+    for (const s of srcs) {
+      const file = String(s.file || '').replace(/\\\//g, '/');
+      if (!file) continue;
+      const h = parseInt(((String(s.label || '').match(/(\d{3,4})p/i) || [])[1] || '0'), 10);
+      if (!best || h > best.h) best = { file, h };
+    }
+    if (!best) continue;
+    const final = await resolveStreamtape(best.file, 'direct');
+    if (!/^https?:\/\//i.test(final)) continue;
+    const isHls = /\.m3u8(\?|$)/i.test(final);
+    const pref = isHls ? 'https://video.javdock.com/' : 'https://streamtape.com/';
+    try {
+      const pr = await req.get(final, {
+        headers: { 'User-Agent': UA, 'Referer': pref, 'Range': 'bytes=0-1023' },
+        timeout: 8000, responseType: 'arraybuffer', validateStatus: () => true,
+      });
+      if (pr && (pr.status === 200 || pr.status === 206)) return final;
+    } catch (e) { /* 探活失败落中转 */ }
+  }
+  return '';
+}
+
 async function play(reqIn) {
   const body = (reqIn && reqIn.body) || {};
   const id = String(body.id || '');
-  const subsP = subSearchAll(subNormKey(id)).catch(() => []);
   const headers = { 'User-Agent': UA, 'Referer': 'https://streamtape.com/' };
   let url = id;
-  if (/\/zh\/video\//.test(id)) {
-    // 集 id 是详情页（详情时解析失败）：现走整链
-    const html = await getText(id, ZH + '/');
-    const tsLive = ((html || '').match(/data-ts-live="([^"]+)"/) || [])[1] || '';
-    const tsId = ((html || '').match(/data-ts-id="([^"]+)"/) || [])[1] || '';
-    if (tsLive && tsId) {
-      const eps = await resolveEpisodes(tsLive, tsId, 1);
-      if (eps.length) url = eps[0].split('$')[1] || id;
+  let slug = '';
+  let ep = 1;
+  const mSlug = id.match(/^([A-Za-z0-9._-]+)\|(\d+)$/);
+  const mUrl = id.match(/\/video\/([^/]+)\//);
+  if (mSlug) { slug = mSlug[1]; ep = parseInt(mSlug[2], 10) || 1; }
+  else if (mUrl) { slug = mUrl[1]; ep = 1; }
+  const subKey = slug ? (HOST + '/zh/video/' + slug + '/') : subNormKey(id);
+  const subsP = subSearchAll(subKey).catch(() => []);
+  if (slug) {
+    url = await mintPhoneFinal(slug, ep);
+    if (!url) {
+      url = 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?mode=jdplay&u='
+        + encodeURIComponent(HOST + '/zh/video/' + slug + '/')
+        + '&slug=' + encodeURIComponent(slug) + '&ep=' + ep;
     }
   } else if (/streamtape\.com\/get_video/i.test(id)) {
-    url = await resolveStreamtape(id);
+    url = await resolveStreamtape(id, 'direct');
   }
+  if (/\.m3u8(\?|$)/i.test(url)) headers.Referer = 'https://video.javdock.com/';
   const res = { parse: 0, url, header: headers };
   return subAttach(res, subsP);
 }
