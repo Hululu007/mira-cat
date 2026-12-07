@@ -446,6 +446,61 @@ async function resolveFilemoon(link) {
   }
   return [];
 }
+// 2026-12-08: some posts embed Doodstream directly (no sauceplayer/VOE) or VidHide-family
+// players; resolve those too or detail comes back with no lines.
+async function resolveDood(embedUrl, durl) {
+  const origin = (embedUrl.match(/^(https?:\/\/[^/]+)/) || [])[1] || 'https://d000d.com';
+  const legs = [
+    () => fetchOnce(embedUrl, durl || SITE + '/'),
+    () => fetchOnce(DFETCH + encodeURIComponent(embedUrl), ''),
+  ];
+  for (const leg of legs) {
+    let html = '';
+    try { html = await leg(); } catch (e) { html = ''; }
+    if (!html || html.indexOf('pass_md5') < 0) continue;
+    const pm = html.match(/\/pass_md5\/([A-Za-z0-9-]+)\/([A-Za-z0-9]+)/) || html.match(/\/pass_md5\/([A-Za-z0-9-]+)/);
+    if (!pm) continue;
+    const token = pm[2] || (html.match(/token\s*=\s*['"]([A-Za-z0-9]+)['"]/) || [])[1] || (html.match(/token=([A-Za-z0-9]+)/) || [])[1] || '';
+    if (!token) continue;
+    const passUrl = origin + pm[0];
+    let base = '';
+    try { base = t(await fetchOnce(passUrl, embedUrl)); } catch (e) { base = ''; }
+    if (!/^https?:\/\//.test(base)) continue;
+    const finalUrl = base + token + '?token=' + token + '&expiry=' + Date.now();
+    const dims = await probeDims(finalUrl, origin + '/');
+    const w = dims ? dims.w : 0; const h = dims ? dims.h : 0;
+    return [{ label: h ? 'Dood ' + tierLabel(w, h) : 'Dood', url: finalUrl, referer: origin + '/', source: 'Dood', w, h, kbps: 0 }];
+  }
+  return [];
+}
+function unpackEval(html) {
+  const m = html.match(/eval\(function\(p,a,c,k,e,d\)\{[\s\S]*?\}\('([\s\S]*?)',(\d+),(\d+),'([^']*)'\.split\('\|'\)/);
+  if (!m) return '';
+  let p = m[1]; const a = parseInt(m[2], 10); const c = parseInt(m[3], 10); const k = m[4].split('|');
+  const e = (n) => (n < a ? '' : e(parseInt(n / a, 10))) + ((n % a) > 35 ? String.fromCharCode((n % a) + 29) : (n % a).toString(36));
+  for (let i = c - 1; i >= 0; i--) { if (k[i]) p = p.replace(new RegExp('\\b' + e(i) + '\\b', 'g'), k[i]); }
+  return p;
+}
+async function resolveVidhide(embedUrl, durl) {
+  const origin = (embedUrl.match(/^(https?:\/\/[^/]+)/) || [])[1] || SITE;
+  const legs = [
+    () => fetchOnce(embedUrl, durl || SITE + '/'),
+    () => fetchOnce(DFETCH + encodeURIComponent(embedUrl), ''),
+  ];
+  for (const leg of legs) {
+    let html = '';
+    try { html = await leg(); } catch (e) { html = ''; }
+    if (!html) continue;
+    let master = (html.match(/file\s*:\s*["'](https?:\/\/[^"']+\.m3u8[^"']*)["']/) || [])[1] || '';
+    if (!master) {
+      const un = unpackEval(html);
+      if (un) master = (un.match(/file\s*:\s*["'](https?:\/\/[^"']+\.m3u8[^"']*)["']/) || un.match(/(https?:\/\/[^\s"'<>\\]+\.m3u8[^\s"'<>\\]*)/) || [])[1] || '';
+    }
+    if (!master) master = (html.match(/(https?:\/\/[^\s"'<>\\]+\.m3u8[^\s"'<>\\]*)/) || [])[1] || '';
+    if (master) return hlsLines(master, origin + '/', 'VidHide');
+  }
+  return [];
+}
 function ssId(durl, label) { return 'SSPLAY:' + encodeURIComponent(durl) + '|' + encodeURIComponent(label); }
 const mintCache = new Map();
 async function resolveDetail(durl) {
@@ -457,11 +512,11 @@ async function resolveDetail(durl) {
   const pic = absUrl((html.match(/og:image" content="([^"]+)"/i) || [])[1] || '');
   const iframe = (html.match(/<iframe[^>]+src="([^"]*sauceplayer[^"]*)"/i) || [])[1] || '';
   const lines = [];
+  const embeds = [];
   if (iframe) {
     let emb = '';
     try { emb = await fetchOnce(iframe, durl); } catch (e) { emb = ''; }
     if (!emb || emb.indexOf('dataLink') < 0) { try { emb = await fetchOnce(DFETCH + encodeURIComponent(iframe), ''); } catch (e) { emb = ''; } }
-    const embeds = [];
     const dlM = emb.match(/let dataLink = (\{.*?\});/s);
     if (dlM) {
       try {
@@ -472,19 +527,37 @@ async function resolveDetail(durl) {
         }
       } catch (e) { /* skip */ }
     }
+  }
+  // direct iframes in the detail page (dood/vidhide/voe/byse families)
+  for (const m of html.matchAll(/<iframe[^>]+src="([^"]+)"/gi)) {
+    const u = m[1];
+    if (/sauceplayer\.co/i.test(u)) continue;
+    if (/d000d|doodstream|dood\./i.test(u)) embeds.push({ server: 'doodstream', link: u });
+    else if (/sauceplayer\.com\/embed|vidhide|streamwish|filelions|wishfast/i.test(u)) embeds.push({ server: 'vidhide', link: u });
+    else if (/voe\./i.test(u)) embeds.push({ server: 'voe', link: u });
+    else if (/byse|filemoon/i.test(u)) embeds.push({ server: 'filemoon', link: u });
+  }
+  if (embeds.length) {
     const voe = embeds.find((e) => /voe/i.test(e.server) || /voe\.sx/i.test(e.link));
     const fm = embeds.find((e) => /filemoon/i.test(e.server) || /byse/i.test(e.link));
+    const dood = embeds.find((e) => /dood/i.test(e.server) || /d000d|doodstream/i.test(e.link));
+    const vh = embeds.find((e) => /vidhide/i.test(e.server) || /sauceplayer\.com\/embed|vidhide|streamwish|filelions/i.test(e.link));
     const voePromise = voe ? (async () => {
       const master = await resolveVoe(voe.link);
       return master ? hlsLines(master, 'https://sauceplayer.co/', 'VOE') : [];
     })() : Promise.resolve([]);
     const fmPromise = fm ? resolveFilemoon(fm.link).catch(() => []) : Promise.resolve([]);
+    const doodPromise = dood ? resolveDood(dood.link, durl).catch(() => []) : Promise.resolve([]);
+    const vhPromise = vh ? resolveVidhide(vh.link, durl).catch(() => []) : Promise.resolve([]);
     const voeLines = await voePromise;
-    const fmWait = voeLines.length ? 6000 : 15000;
-    const fmLines = await Promise.race([fmPromise, new Promise((resolve) => setTimeout(() => resolve([]), fmWait))]);
-    const pair = [voeLines, fmLines];
+    const wait = voeLines.length ? 6000 : 15000;
+    const bounded = (p) => Promise.race([p, new Promise((resolve) => setTimeout(() => resolve([]), wait))]);
+    const [fmLines, doodLines, vhLines] = await Promise.all([bounded(fmPromise), bounded(doodPromise), bounded(vhPromise)]);
     const bestScore = (arr) => arr.reduce((m, x) => Math.max(m, (x.w || 0) * (x.h || 0) * 100000 + (x.kbps || 0)), 0);
-    const merged = bestScore(pair[1]) >= bestScore(pair[0]) ? pair[1].concat(pair[0]) : pair[0].concat(pair[1]);
+    const groups = [voeLines, fmLines, doodLines, vhLines].filter((g) => g.length)
+      .sort((a, b) => bestScore(b) - bestScore(a));
+    const merged = [];
+    for (const g of groups) for (const x of g) merged.push(x);
     for (const x of merged.slice(0, 8)) lines.push(x);
   }
   const out = { title, pic, lines };
