@@ -91,6 +91,7 @@ import py_bestjavporn from './spider/video/py_bestjavporn.js';
 import py_javhdporn from './spider/video/py_javhdporn.js';
 import py_kankux from './spider/video/py_kankux.js';
 import py_hornyleak from './spider/video/py_hornyleak.js';
+import py_watchfreejav from './spider/video/py_watchfreejav.js';
 import javportals from './spider/video/py_javportals.js';
 import javmit from './spider/video/py_javmit.js';
 import ipornbase from './spider/video/py_ipornbase.js';
@@ -223,6 +224,7 @@ const spiders = [
     javshujin,
     javtiful,
     javtubs,
+    py_watchfreejav,
     javxxx,
     jinguo,
     jptt,
