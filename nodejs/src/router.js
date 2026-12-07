@@ -90,6 +90,7 @@ import py_pornavhd from './spider/video/py_pornavhd.js';
 import py_bestjavporn from './spider/video/py_bestjavporn.js';
 import py_javhdporn from './spider/video/py_javhdporn.js';
 import py_kankux from './spider/video/py_kankux.js';
+import py_hornyleak from './spider/video/py_hornyleak.js';
 import javportals from './spider/video/py_javportals.js';
 import javmit from './spider/video/py_javmit.js';
 import ipornbase from './spider/video/py_ipornbase.js';
@@ -145,6 +146,7 @@ const spiders = [
     sextb,
     chigua51,
     av01,
+    py_hornyleak,
     javass,
     porno4k,
     lxtv5,
