@@ -598,29 +598,11 @@ async function detail(reqIn) {
         if (tiers.length) tierNames = tiers.map((x) => x.name);
       }
     } catch (e) { /* 回落默认两档 */ }
-    // 诊断（2026-12-07）：手机侧直连探清单+密钥+首分片，状态码写进 vod_remarks，截图可读。
-    let diagTxt = '探活:未跑';
-    try {
-      const pd2 = await apiCallAuth('/api/v2/home/user/video/play/url', { id: vodId });
-      if (pd2) {
-        const cdns2 = await getCdnList();
-        const p720 = absPlayUrl(pd2.p720Url || pd2.masterUrl || '', cdns2);
-        const pr = await req.get(p720, { headers: { 'User-Agent': UA, Referer: HOST + '/' }, timeout: 12000, validateStatus: () => true, responseType: 'text' });
-        const ptxt = typeof pr.data === 'string' ? pr.data : '';
-        let segSt = 0, keySt = 0;
-        const km = ptxt.match(/URI="([^"]+)"/);
-        if (km) { const kr = await req.get(km[1], { headers: { 'User-Agent': UA, Referer: HOST + '/' }, timeout: 8000, validateStatus: () => true, responseType: 'arraybuffer' }); keySt = kr.status; }
-        const segLine = ptxt.split(/\r?\n/).map((l) => l.trim()).find((l) => l && !l.startsWith('#'));
-        if (segLine) { const sr = await req.get(segLine, { headers: { 'User-Agent': UA, Referer: HOST + '/', Range: 'bytes=0-2047' }, timeout: 8000, validateStatus: () => true, responseType: 'arraybuffer' }); segSt = sr.status; }
-        diagTxt = `探活:清单${pr.status}/密钥${keySt}/分片${segSt}`;
-      }
-    } catch (e) { diagTxt = '探活:异常' + String((e && e.message) || e).slice(0, 30); }
     const vod = {
       vod_id: vodId,
       vod_name: data.title || '',
       vod_pic: data.thumb ? (signed.get(t(data.thumb)) || '') : '',
       vod_content: (data.content || '').replace(/<[^>]+>/g, '').trim(),
-      vod_remarks: diagTxt,
       vod_play_from: 'Uu视频',
       vod_play_url: tierNames.map((n) => `${n}$${vodId}@${n}`).join('#'),
     };
@@ -632,13 +614,16 @@ async function detail(reqIn) {
 
 // play/url 相对地址按 cdnId 拼 CDN（与 play 内口径一致）
 function absPlayUrl(relUrl, cdns) {
-  const rel = String(relUrl || '');
-  if (!rel) return '';
-  if (/^https?:\/\//i.test(rel)) return rel;
-  let cdnIdx = 0;
-  const cm = rel.match(/cdnId=(\d+)/);
-  if (cm) { const cid = parseInt(cm[1], 10); if (cid >= 0 && cid < cdns.length) cdnIdx = cid; }
-  return cdns[cdnIdx].replace(/\/$/, '') + rel;
+  const rel0 = String(relUrl || '');
+  if (!rel0) return '';
+  if (/^https?:\/\//i.test(rel0)) return rel0;
+  // 强制 fqu CDN（cdnId=2）：其余 CDN 分片走 jqsp 桶绑出口 IP，真机分片 403/密钥 503；
+  // fqu 分片走 jrsb 桶，中转跨调用实测 206（2026-12-07 真机诊断坐实）。
+  const rel = rel0.replace(/cdnId=\d+/, 'cdnId=2');
+  let base = '';
+  for (const c of cdns || []) { if (String(c).indexOf('fquauf') >= 0) { base = String(c); break; } }
+  if (!base) base = 'https://fqu.fquauf.com:51666';
+  return base.replace(/\/$/, '') + rel;
 }
 
 // 读主清单枚举真实档位：手机侧直连（带 Referer），直连失败走中转读清单。
@@ -678,6 +663,33 @@ async function fetchMasterTiers(masterUrl) {
   }
   tiers.sort((a, b) => b.h - a.h);
   return tiers;
+}
+
+
+// 线路合一（2026-12-07）：手机侧直连探清单+密钥+首分片，通走直连，不通落中转全链。
+async function uuRoutePlay(variant) {
+  let direct = false;
+  try {
+    const pr = await req.get(variant, { headers: { 'User-Agent': UA, Referer: HOST + '/' }, timeout: 12000, validateStatus: () => true, responseType: 'text' });
+    const ptxt = typeof pr.data === 'string' ? pr.data : '';
+    if (ptxt.includes('#EXTM3U')) {
+      const segLine = ptxt.split(/\r?\n/).map((l) => l.trim()).find((l) => l && !l.startsWith('#'));
+      const km = ptxt.match(/URI="([^"]+)"/);
+      let keyOk = true;
+      if (km) {
+        const kurl = new URL(km[1], variant).href;
+        const kr = await req.get(kurl, { headers: { 'User-Agent': UA, Referer: HOST + '/' }, timeout: 8000, validateStatus: () => true, responseType: 'arraybuffer' });
+        keyOk = kr.status === 200;
+      }
+      if (segLine && keyOk) {
+        const surl = new URL(segLine, variant).href;
+        const sr = await req.get(surl, { headers: { 'User-Agent': UA, Referer: HOST + '/', Range: 'bytes=0-2047' }, timeout: 8000, validateStatus: () => true, responseType: 'arraybuffer' });
+        direct = sr.status === 200 || sr.status === 206;
+      }
+    }
+  } catch (e) {}
+  if (direct) return { parse: 0, url: variant, header: { Referer: HOST + '/', 'User-Agent': UA } };
+  return { parse: 0, url: RELAY_UU + encodeURIComponent(variant), header: { 'User-Agent': UA } };
 }
 
 async function play(reqIn) {
@@ -720,22 +732,17 @@ async function play(reqIn) {
       if (tiers1.length) {
         const wantH = quality ? parseInt(quality, 10) : 0;
         const pick = tiers1.find((x) => x.h === wantH) || tiers1[0];
-        return subAttach({ parse: 0, url: pick.url, header: { Referer: HOST + '/', 'User-Agent': UA } }, subsP);
+        const routed = await uuRoutePlay(pick.url);
+        return subAttach(routed, subsP);
       }
       if (quality === '720p') relUrl = playData.p720Url || playData.masterUrl || playData.p480Url || '';
       else if (quality === '480p') relUrl = playData.p480Url || playData.masterUrl || playData.p720Url || '';
       else relUrl = playData.masterUrl || playData.p720Url || playData.p480Url || '';
       if (relUrl) {
         const cdns = await getCdnList();
-        // cdnId 提示用哪个 CDN；默认用第一个
-        let cdnIdx = 0;
-        const cdnIdMatch = String(relUrl).match(/cdnId=(\d+)/);
-        if (cdnIdMatch) {
-          const cid = parseInt(cdnIdMatch[1], 10);
-          if (cid >= 0 && cid < cdns.length) cdnIdx = cid;
-        }
-        const fullUrl = cdns[cdnIdx].replace(/\/$/, '') + relUrl;
-        return subAttach({ parse: 0, url: fullUrl, header: { Referer: HOST + '/', 'User-Agent': UA } }, subsP);
+        const fullUrl = absPlayUrl(relUrl, cdns);
+        const routed = await uuRoutePlay(fullUrl);
+        return subAttach(routed, subsP);
       }
     }
   } catch (e) {
