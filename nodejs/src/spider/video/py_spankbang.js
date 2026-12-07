@@ -8,17 +8,31 @@ import req from '../../util/req.js';
 const HOSTS = ['https://spankbang.party', 'https://spankbang.com'];
 const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
 const DFETCH = 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=';
+const SBFETCH = 'https://sb-fetch-v6jdir8f.edgeone.dev/api/fetch?u=';
+const SITEFETCH = 'https://site-fetch.li768435813.workers.dev/?u=';
+// 分类卡片 = 站方 /tags 页 Top Tags 97 个（2026-12-08 浏览器实测核验，全部出列表）
 const TAGS = [
-  ['日本无码', 'japanese+uncensored'], ['日本', 'japanese'], ['亚洲', 'asian'], ['肛交', 'anal'],
-  ['业余', 'amateur'], ['MILF', 'milf'], ['大屁股', 'big+ass'], ['巨乳', 'big+tits'],
-  ['口交', 'blowjob'], ['中出', 'creampie'], ['女同', 'lesbian'], ['三人行', 'threesome'],
-  ['BBW', 'bbw'], ['拉丁', 'latina'], ['黑人', 'ebony'], ['Cosplay', 'cosplay'],
-  ['POV', 'pov'], ['按摩', 'massage'], ['公共', 'public'], ['偷窥', 'voyeur'],
-  ['OnlyFans', 'onlyfans'], ['泄漏', 'leaked'], ['自拍', 'homemade'], ['熟女', 'mature'],
-  ['人妻', 'wife'], ['女友', 'girlfriend'], ['护士', 'nurse'], ['女仆', 'maid'],
-  ['教师', 'teacher'], ['办公室', 'office'], ['健身房', 'gym'], ['淋浴', 'shower'],
-  ['泳池', 'pool'], ['海滩', 'beach'], ['纹身', 'tattoo'], ['红发', 'redhead'],
-  ['金发', 'blonde'], ['娇小', 'petite'], ['丰满', 'curvy'], ['BDSM', 'bdsm'],
+  ['日本无码', 'japanese+uncensored'], ['JAV无码', 'jav+uncensored'], ['无码', 'uncensored'], ['JAV', 'jav'],
+  ['日本', 'japanese'], ['中文', 'chinese'], ['亚洲', 'asian'], ['韩国', 'korean'], ['韩国BJ', 'korean+bj'],
+  ['FC2', 'fc2'], ['FC2PPV', 'fc2ppv'], ['官方', 'official'], ['4K', '4k'], ['OnlyFans', 'onlyfans'],
+  ['泄漏', 'leaked'], ['大屁股', 'big+ass'], ['巨乳', 'big+tits'], ['大屌', 'big+dick'], ['PAWG', 'pawg'],
+  ['肛交', 'anal'], ['口交', 'blowjob'], ['深喉', 'deep+throat'], ['中出', 'creampie'], ['射精', 'cumshot'],
+  ['手淫', 'masturbation'], ['舔', 'licking'], ['足交', 'footjob'], ['恋足', 'feet'], ['足崇拜', 'foot+worship'],
+  ['女同', 'lesbian'], ['三人行', 'threesome'], ['群交', 'groupsex'], ['双插', 'dp'], ['轮奸', 'gangbang'],
+  ['业余', 'amateur'], ['自拍', 'homemade'], ['POV', 'pov'], ['直播', 'cam'], ['偷窥', 'voyeur'], ['公共', 'public'],
+  ['MILF', 'milf'], ['熟女', 'mature'], ['妈妈', 'mom'], ['人妻', 'wife'], ['女友', 'girlfriend'],
+  ['BBW', 'bbw'], ['丰满', 'curvy'], ['娇小', 'petite'], ['金发', 'blonde'], ['红发', 'redhead'], ['黑发', 'brunette'],
+  ['黑人', 'ebony'], ['BBC', 'bbc'], ['Blacked', 'blacked'], ['跨种族', 'interracial'], ['拉丁', 'latina'],
+  ['印度', 'indian'], ['俄罗斯', 'russian'], ['AMWF', 'amwf'], ['Cosplay', 'cosplay'], ['JK', 'jk'],
+  ['护士', 'nurse'], ['女仆', 'maid'], ['教师', 'teacher'], ['按摩', 'massage'], ['健身', 'yoga'],
+  ['纹身', 'tattoo'], ['内衣', 'lingerie'], ['丝袜', 'stockings'], ['BDSM', 'bdsm'], ['束缚', 'bondage'],
+  ['恋物', 'fetish'], ['女王', 'femdom'], ['拳交', 'fisting'], ['绿帽', 'cuckold'], ['粗暴', 'rough'],
+  ['催眠', 'mind+control'], ['JOI', 'joi'], ['ASMR', 'asmr'], ['动漫', 'anime'], ['Hentai', 'hentai'],
+  ['Hentai动漫', 'hentai+anime'], ['Eroge', 'eroge'], ['3D', '3d'], ['HMV', 'hmv'], ['合集', 'compilation'],
+  ['试镜', 'casting'], ['硬核', 'hardcore'], ['潮吹', 'squirting'], ['阴部', 'pussy'], ['扭臀', 'twerk'],
+  ['复古', 'vintage'], ['YouTuber', 'youtuber'], ['Xvideos', 'xvideos'],
+  ['Angela White', 'angela+white'], ['Ava Addams', 'ava+addams'], ['Lana Rhoades', 'lana+rhoades'],
+  ['Riley Reid', 'riley+reid'], ['Sunny Leone', 'sunny+leone'], ['Pornstar', 'pornstar'], ['Babe', 'babe'],
 ];
 
 function t(v) { return String(v == null ? '' : v).trim(); }
@@ -40,6 +54,8 @@ async function fetchParsed(path, parser) {
     const url = host + path;
     const legs = [
       () => fetchOnce(url, host + '/'),
+      () => fetchOnce(SBFETCH + encodeURIComponent(url), ''),
+      () => fetchOnce(SITEFETCH + encodeURIComponent(url), ''),
       () => fetchOnce(DFETCH + encodeURIComponent(url), ''),
       () => fetchOnce('https://r.jina.ai/' + url, '', true),
     ];
@@ -79,7 +95,12 @@ function listPath(id, page, filters) {
   if (id === 'cats') return '/s/' + (t(filters.tag) || 'japanese+uncensored') + '/' + p;
   if (id === 'popular') return '/most_popular/' + p;
   if (id === 'trending') return '/trending_videos/' + p;
-  if (id === 'jav') return '/category/japanese+uncensored/' + p;
+  if (id === 'jav') return '/s/japanese+uncensored/' + p;
+  if (id === 'javunc') return '/s/jav+uncensored/' + p;
+  if (id === 'unc') return '/s/uncensored/' + p;
+  if (id === 'chinese') return '/s/chinese/' + p;
+  if (id === 'official') return '/s/official/' + p;
+  if (id === 'fourk') return '/s/4k/' + p;
   return '/new_videos/' + p;
 }
 function parseStreamData(html) {
@@ -119,6 +140,23 @@ function parseStreamData(html) {
   }
   return lines;
 }
+async function streamkeyLines(key, durl) {
+  const body = 'id=' + encodeURIComponent(key) + '&data=0';
+  const heads = { 'User-Agent': UA, Referer: durl, 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/x-www-form-urlencoded' };
+  const tries = [
+    async () => { const r = await req.post('https://spankbang.com/api/videos/stream', body, { headers: heads, timeout: 15000, responseType: 'text' }); return String((r && r.data) || ''); },
+    async () => { const r = await req.post('https://spankbang.party/api/videos/stream', body, { headers: heads, timeout: 15000, responseType: 'text' }); return String((r && r.data) || ''); },
+    async () => { const r = await req.post(DFETCH + encodeURIComponent('https://spankbang.com/api/videos/stream'), body, { headers: heads, timeout: 15000, responseType: 'text' }); return String((r && r.data) || ''); },
+  ];
+  for (const tr of tries) {
+    try {
+      const txt = await tr();
+      const lines = parseStreamData(txt);
+      if (lines.length) return lines;
+    } catch (e) { /* 下一腿 */ }
+  }
+  return [];
+}
 const mintCache = new Map();
 async function resolveDetail(durl) {
   const hit = mintCache.get(durl);
@@ -131,14 +169,14 @@ async function resolveDetail(durl) {
   let lines = parseStreamData(html);
   if (!lines.length) {
     const key = (html.match(/data-streamkey="([^"]+)"/) || [])[1] || '';
-    if (key) {
-      try {
-        const r = await req.get('https://spankbang.com/api/videos/stream', {
-          headers: { 'User-Agent': UA, Referer: durl, 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/x-www-form-urlencoded' },
-          timeout: 15000, responseType: 'text',
-        });
-        lines = parseStreamData(String((r && r.data) || ''));
-      } catch (e) { /* API 落空 */ }
+    if (key) lines = await streamkeyLines(key, durl);
+  }
+  if (!lines.length) {
+    // 嵌入页兜底：/{code}/embed/ 结构最简，部分出口可通
+    const codeM = path.match(/^\/([a-z0-9]+)\/video\//i);
+    if (codeM) {
+      const ehtml = await fetchParsed('/' + codeM[1] + '/embed/', (h) => (h.indexOf('stream_data') >= 0 || h.indexOf('stream_url_') >= 0 ? h : null));
+      if (ehtml) lines = parseStreamData(ehtml);
     }
   }
   const out = { title, pic, lines };
@@ -162,10 +200,15 @@ export default function createSpider() {
           { type_id: 'popular', type_name: '热门' },
           { type_id: 'trending', type_name: '趋势' },
           { type_id: 'jav', type_name: '日本无码' },
+          { type_id: 'javunc', type_name: 'JAV无码' },
+          { type_id: 'unc', type_name: '无码' },
+          { type_id: 'chinese', type_name: '中文' },
+          { type_id: 'official', type_name: '官方' },
+          { type_id: 'fourk', type_name: '4K' },
           { type_id: 'cats', type_name: '分类' },
         ],
         filters: {
-          cats: [{ key: 'tag', name: '分类', value: TAGS.map((x) => ({ name: x[0], value: x[1] })) }],
+          cats: [{ key: 'tag', name: '分类', value: [{ n: '全部', v: '' }].concat(TAGS.map((x) => ({ n: x[0], v: x[1] }))) }],
         },
       }));
       fastify.post('/category', async (reqIn) => {
@@ -181,9 +224,11 @@ export default function createSpider() {
         const durl = String(body.id || '');
         const info = await resolveDetail(durl);
         if (!info) {
-          return { list: [{ vod_id: durl, vod_name: 'SpankBang', vod_play_from: '原页', vod_play_url: '原页$' + durl }] };
+          const slugName = clean(durl.split('/video/').pop().replace(/\+/g, ' ')) || 'SpankBang';
+          return { list: [{ vod_id: durl, vod_name: slugName, vod_play_from: '', vod_play_url: '' }] };
         }
-        const lines = info.lines.length ? subAttachLines(info.lines, durl, info.title) : [['原页', durl]];
+        const shellLines = info.lines.map((l) => [l[0], 'SB:' + durl + '@@' + l[0]]);
+        const lines = info.lines.length ? subAttachLines(shellLines, durl, info.title) : [];
         return {
           list: [{
             vod_id: durl,
@@ -196,8 +241,17 @@ export default function createSpider() {
       });
       fastify.post('/play', async (reqIn) => {
         const body = (reqIn && reqIn.body) || {};
-        const id = String(body.id || '');
+        let id = String(body.id || '');
         const header = { 'User-Agent': UA, Referer: 'https://spankbang.party/' };
+        if (id.indexOf('SB:') === 0) {
+          const rest = id.slice(3);
+          const at = rest.lastIndexOf('@@');
+          const durl = at > 0 ? rest.slice(0, at) : rest;
+          const want = at > 0 ? rest.slice(at + 2) : '';
+          const info = await resolveDetail(durl);
+          const hit = info && (info.lines.find((l) => l[0] === want) || info.lines[0]);
+          if (hit) id = hit[1];
+        }
         if (/\.m3u8|\.mp4/.test(id)) {
           const subsP = subSearchAll(id).catch(() => []);
           return subAttach({ parse: 0, url: id, header }, subsP);
