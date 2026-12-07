@@ -89,6 +89,7 @@ import py_saucesenpai from './spider/video/py_saucesenpai.js';
 import py_pornavhd from './spider/video/py_pornavhd.js';
 import py_bestjavporn from './spider/video/py_bestjavporn.js';
 import py_javhdporn from './spider/video/py_javhdporn.js';
+import py_kankux from './spider/video/py_kankux.js';
 import javportals from './spider/video/py_javportals.js';
 import javmit from './spider/video/py_javmit.js';
 import ipornbase from './spider/video/py_ipornbase.js';
@@ -224,6 +225,7 @@ const spiders = [
     jinguo,
     jptt,
     juheduanju,
+    py_kankux,
     kanav,
     kissjav,
     koreanbj,
