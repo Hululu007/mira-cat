@@ -86,7 +86,7 @@ function parseActors(html) {
 async function loadActors() {
   const all = [];
   const seen = {};
-  for (let p = 1; p <= 4; p++) {
+  for (let p = 1; p <= 8; p++) {
     const terms = await fetchParsed(SITE + '/' + (p > 1 ? 'page/' + p + '/' : ''), parseActors);
     let added = 0;
     for (const it of terms || []) { if (seen[it.value]) continue; seen[it.value] = true; all.push(it); added++; }
@@ -160,9 +160,15 @@ function spsHeight(buf) {
 }
 async function probeSegHeight(variantUrl) {
   try {
-    const vr = await req.get(variantUrl, { headers: { 'User-Agent': UA, Referer: PLAYER_ORIGIN + '/' }, timeout: 10000, responseType: 'text', validateStatus: () => true });
-    const vt = String((vr && vr.data) || '');
-    if (!vr || vr.status !== 200) return 0;
+    let vt = '';
+    for (const vu of [DFETCH + encodeURIComponent(variantUrl), variantUrl]) {
+      try {
+        const vr = await req.get(vu, { headers: { 'User-Agent': UA, Referer: PLAYER_ORIGIN + '/' }, timeout: 10000, responseType: 'text', validateStatus: () => true });
+        const tx = String((vr && vr.data) || '');
+        if (vr && vr.status === 200 && tx.indexOf('#EXTM3U') >= 0) { vt = tx; break; }
+      } catch (e) { /* 下一腿 */ }
+    }
+    if (!vt) return 0;
     const seg = vt.split('\n').map((x) => x.trim()).find((x) => x && x.charAt(0) !== '#');
     if (!seg) return 0;
     const sr = await req.get(new URL(seg, variantUrl).href, { headers: { 'User-Agent': UA, Referer: PLAYER_ORIGIN + '/', Range: 'bytes=0-65535' }, timeout: 10000, responseType: 'arraybuffer', validateStatus: () => true });
@@ -182,19 +188,31 @@ async function resolveDetail(durl) {
   const lines = [];
   if (code) {
     let info = null;
-    try {
-      const r = await req.get('https://embedorigin.cc/app/v1/play/' + code + '?embed=1&ref=' + encodeURIComponent(PLAYER_ORIGIN + '/e/' + code), {
-        headers: { 'User-Agent': UA, Referer: PLAYER_ORIGIN + '/', Origin: PLAYER_ORIGIN }, timeout: 20000, responseType: 'text',
-      });
-      info = JSON.parse(typeof r === 'string' ? r : String((r && r.data) || ''));
-    } catch (e) { info = null; }
+    const playUrl = 'https://embedorigin.cc/app/v1/play/' + code + '?embed=1&ref=' + encodeURIComponent(PLAYER_ORIGIN + '/e/' + code);
+    const apiLegs = [
+      () => req.get(DFETCH + encodeURIComponent(playUrl), { headers: { 'User-Agent': UA }, timeout: 20000, responseType: 'text' }),
+      () => req.get(playUrl, { headers: { 'User-Agent': UA, Referer: PLAYER_ORIGIN + '/', Origin: PLAYER_ORIGIN }, timeout: 20000, responseType: 'text' }),
+    ];
+    for (const leg of apiLegs) {
+      try {
+        const r = await leg();
+        const parsed = JSON.parse(typeof r === 'string' ? r : String((r && r.data) || ''));
+        if (parsed && (parsed.hls || parsed.mp4)) { info = parsed; break; }
+      } catch (e) { /* 下一腿 */ }
+    }
     if (info && info.hls) {
       const master = info.hls;
       const vars = [];
       try {
-        const mr = await req.get(master, { headers: { 'User-Agent': UA, Referer: PLAYER_ORIGIN + '/' }, timeout: 10000, responseType: 'text', validateStatus: () => true });
-        const mt = String((mr && mr.data) || '');
-        if (mr && mr.status === 200 && mt.indexOf('#EXTM3U') >= 0) {
+        let mt = '';
+        for (const mu of [DFETCH + encodeURIComponent(master), master]) {
+          try {
+            const mr = await req.get(mu, { headers: { 'User-Agent': UA, Referer: PLAYER_ORIGIN + '/' }, timeout: 10000, responseType: 'text', validateStatus: () => true });
+            const tx = String((mr && mr.data) || '');
+            if (mr && mr.status === 200 && tx.indexOf('#EXTM3U') >= 0) { mt = tx; break; }
+          } catch (e) { /* 下一腿 */ }
+        }
+        if (mt) {
           const ml = mt.split('\n');
           for (let i = 0; i < ml.length; i++) {
             const mm = ml[i].match(/RESOLUTION=(\d+)x(\d+)/i);
@@ -248,6 +266,7 @@ export default function createSpider() {
               { name: 'Onlyfans', value: 'onlyfans' },
               { name: 'Twitter', value: 'twitter' },
               { name: 'FC2 PPV', value: 'fc2' },
+              { name: 'MyFans', value: 'myfans' },
             ] }],
             actors: [{ key: 'actor', name: '演员', value: actors.length ? actors : [{ name: 'retsu_dao', value: 'retsu_dao' }] }],
           },
