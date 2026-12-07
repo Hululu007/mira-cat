@@ -375,7 +375,12 @@ export default function createSpider() {
         const body = (reqIn && reqIn.body) || {};
         const id = String(body.id || '');
         const header = { 'User-Agent': UA, Referer: SITE + '/' };
-        if (/\.m3u8|\.mp4/.test(id)) {
+        // 跨源 F4 线是 Worker /p 地址（变体清单为 index.txt），不带 .m3u8 后缀，
+        // 媒体判定不能只看后缀（旧判定漏检 → 字幕搜索根本没跑）。已登记的集 id
+        // （black 嵌页与详情页除外）一律按直出线处理并挂字幕。
+        const isEmbedPage = /black\.html/.test(id) || (id.indexOf(SITE) === 0 && /\/video\//.test(id));
+        const isMedia = !isEmbedPage && (/\.m3u8|\.mp4|\/p\?u=|\/f4\?u=|sextb-hls|f4splay/i.test(id) || subNameCache.has(subNormKey(id)));
+        if (isMedia) {
           const subsP = subSearchAll(id).catch(() => []);
           return subAttach({ parse: 0, url: id, header }, subsP);
         }
