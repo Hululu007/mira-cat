@@ -1,8 +1,10 @@
 import req from '../../util/req.js';
 
 // ssis1 (py_ssis1) — ssis1.cc（JAV 分享站，整页 XOR 加密，密钥在页面内）
-// 2026-12-08 新增：最新 + 分类筛选卡（/genres 共 42 类，现取）；
-// 详情 data-video-url 直出 m3u8，探真实高度标线；有番号标题挂字幕聚合。
+// 2026-12-08 新增：最新 + 分类筛选卡（/genres 现取）；
+// 2026-12-08 修：顶级分类扩为最新 + 站方导航 8 个真专题（中文字幕/亚洲无码/亚洲有码/日本精品/
+// 女优系列/巨乳美乳/制服丝袜/欧美精品）+ 分类（全部 36 个专题筛选卡，按视频数降序）；
+// 详情 data-video-url 直出 m3u8，master 拆档 SPS 实测标线；有番号标题挂字幕聚合。
 
 const SITE = 'https://ssis1.cc';
 const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
@@ -36,7 +38,7 @@ async function fetchOnce(url, referer, jinaHtml) {
   const headers = { 'User-Agent': UA, 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'zh-CN,zh;q=0.9' };
   if (referer) headers.Referer = referer;
   if (jinaHtml) headers['x-respond-with'] = 'html';
-  const r = await req.get(url, { headers, timeout: 25000, responseType: 'text' });
+  const r = await req.get(url, { headers, timeout: 8000, responseType: 'text' });
   return decryptPage(typeof r === 'string' ? r : String((r && r.data) || ''));
 }
 async function fetchParsed(url, parser) {
@@ -76,17 +78,31 @@ function parseCards(html) {
   return list;
 }
 function parseCats(html) {
-  const out = [];
-  const seen = {};
-  const re = /href="(\/topic\?id=\d+)"[^>]*>\s*<span class="iw-cat-name">([^<]+)<\/span>/gi;
+  const byId = {};
+  const re = /href="(\/topic\?id=(\d+))"[^>]*>([\s\S]{0,300}?)<\/a>/gi;
   let m;
   while ((m = re.exec(html)) !== null) {
-    if (seen[m[1]]) continue;
-    seen[m[1]] = true;
-    out.push({ name: clean(m[2]), value: m[1] });
+    const id = m[2];
+    const inner = m[3];
+    const nm = (inner.match(/iw-cat-name">([^<]+)</) || [])[1] || clean(inner).split(/\s*共\s*\d/)[0];
+    const name = clean(nm);
+    if (!name) continue;
+    const cnt = parseInt((clean(inner).match(/共\s*(\d+)\s*个/) || [])[1] || '', 10) || 0;
+    if (!byId[id] || cnt > byId[id].cnt) byId[id] = { name, value: m[1], cnt };
   }
-  return out;
+  return Object.keys(byId).map((k) => byId[k]).sort((a, b) => b.cnt - a.cnt)
+    .map((x) => ({ name: x.name, value: x.value }));
 }
+const TOPICS = [
+  { id: 't14', name: '中文字幕', topic: 14 },
+  { id: 't18', name: '亚洲无码', topic: 18 },
+  { id: 't11', name: '亚洲有码', topic: 11 },
+  { id: 't6', name: '日本精品', topic: 6 },
+  { id: 't5', name: '女优系列', topic: 5 },
+  { id: 't7', name: '巨乳美乳', topic: 7 },
+  { id: 't40', name: '制服丝袜', topic: 40 },
+  { id: 't15', name: '欧美精品', topic: 15 },
+];
 let catCache = null;
 async function loadCats() {
   if (catCache && Date.now() - catCache.ts < 600000) return catCache.data;
@@ -94,60 +110,135 @@ async function loadCats() {
   catCache = { ts: Date.now(), data: cats || [] };
   return catCache.data;
 }
-function spsHeight(buf) {
+function BitReader(bytes) { this.b = bytes; this.pos = 0; }
+BitReader.prototype.bit = function () { const byte = this.b[this.pos >> 3] || 0; const v = (byte >> (7 - (this.pos & 7))) & 1; this.pos++; return v; };
+BitReader.prototype.u = function (n) { let v = 0; for (let i = 0; i < n; i++) v = (v << 1) | this.bit(); return v; };
+BitReader.prototype.ue = function () { let z = 0; while (z < 32 && this.bit() === 0) z++; return (1 << z) - 1 + this.u(z); };
+BitReader.prototype.se = function () { const v = this.ue(); return (v & 1) ? (v + 1) >> 1 : -(v >> 1); };
+function parseSps(rbsp) {
   try {
-    const b = new Uint8Array(buf);
-    let txt = '';
-    for (let i = 0; i < Math.min(b.length, 4096); i++) txt += String.fromCharCode(b[i]);
-    const idx = txt.indexOf('avcC');
-    if (idx < 0) return 0;
-    const spsLen = (b[idx + 11] << 8) | b[idx + 12];
-    const sps = b.slice(idx + 13, idx + 13 + spsLen);
-    let pos = 0;
-    const bit = () => { const v = (sps[pos >> 3] >> (7 - (pos & 7))) & 1; pos++; return v; };
-    const ue = () => { let z = 0; while (!bit()) z++; let v = 1; for (let i = 0; i < z; i++) v = (v << 1) | bit(); return v - 1; };
-    const se = () => { const v = ue(); return (v & 1) ? (v + 1) / 2 : -v / 2; };
-    pos = 8;
-    ue(); ue(); ue();
-    const profile = sps[1];
-    if ([100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135].includes(profile)) {
-      const chroma = ue();
-      if (chroma === 3) bit();
-      ue(); ue(); bit();
-      if (bit()) { const n = chroma !== 3 ? 8 : 12; for (let i2 = 0; i2 < n; i2++) { if (bit()) { const size = i2 < 6 ? 16 : 64; let last = 8, next = 8; for (let j = 0; j < size; j++) { if (next) { const d = se(); next = (last + d + 256) % 256; } last = next || last; } } } }
+    if (!rbsp || rbsp.length < 4) return null;
+    const br = new BitReader(rbsp);
+    const profile = br.u(8); if (!profile) return null;
+    br.u(8); br.u(8); br.ue();
+    let chroma = 1; let separate = 0;
+    if ([100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135].indexOf(profile) >= 0) {
+      chroma = br.ue(); if (chroma === 3) separate = br.bit();
+      br.ue(); br.ue(); br.bit();
+      if (br.bit()) {
+        const count = chroma !== 3 ? 8 : 12;
+        for (let i = 0; i < count; i++) if (br.bit()) { const size = i < 6 ? 16 : 64; let last = 8; let next = 8; for (let j = 0; j < size; j++) { if (next) { const d = br.se(); next = (last + d + 256) % 256; } last = next || last; } }
+      }
     }
-    ue(); ue();
-    if (bit()) ue();
-    ue();
-    const orderType = ue();
-    if (orderType === 0) ue(); else if (orderType === 1) { bit(); se(); se(); const cyc = ue(); for (let i3 = 0; i3 < cyc; i3++) se(); }
-    ue(); bit();
-    const wMb = ue() + 1;
-    const hMb = ue() + 1;
-    const frameMbs = bit();
-    if (!frameMbs) bit();
-    bit();
-    let cropL = 0, cropR = 0, cropT = 0, cropB = 0;
-    if (bit()) { cropL = ue(); cropR = ue(); cropT = ue(); cropB = ue(); }
-    const h = (2 - frameMbs) * hMb * 16 - (cropT + cropB) * 2;
-    return h > 0 && h < 5000 ? h : 0;
-  } catch (e) { return 0; }
+    br.ue();
+    const pocType = br.ue();
+    if (pocType === 0) br.ue(); else if (pocType === 1) { br.bit(); br.se(); br.se(); const n = br.ue(); for (let i = 0; i < n; i++) br.se(); }
+    br.ue(); br.bit();
+    const wMbs = br.ue() + 1; const hMap = br.ue() + 1;
+    const frameOnly = br.bit();
+    if (!frameOnly) br.bit();
+    br.bit();
+    let cl = 0; let cr = 0; let ct = 0; let cb = 0;
+    if (br.bit()) { cl = br.ue(); cr = br.ue(); ct = br.ue(); cb = br.ue(); }
+    let subW = 1; let subH = 1;
+    if (chroma === 1) { subW = 2; subH = 2; } else if (chroma === 2) { subW = 2; subH = 1; }
+    if (separate) { subW = 1; subH = 1; }
+    const cropX = chroma === 0 ? 1 : subW;
+    const cropY = chroma === 0 ? (2 - frameOnly) : subH * (2 - frameOnly);
+    const w = wMbs * 16 - cropX * (cl + cr);
+    const h = (2 - frameOnly) * hMap * 16 - cropY * (ct + cb);
+    return w > 0 && h > 0 ? { w, h } : null;
+  } catch (e) { return null; }
 }
-async function probeHeight(master) {
+function rbspFromNal(bytes, start, end) {
+  const out = [];
+  for (let i = start; i < end; i++) {
+    if (i + 2 < end && bytes[i] === 0 && bytes[i + 1] === 0 && bytes[i + 2] === 3) { out.push(0, 0); i += 2; } else out.push(bytes[i]);
+  }
+  return new Uint8Array(out);
+}
+function findSpsDims(bytes) {
+  if (!bytes || !bytes.length) return null;
+  const starts = [];
+  for (let i = 0; i + 3 < bytes.length; i++) {
+    if (i + 4 < bytes.length && bytes[i] === 0 && bytes[i + 1] === 0 && bytes[i + 2] === 0 && bytes[i + 3] === 1) { starts.push({ p: i + 4, code: i }); i += 3; }
+    else if (bytes[i] === 0 && bytes[i + 1] === 0 && bytes[i + 2] === 1) { starts.push({ p: i + 3, code: i }); i += 2; }
+  }
+  for (let s = 0; s < starts.length; s++) {
+    const p = starts[s].p; if (p >= bytes.length) continue;
+    if ((bytes[p] & 31) !== 7) continue;
+    const end = s + 1 < starts.length ? starts[s + 1].code : bytes.length;
+    const dims = parseSps(rbspFromNal(bytes, p + 1, end));
+    if (dims) return dims;
+  }
+  for (let i = 0; i + 10 < bytes.length; i++) {
+    if (bytes[i] === 0x61 && bytes[i + 1] === 0x76 && bytes[i + 2] === 0x63 && bytes[i + 3] === 0x43) {
+      const p = i + 4; const num = bytes[p + 5] & 31; let q = p + 6;
+      for (let n = 0; n < num && q + 2 < bytes.length; n++) { const len = (bytes[q] << 8) | bytes[q + 1]; q += 2; const dims = parseSps(rbspFromNal(bytes, q, q + len)); if (dims) return dims; q += len; }
+    }
+  }
+  return null;
+}
+function findTkhdDims(bytes) {
+  let best = null; if (!bytes) return null;
+  for (let i = 4; i + 8 < bytes.length; i++) {
+    if (bytes[i] === 0x74 && bytes[i + 1] === 0x6b && bytes[i + 2] === 0x68 && bytes[i + 3] === 0x64) {
+      const size = ((bytes[i - 4] << 24) | (bytes[i - 3] << 16) | (bytes[i - 2] << 8) | bytes[i - 1]) >>> 0;
+      if (size >= 32 && i - 4 + size <= bytes.length) {
+        const p = i - 4 + size - 8;
+        const w = (((bytes[p] << 24) | (bytes[p + 1] << 16) | (bytes[p + 2] << 8) | bytes[p + 3]) >>> 16);
+        const h = (((bytes[p + 4] << 24) | (bytes[p + 5] << 16) | (bytes[p + 6] << 8) | bytes[p + 7]) >>> 16);
+        if (w > 0 && h > 0 && (!best || w * h > best.w * best.h)) best = { w, h };
+      }
+    }
+  }
+  return best;
+}
+function spsHeight(buf) {
+  const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf || []);
+  const dims = findSpsDims(bytes) || findTkhdDims(bytes);
+  return dims ? dims.h : 0;
+}
+async function probeVariantHeight(url) {
   try {
-    const mr = await req.get(master, { headers: { 'User-Agent': UA, Referer: SITE + '/' }, timeout: 10000, responseType: 'text', validateStatus: () => true });
+    const mr = await req.get(url, { headers: { 'User-Agent': UA, Referer: SITE + '/' }, timeout: 8000, responseType: 'text', validateStatus: () => true });
     const mt = String((mr && mr.data) || '');
     if (!mr || mr.status !== 200 || mt.indexOf('#EXTM3U') < 0) return 0;
-    const ml = mt.split('\n');
-    for (let i = 0; i < ml.length; i++) {
-      const mm = ml[i].match(/RESOLUTION=(\d+)x(\d+)/i);
-      if (mm) return parseInt(mm[2], 10);
-    }
     const seg = (mt.match(/^https?:[^\n]+/m) || [])[0];
     if (!seg) return 0;
-    const sr = await req.get(seg.trim(), { headers: { 'User-Agent': UA, Referer: SITE + '/', Range: 'bytes=0-65535' }, timeout: 12000, responseType: 'arraybuffer', validateStatus: () => true });
+    const sr = await req.get(seg.trim(), { headers: { 'User-Agent': UA, Referer: SITE + '/', Range: 'bytes=0-262143' }, timeout: 6000, responseType: 'arraybuffer', validateStatus: () => true });
     return spsHeight(sr && sr.data);
   } catch (e) { return 0; }
+}
+async function expandMaster(master) {
+  try {
+    const mr = await req.get(master, { headers: { 'User-Agent': UA, Referer: SITE + '/' }, timeout: 8000, responseType: 'text', validateStatus: () => true });
+    const mt = String((mr && mr.data) || '');
+    if (!mr || mr.status !== 200 || mt.indexOf('#EXTM3U') < 0) return [['HLS', master]];
+    const vars = [];
+    const ml = mt.split('\n');
+    for (let i = 0; i < ml.length; i++) {
+      if (ml[i].indexOf('#EXT-X-STREAM-INF') === 0) {
+        const mm = ml[i].match(/RESOLUTION=(\d+)x(\d+)/i);
+        const nl = (ml[i + 1] || '').trim();
+        if (nl && nl.charAt(0) !== '#') vars.push({ h: mm ? parseInt(mm[2], 10) : 0, url: new URL(nl, master).href });
+      }
+    }
+    if (!vars.length) {
+      const h = await probeVariantHeight(master);
+      return [[h ? h + 'p' : 'HLS', master]];
+    }
+    const probed = await Promise.all(vars.slice(0, 6).map(async (v) => {
+      const h = await probeVariantHeight(v.url);
+      return { h: h || v.h, url: v.url };
+    }));
+    const byH = {};
+    for (const v of probed) { if (!byH[v.h]) byH[v.h] = v; }
+    let pool = Object.keys(byH).map((k) => byH[k]).sort((a, b) => b.h - a.h);
+    if (pool.some((v) => v.h >= 720)) pool = pool.filter((v) => v.h >= 720);
+    else if (pool.length && pool[0].h > 0) pool = pool.slice(0, 1);
+    return pool.map((v) => [v.h ? v.h + 'p' : 'HLS', v.url]);
+  } catch (e) { return [['HLS', master]]; }
 }
 const mintCache = new Map();
 async function resolveDetail(durl) {
@@ -159,10 +250,7 @@ async function resolveDetail(durl) {
   const pic = absUrl((html.match(/<img[^>]+src="(https:[^"]+)"/i) || [])[1] || '');
   const master = (html.match(/data-video-url="([^"]+)"/) || [])[1] || '';
   let lines = [];
-  if (master) {
-    const h = await probeHeight(master);
-    lines.push([h ? h + 'p' : 'HLS', master]);
-  }
+  if (master) lines = await expandMaster(master);
   const out = { title, pic, lines };
   mintCache.set(durl, { ts: Date.now(), out });
   return out;
@@ -181,10 +269,9 @@ export default function createSpider() {
       fastify.post('/home', async () => {
         const cats = await loadCats();
         return {
-          class: [
-            { type_id: 'latest', type_name: '最新' },
-            { type_id: 'cats', type_name: '分类' },
-          ],
+          class: [{ type_id: 'latest', type_name: '最新' }]
+            .concat(TOPICS.map((x) => ({ type_id: x.id, type_name: x.name })))
+            .concat([{ type_id: 'cats', type_name: '分类' }]),
           filters: {
             cats: [{ key: 'cat', name: '分类', value: cats.length ? cats : [{ name: '亚洲无码', value: '/topic?id=18' }] }],
           },
@@ -195,9 +282,12 @@ export default function createSpider() {
         const filters = body.filters || body.extend || {};
         const id = String(body.id || 'latest');
         const page = Math.max(1, parseInt(body.page, 10) || 1);
-        const url = id === 'cats'
-          ? SITE + (t(filters.cat) || '/topic?id=18') + '&page=' + page
-          : SITE + '/home?page=' + page;
+        const tp = TOPICS.find((x) => x.id === id);
+        const url = tp
+          ? SITE + '/topic?id=' + tp.topic + '&page=' + page
+          : id === 'cats'
+            ? SITE + (t(filters.cat) || '/topic?id=18') + '&page=' + page
+            : SITE + '/home?page=' + page;
         const list = await fetchParsed(url, parseCards);
         return { page, pagecount: list && list.length ? page + 1 : page, limit: 40, total: 40, list: list || [] };
       });
@@ -206,9 +296,9 @@ export default function createSpider() {
         const durl = String(body.id || '');
         const info = await resolveDetail(durl);
         if (!info) {
-          return { list: [{ vod_id: durl, vod_name: 'ssis1', vod_play_from: '原页', vod_play_url: '原页$' + durl }] };
+          return { list: [{ vod_id: durl, vod_name: 'ssis1', vod_play_from: 'ssis1', vod_play_url: '' }] };
         }
-        const lines = info.lines.length ? subAttachLines(info.lines, durl, info.title) : [['原页', durl]];
+        const lines = info.lines.length ? subAttachLines(info.lines, durl, info.title) : [];
         return {
           list: [{
             vod_id: durl,
@@ -227,7 +317,14 @@ export default function createSpider() {
           const subsP = subSearchAll(id).catch(() => []);
           return subAttach({ parse: 0, url: id, header }, subsP);
         }
-        return { parse: 1, url: id, header };
+        if (id.indexOf('/watch?id=') >= 0) {
+          const info = await resolveDetail(id.startsWith('http') ? id : SITE + id);
+          if (info && info.lines.length) {
+            const subsP = subSearchAll(info.lines[0][1]).catch(() => []);
+            return subAttach({ parse: 0, url: info.lines[0][1], header }, subsP);
+          }
+        }
+        return { parse: 0, url: '', header };
       });
       fastify.post('/search', async (reqIn) => {
         const body = (reqIn && reqIn.body) || {};
