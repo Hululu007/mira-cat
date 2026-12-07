@@ -242,6 +242,165 @@ function fvVal(html, key) {
   return m ? m[1] : '';
 }
 
+// ---- 外嵌帖解析（VOE / Dood 系 vide0.net）：站内帖分三类：KVS flashvars、VOE/Dood 外嵌、会员私有 ----
+function b64d(s) {
+  try {
+    const bin = atob(String(s || '').replace(/-/g, '+').replace(/_/g, '/'));
+    let out = '';
+    for (let i = 0; i < bin.length; i++) out += String.fromCharCode(bin.charCodeAt(i) & 255);
+    return out;
+  } catch (e) { return ''; }
+}
+function rot13(s) {
+  return String(s || '').replace(/[a-zA-Z]/g, (c) => {
+    const b = c <= 'Z' ? 65 : 97;
+    return String.fromCharCode((c.charCodeAt(0) - b + 13) % 26 + b);
+  });
+}
+function voeDecode(html) {
+  try {
+    const m = String(html || '').match(/<script[^>]*type=["']application\/json["'][^>]*>(.*?)<\/script>/s);
+    if (!m) return {};
+    let raw = t(m[1]);
+    try { const j = JSON.parse(raw); raw = Array.isArray(j) && j.length ? String(j[0]) : raw; } catch (e) { /* raw */ }
+    let s = String(raw);
+    for (const k of ['@$', '^^', '~@', '%?', '*~', '!!', '#&']) s = s.split(k).join('_');
+    s = s.split('_').join('');
+    let tt = b64d(rot13(s));
+    tt = [...tt].map((c) => String.fromCharCode(c.charCodeAt(0) - 3)).join('');
+    tt = b64d([...tt].reverse().join(''));
+    const cfg = JSON.parse(tt);
+    return cfg && typeof cfg === 'object' ? cfg : {};
+  } catch (e) { return {}; }
+}
+async function fetchEmbedHtml(url, referer) {
+  const legs = [
+    () => fetchText(url, referer || ZH + '/'),
+    () => fetchText(DFETCH + enc(url), ''),
+  ];
+  for (const leg of legs) {
+    let html = '';
+    try { html = await leg(); } catch (e) { html = ''; }
+    if (html && html.length > 400) return html;
+  }
+  return '';
+}
+async function resolveVoeMaster(embedUrl) {
+  let html = await fetchEmbedHtml(embedUrl, ZH + '/');
+  if (html && /Redirecting/i.test(html)) {
+    const mir = (html.match(/window\.location\.href = '([^']+)'/) || [])[1] || '';
+    if (mir) {
+      let mh = '';
+      try { mh = await fetchText(mir, ZH + '/'); } catch (e) { mh = ''; }
+      if (mh && mh.length > 400) html = mh;
+    }
+  }
+  if (!html) return '';
+  const cfg = voeDecode(html);
+  const src = t(cfg.source) || t(cfg.direct_access_url);
+  if (/^https?:\/\//i.test(src)) return src;
+  const hits = html.match(/https?:\/\/[^\s"'<>\\]+\.m3u8[^\s"'<>\\]*/g) || [];
+  return hits.length && !/test-videos/i.test(hits[0]) ? hits[0] : '';
+}
+function tierLabelWH(w, h) {
+  if (!h) return '原画';
+  if (w && w < h) return w + 'x' + h + '竖屏';
+  return h + 'p';
+}
+async function voeLines(embedUrl) {
+  const master = await resolveVoeMaster(embedUrl);
+  if (!master) return [];
+  let txt = '';
+  try { txt = await fetchText(master, 'https://voe.sx/'); } catch (e) { txt = ''; }
+  if (!txt || txt.indexOf('#EXTM3U') < 0) {
+    try { txt = await fetchText(DFETCH + enc(master), ''); } catch (e) { txt = ''; }
+  }
+  if (!txt || txt.indexOf('#EXTM3U') < 0) return [{ label: 'VOE', url: master, referer: 'https://voe.sx/', h: 0 }];
+  if (txt.indexOf('#EXT-X-STREAM-INF') < 0) {
+    return [{ label: 'VOE', url: master, referer: 'https://voe.sx/', h: 0 }];
+  }
+  const out = [];
+  const lines = txt.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i];
+    if (ln.indexOf('#EXT-X-STREAM-INF') !== 0) continue;
+    const resM = ln.match(/RESOLUTION=(\d+)x(\d+)/i);
+    const bwM = ln.match(/BANDWIDTH=(\d+)/i);
+    let uri = '';
+    for (let j = i + 1; j < lines.length; j++) { const u = t(lines[j]); if (u && u[0] !== '#') { uri = u; break; } }
+    if (!uri) continue;
+    const abs = /^https?:\/\//i.test(uri) ? uri : new URL(uri, master).href;
+    const w = resM ? parseInt(resM[1], 10) : 0;
+    const h = resM ? parseInt(resM[2], 10) : 0;
+    out.push({ label: tierLabelWH(w, h), url: abs, referer: 'https://voe.sx/', h, bw: bwM ? parseInt(bwM[1], 10) : 0 });
+  }
+  const byH = {};
+  for (const l of out) { const k = l.h || l.url; if (!byH[k] || l.bw > byH[k].bw) byH[k] = l; }
+  let arr = Object.values(byH).sort((a, b) => b.h - a.h || b.bw - a.bw);
+  const hi = arr.filter((l) => l.h >= 720);
+  if (hi.length) arr = hi;
+  else arr = arr.slice(0, 1);
+  return arr.map((l) => ({ label: l.label === '原画' ? 'VOE' : l.label, url: l.url, referer: l.referer, h: l.h }));
+}
+async function doodDirect(embedUrl) {
+  try {
+    const html = await fetchText(embedUrl, ZH + '/');
+    const m = String(html || '').match(/\/pass_md5\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+)/);
+    if (!m) return '';
+    const origin = new URL(embedUrl).origin;
+    const base = t(await fetchText(origin + '/pass_md5/' + m[1] + '/' + m[2], embedUrl));
+    if (!/^https?:\/\//i.test(base)) return '';
+    let rnd = '';
+    const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+    for (let i = 0; i < 10; i++) rnd += chars.charAt(Math.floor(Math.random() * chars.length));
+    return base + rnd + '?token=' + m[2] + '&expiry=' + Date.now();
+  } catch (e) { return ''; }
+}
+async function doodLines(embedUrl) {
+  let mp4 = await doodDirect(embedUrl);
+  if (!mp4) {
+    try {
+      const txt = await fetchText(DFETCH + enc(embedUrl) + '&mode=dood&r=' + enc(ZH + '/'), '');
+      const j = JSON.parse(txt || '{}');
+      if (j && j.ok && j.mp4) mp4 = j.mp4;
+    } catch (e) { /* 落空 */ }
+  }
+  if (!mp4) return [];
+  const h = await probeTkhd(mp4, embedUrl);
+  return [{ label: h ? h + 'p' : 'Dood', url: mp4, referer: embedUrl, h }];
+}
+function collectEmbeds(html) {
+  const out = [];
+  const re = /<iframe[^>]*src=["']([^"']+)["']/gi;
+  let m;
+  while ((m = re.exec(html)) !== null) {
+    const u = absUrl(m[1]);
+    if (!u || /camgirlfap\.com/i.test(u)) continue;
+    if (/voe\.sx/i.test(u)) out.push({ fam: 'voe', url: u });
+    else if (/(vide0\.net|d000d\.com|dood|playmogo\.com)/i.test(u)) out.push({ fam: 'dood', url: u });
+  }
+  return out;
+}
+async function resolveEmbedLines(html) {
+  const embeds = collectEmbeds(html);
+  if (!embeds.length) return [];
+  const jobs = embeds.slice(0, 3).map(async (e) => {
+    try { return e.fam === 'voe' ? await voeLines(e.url) : await doodLines(e.url); } catch (err) { return []; }
+  });
+  const groups = (await Promise.all(jobs)).filter((g) => g.length);
+  groups.sort((a, b) => Math.max(...b.map((l) => l.h || 0)) - Math.max(...a.map((l) => l.h || 0)));
+  const out = [];
+  const seen = {};
+  for (const g of groups) for (const l of g) {
+    const key = l.label + '|' + l.url;
+    if (seen[key]) continue;
+    seen[key] = true;
+    out.push(l);
+    if (out.length >= 8) return out;
+  }
+  return out;
+}
+
 
 async function probeTkhd(url, referer) {
   try {
@@ -269,52 +428,58 @@ async function detail(reqIn) {
   for (const raw of ids.filter(Boolean)) {
     let url = t(raw);
     if (!/^https?:\/\//i.test(url)) url = absUrl(url);
-    const { html, parsed } = await fetchParsed(url, (h) => (h.includes('video_url') ? h : null));
-    if (!html || !parsed) {
-      list.push({ vod_id: url, vod_name: 'CamgirlFap', vod_play_from: '原页', vod_play_url: '原页$' + url });
+    const { html } = await fetchParsed(url, (h) => (h.includes('video_url') || collectEmbeds(h).length || /Only active members/i.test(h) ? h : null));
+    const slugName = clean(url.split('/').filter(Boolean).pop().replace(/-/g, ' '));
+    if (!html) {
+      list.push({ vod_id: url, vod_name: slugName || 'CamgirlFap', vod_play_from: '', vod_play_url: '' });
       continue;
     }
-    const name = clean(fvVal(html, 'video_title')) || clean((html.match(/<title>([^<]+)/i) || [])[1] || 'CamgirlFap');
+    const name = clean(fvVal(html, 'video_title')) || clean((html.match(/<title>([^<]+)/i) || [])[1] || '') || slugName || 'CamgirlFap';
     const pic = absUrl(fvVal(html, 'preview_url') || (html.match(/property=["']og:image["'][^>]*content=["']([^"']+)/i) || [])[1] || '');
     const cats = clean(fvVal(html, 'video_categories'));
     const models = clean(fvVal(html, 'video_models'));
-    // 档位：video_url + video_alt_url* + event_reporting2 基档
-    const cands = [];
-    const pushU = (u) => { u = absUrl(u); if (u && /\.mp4/i.test(u) && !cands.includes(u)) cands.push(u); };
-    const lic = fvVal(html, 'license_code');
-    pushU(kvsDecode(fvVal(html, 'video_url'), lic));
-    for (let i = 1; i <= 4; i++) pushU(kvsDecode(fvVal(html, 'video_alt_url' + (i === 1 ? '' : i)), lic));
-    pushU(kvsDecode(fvVal(html, 'event_reporting2'), lic));
-    const textLabels = {};
-    const mainTxt = fvVal(html, 'video_url_text');
-    if (mainTxt) textLabels[(fvVal(html, 'video_url').match(/\/([^/]+\.mp4)/i) || [])[1] || ''] = mainTxt;
-    for (let i = 1; i <= 4; i++) {
-      const k = 'video_alt_url' + (i === 1 ? '' : i);
-      const tx = fvVal(html, k + '_text');
-      if (tx) textLabels[(fvVal(html, k).match(/\/([^/]+\.mp4)/i) || [])[1] || ''] = tx;
-    }
     const lines = [];
-    const seenFile = {};
-    for (const u of cands) {
-      const fn = (u.match(/\/([^/]+\.mp4)/i) || [])[1] || u;
-      if (seenFile[fn]) continue;
-      seenFile[fn] = true;
-      const pm = u.match(/_(\d{3,4})p\.mp4/i);
-      const fileH = pm ? parseInt(pm[1], 10) : 0;
-      const realH = await probeTkhd(u, url);
-      const h = realH || fileH;
-      const label = h ? h + 'p' : (textLabels[fn] || '原画');
-      lines.push([label, u, h]);
+    if (html.includes('video_url')) {
+      // KVS flashvars 帖
+      const cands = [];
+      const pushU = (u) => { u = absUrl(u); if (u && /\.mp4/i.test(u) && !cands.includes(u)) cands.push(u); };
+      const lic = fvVal(html, 'license_code');
+      pushU(kvsDecode(fvVal(html, 'video_url'), lic));
+      for (let i = 1; i <= 4; i++) pushU(kvsDecode(fvVal(html, 'video_alt_url' + (i === 1 ? '' : i)), lic));
+      pushU(kvsDecode(fvVal(html, 'event_reporting2'), lic));
+      const textLabels = {};
+      const mainTxt = fvVal(html, 'video_url_text');
+      if (mainTxt) textLabels[(fvVal(html, 'video_url').match(/\/([^/]+\.mp4)/i) || [])[1] || ''] = mainTxt;
+      for (let i = 1; i <= 4; i++) {
+        const k = 'video_alt_url' + (i === 1 ? '' : i);
+        const tx = fvVal(html, k + '_text');
+        if (tx) textLabels[(fvVal(html, k).match(/\/([^/]+\.mp4)/i) || [])[1] || ''] = tx;
+      }
+      const rawLines = [];
+      const seenFile = {};
+      for (const u of cands) {
+        const fn = (u.match(/\/([^/]+\.mp4)/i) || [])[1] || u;
+        if (seenFile[fn]) continue;
+        seenFile[fn] = true;
+        const pm = u.match(/_(\d{3,4})p\.mp4/i);
+        const fileH = pm ? parseInt(pm[1], 10) : 0;
+        const realH = await probeTkhd(u, url);
+        const h = realH || fileH;
+        const label = h ? h + 'p' : (textLabels[fn] || '原画');
+        rawLines.push([label, u, h]);
+      }
+      const hi = rawLines.filter((l) => l[2] >= 720);
+      const kept = hi.length ? hi : rawLines.slice().sort((a, b) => b[2] - a[2]).slice(0, 1);
+      kept.sort((a, b) => b[2] - a[2]);
+      for (const l of kept) lines.push([l[0], 'CGF:' + url + '@@' + l[0]]);
+    } else if (!/Only active members/i.test(html)) {
+      // VOE / Dood 外嵌帖（会员私有帖无访客流，线路留空）
+      const elines = await resolveEmbedLines(html);
+      for (const l of elines) lines.push([l.label, 'CGF:' + url + '@@' + l.label]);
     }
-    const hi = lines.filter((l) => l[2] >= 720);
-    const kept = hi.length ? hi : lines.slice().sort((a, b) => b[2] - a[2]).slice(0, 1);
-    kept.sort((a, b) => b[2] - a[2]);
-    lines.length = 0;
-    for (const l of kept) lines.push([l[0], 'KVS:' + url + '@@' + l[0]]);
-    if (!lines.length) lines.push(['原页', url]);
     list.push({
       vod_id: url,
-      vod_name: name || 'CamgirlFap',
+      vod_name: name,
       vod_pic: pic,
       vod_actor: models,
       vod_class: cats,
@@ -329,8 +494,13 @@ async function detail(reqIn) {
 
 
 async function resolveRawLines(url) {
-  const { html, parsed } = await fetchParsed(url, (h) => (h.includes('video_url') ? h : null));
-  if (!html || !parsed) return [];
+  const { html } = await fetchParsed(url, (h) => (h.includes('video_url') || collectEmbeds(h).length ? h : null));
+  if (!html) return [];
+  if (!html.includes('video_url')) {
+    if (/Only active members/i.test(html)) return [];
+    const elines = await resolveEmbedLines(html);
+    return elines.map((l) => [l.label, l.url, l.referer]);
+  }
   const cands = [];
   const pushU = (u) => { u = absUrl(u); if (u && /\.mp4/i.test(u) && !cands.includes(u)) cands.push(u); };
   const lic = fvVal(html, 'license_code');
@@ -351,31 +521,23 @@ async function resolveRawLines(url) {
   const hi = out.filter((l) => l[2] >= 720);
   const kept = hi.length ? hi : out.slice().sort((a, b) => b[2] - a[2]).slice(0, 1);
   kept.sort((a, b) => b[2] - a[2]);
-  return kept.map((l) => [l[0], l[1]]);
+  return kept.map((l) => [l[0], l[1], url]);
 }
 async function play(reqIn) {
   const body = (reqIn && reqIn.body) || {};
   let id = t(body.id);
-  if (id.indexOf('KVS:') === 0) {
+  let referer = ZH + '/';
+  if (id.indexOf('CGF:') === 0 || id.indexOf('KVS:') === 0) {
     const rest = id.slice(4);
     const at = rest.lastIndexOf('@@');
     const durl = at > 0 ? rest.slice(0, at) : rest;
     const want = at > 0 ? rest.slice(at + 2) : '';
-    const dd = await detail({ body: { id: durl } });
-    const v = dd && dd.list && dd.list[0];
-    if (v && v.vod_play_url) {
-      const parts = v.vod_play_url.split('$$$').map((s) => { const i = s.indexOf('$'); return [s.slice(0, i), s.slice(i + 1)]; });
-      const hit = parts.find((p) => p[0] === want) || parts[0];
-      if (hit && hit[1].indexOf('KVS:') === 0) {
-        // 二次现铸：detail 刚铸的直链藏在 KVS 壳里，重新解析取真直链
-        const raw = await resolveRawLines(durl);
-        const rhit = raw.find((p) => p[0] === want) || raw[0];
-        if (rhit) id = rhit[1];
-      } else if (hit) id = hit[1];
-    }
+    const raw = await resolveRawLines(durl);
+    const hit = raw.find((p) => p[0] === want) || raw[0];
+    if (hit) { id = hit[1]; referer = hit[2] || referer; }
   }
-  const headers = { 'User-Agent': UA, 'Referer': ZH + '/' };
-  if (/\.mp4/i.test(id)) {
+  const headers = { 'User-Agent': UA, 'Referer': referer };
+  if (/\.(mp4|m3u8)/i.test(id)) {
     try {
       const r = await req.get(id, { headers: Object.assign({}, headers, { Range: 'bytes=0-1023' }), timeout: 8000, responseType: 'arraybuffer', validateStatus: () => true });
       if (r && (r.status === 200 || r.status === 206)) return { parse: 0, url: id, header: headers };
