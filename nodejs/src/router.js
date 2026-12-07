@@ -76,6 +76,7 @@ import one from './spider/video/py_one.js';
 import tojav from './spider/video/py_tojav.js';
 import javplayer from './spider/video/py_javplayer.js';
 import ero from './spider/video/py_ero.js';
+import py_erome from './spider/video/py_erome.js';
 import javcc from './spider/video/py_javcc.js';
 import javdock from './spider/video/py_javdock.js';
 import javfeed from './spider/video/py_javfeed.js';
@@ -169,6 +170,7 @@ const spiders = [
     chineseav,
     spankbang,
     ero,
+    py_erome,
     feiye,
     getav,
     hanime1,
