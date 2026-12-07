@@ -77,9 +77,11 @@ function parseCards(html) {
     const id = absUrl(m[1]);
     if (seen[id]) continue;
     const tag = m[0];
-    const win = html.slice(m.index, m.index + 900);
+    const win = html.slice(m.index, m.index + 2600);
     const titleM = tag.match(/title="([^"]*)"/i) || win.match(/<img[^>]+alt="([^"]*)"/i);
-    const imgM = win.match(/<img[^>]+(?:src|data-src)="([^"]+)"/i);
+    const imgTag = (win.match(/<img[^>]+>/i) || [])[0] || '';
+    const imgPick = (imgTag.match(/data-src="(https:[^"]+)"/i) || imgTag.match(/data-webp="(https:[^"]+)"/i) || imgTag.match(/data-original="(https:[^"]+)"/i) || imgTag.match(/src="(https:[^"]+)"/i) || [])[1] || '';
+    const imgM = imgPick ? [null, imgPick] : null;
     seen[id] = true;
     list.push({
       vod_id: id,
@@ -115,7 +117,7 @@ async function loadFilters() {
       const slug = m[1];
       if (seen[slug] || /^\d+$/.test(slug)) continue;
       const tag = m[0];
-      const win = html.slice(m.index, m.index + 900);
+      const win = html.slice(m.index, m.index + 2600);
       let name = (tag.match(/title="([^"]*)"/i) || [])[1] || '';
       if (!name) name = (win.match(/<strong[^>]*>([^<]+)<\/strong>/i) || [])[1] || '';
       if (!name) name = clean(win.slice(0, win.indexOf('</a>') > 0 ? win.indexOf('</a>') : 200));
@@ -280,11 +282,12 @@ async function detail(reqIn) {
       const label = textLabels[fn] || (pm ? pm[1] + 'p' : '原画');
       lines.push([label, u]);
     }
-    lines.sort((a, b) => {
-      const ha = parseInt(a[0], 10) || 9999;
-      const hb = parseInt(b[0], 10) || 9999;
-      return hb - ha;
-    });
+    const hOf = (l) => parseInt(l[0], 10) || 0;
+    const hi = lines.filter((l) => hOf(l) >= 720);
+    const kept = hi.length ? hi : lines.slice().sort((a, b) => hOf(b) - hOf(a)).slice(0, 1);
+    kept.sort((a, b) => hOf(b) - hOf(a));
+    lines.length = 0;
+    for (const l of kept) lines.push(l);
     if (!lines.length) lines.push(['原页', url]);
     list.push({
       vod_id: url,
