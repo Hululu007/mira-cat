@@ -69,24 +69,37 @@ function absUrl(u, base) {
   }
 }
 
-async function getText(url, referer) {
-  const hdrs = headers(referer);
-  try {
-    const { data, status } = await req.get(url, { headers: hdrs, timeout: 20000, responseType: 'text' });
-    const s = String(data || '');
-    if (status === 200 && s) return s;
-  } catch { /* 换通道2 */ }
-  try {
-    if (typeof fetch === 'undefined') return '';
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 22000);
-    const r = await fetch(url, { headers: hdrs, signal: ctrl.signal });
-    clearTimeout(timer);
-    if (!r.ok) return '';
-    return t(await r.text());
-  } catch {
-    return '';
+const DFETCH = 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=';
+// 2026-12-08 真机加载不出内容：手机直连 kbjclub 可能被拦/超时，旧版只有直连+fetch 两腿。
+// 改三腿按校验结果验收：直连 → dfetch 中转（白名单已补 kbjclub/voe）→ jina HTML。
+async function getText(url, referer, validator) {
+  const valid = validator || ((s) => s && s.length > 500 && !/Just a moment|Attention Required|challenges\.cloudflare/i.test(s));
+  const legs = [
+    async () => {
+      const { data, status } = await req.get(url, { headers: headers(referer), timeout: 20000, responseType: 'text' });
+      const s = String(data || '');
+      return status === 200 ? s : '';
+    },
+    async () => {
+      const r = await req.get(DFETCH + encodeURIComponent(url), { headers: { 'User-Agent': UA }, timeout: 25000, responseType: 'text' });
+      return String((r && r.data) || '');
+    },
+    async () => {
+      const r = await req.get('https://r.jina.ai/' + url, { headers: { 'User-Agent': UA, 'x-respond-with': 'html' }, timeout: 30000, responseType: 'text' });
+      return String((r && r.data) || '');
+    },
+  ];
+  let last = '';
+  for (const leg of legs) {
+    let s = '';
+    try { s = await leg(); } catch (e) { s = ''; }
+    if (!s) continue;
+    last = s;
+    let ok = false;
+    try { ok = !!valid(s); } catch (e) { ok = false; }
+    if (ok) return s;
   }
+  return last;
 }
 
 function parseList(html) {
@@ -123,6 +136,21 @@ function parseList(html) {
       vod_pic: pic,
       vod_remarks: 'Korean BJ',
     });
+  }
+  if (videos.length) return videos;
+  // 移动版标记兜底：直接抓 /video/ 锚点（手机 UA 页面 loop-video 结构不同）
+  const are = /<a[^>]+href="((?:https?:\/\/[^"]+)?\/video\/[^"]+)"[^>]*>([\s\S]{0,400}?)<\/a>/gi;
+  let am;
+  while ((am = are.exec(html)) !== null) {
+    const vodId = absUrl(am[1].split('?')[0]);
+    if (!vodId || seen.has(vodId)) continue;
+    const inner = am[2] || '';
+    const picM = inner.match(/(?:data-src|src)="([^"]+\.(?:jpg|jpeg|png|webp)[^"]*)"/i);
+    if (!picM) continue;
+    seen.add(vodId);
+    const titleM = inner.match(/alt="([^"]+)"/i) || inner.match(/title="([^"]+)"/i);
+    const name = (titleM ? t(titleM[1]) : vodId.replace(/\/$/, '').split('/').pop()).replace(/\s*[–\-]\s*KoreanBJ.*$/i, '').replace(/&amp;/g, '&');
+    videos.push({ vod_id: vodId, vod_name: name.replace(/\s+/g, ' ').slice(0, 120), vod_pic: absUrl(picM[1]), vod_remarks: 'Korean BJ' });
   }
   return videos;
 }
@@ -200,7 +228,7 @@ function extractEmbedUrls(html, pageUrl) {
 }
 
 async function resolveVoe(embedUrl, referer) {
-  const html = await getText(embedUrl, referer || HOST + '/');
+  const html = await getText(embedUrl, referer || HOST + '/', (s) => s && s.length > 500 && !/Just a moment|Attention Required/i.test(s));
   if (!html) return { m3u8: '', direct: '' };
   const hits = html.match(/https?:\/\/[^\s"'<>\\]+\.m3u8[^\s"'<>\\]*/g) || [];
   if (hits.length && !/test-videos/i.test(hits[0])) return { m3u8: hits[0], direct: '' };
@@ -286,7 +314,7 @@ function parseMasterText(txt, baseUrl) {
 // 调用方不得推死线；取到但无变体返回 live:true, vars:[]（单码流，已验可达）。
 async function expandMaster(masterUrl, referer) {
   try {
-    const txt = await getText(masterUrl, referer);
+    const txt = await getText(masterUrl, referer, (s) => s && s.indexOf('#EXTM3U') >= 0);
     if (!txt || !txt.includes('#EXTM3U')) return { live: false, vars: [] };
     return { live: true, vars: parseMasterText(txt, masterUrl) };
   } catch {
@@ -371,7 +399,7 @@ async function detail(reqIn) {
         }
         if (/\.mp4(\?|$)/i.test(m3u8)) { plays.push(['自动', m3u8]); break; }
         // 其它形式（如 oct4 的 .php 播放列表）：现取现验，确为 m3u8 才推。
-        const txt = await getText(m3u8, emb);
+        const txt = await getText(m3u8, emb, (s) => s && s.indexOf('#EXTM3U') >= 0);
         if (txt && txt.includes('#EXTM3U')) {
           const vars = parseMasterText(txt, m3u8);
           plays.push(['自动', m3u8]);
