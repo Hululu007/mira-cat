@@ -242,6 +242,27 @@ function fvVal(html, key) {
   return m ? m[1] : '';
 }
 
+
+async function probeTkhd(url, referer) {
+  try {
+    const r = await req.get(url, { headers: { 'User-Agent': UA, Referer: referer, Range: 'bytes=0-262143' }, timeout: 10000, responseType: 'arraybuffer', validateStatus: () => true });
+    if (!r || (r.status !== 200 && r.status !== 206)) return 0;
+    const b = new Uint8Array(r.data);
+    let best = 0;
+    for (let i = 0; i + 8 < b.length; i++) {
+      if (b[i] === 0x74 && b[i + 1] === 0x6b && b[i + 2] === 0x68 && b[i + 3] === 0x64) {
+        const ver = b[i + 4];
+        const wOff = ver === 1 ? i + 4 + 88 : i + 4 + 76;
+        if (wOff + 8 <= b.length) {
+          const w = ((b[wOff] << 24) | (b[wOff + 1] << 16) | (b[wOff + 2] << 8) | b[wOff + 3]) / 65536;
+          const h = ((b[wOff + 4] << 24) | (b[wOff + 5] << 16) | (b[wOff + 6] << 8) | b[wOff + 7]) / 65536;
+          if (w > 0 && h > 0 && h < 5000) best = Math.max(best, Math.round(h));
+        }
+      }
+    }
+    return best;
+  } catch (e) { return 0; }
+}
 async function detail(reqIn) {
   const ids = Array.isArray(reqIn?.body?.id) ? reqIn.body.id : [reqIn?.body?.id];
   const list = [];
@@ -279,15 +300,17 @@ async function detail(reqIn) {
       if (seenFile[fn]) continue;
       seenFile[fn] = true;
       const pm = u.match(/_(\d{3,4})p\.mp4/i);
-      const label = textLabels[fn] || (pm ? pm[1] + 'p' : '原画');
-      lines.push([label, u]);
+      const fileH = pm ? parseInt(pm[1], 10) : 0;
+      const realH = await probeTkhd(u, url);
+      const h = realH || fileH;
+      const label = h ? h + 'p' : (textLabels[fn] || '原画');
+      lines.push([label, u, h]);
     }
-    const hOf = (l) => parseInt(l[0], 10) || 0;
-    const hi = lines.filter((l) => hOf(l) >= 720);
-    const kept = hi.length ? hi : lines.slice().sort((a, b) => hOf(b) - hOf(a)).slice(0, 1);
-    kept.sort((a, b) => hOf(b) - hOf(a));
+    const hi = lines.filter((l) => l[2] >= 720);
+    const kept = hi.length ? hi : lines.slice().sort((a, b) => b[2] - a[2]).slice(0, 1);
+    kept.sort((a, b) => b[2] - a[2]);
     lines.length = 0;
-    for (const l of kept) lines.push(l);
+    for (const l of kept) lines.push([l[0], 'KVS:' + url + '@@' + l[0]]);
     if (!lines.length) lines.push(['原页', url]);
     const vodObj = {
       vod_id: url,
@@ -306,9 +329,53 @@ async function detail(reqIn) {
   return { list };
 }
 
+
+async function resolveRawLines(url) {
+  const { html, parsed } = await fetchParsed(url, (h) => (h.includes('video_url') ? h : null));
+  if (!html || !parsed) return [];
+  const cands = [];
+  const pushU = (u) => { u = absUrl(u); if (u && /\.mp4/i.test(u) && !cands.includes(u)) cands.push(u); };
+  const lic = fvVal(html, 'license_code');
+  pushU(kvsDecode(fvVal(html, 'video_url'), lic));
+  for (let i = 1; i <= 4; i++) pushU(kvsDecode(fvVal(html, 'video_alt_url' + (i === 1 ? '' : i)), lic));
+  pushU(kvsDecode(fvVal(html, 'event_reporting2'), lic));
+  const out = [];
+  const seenFile = {};
+  for (const u of cands) {
+    const fn = (u.match(/\/([^/]+\.mp4)/i) || [])[1] || u;
+    if (seenFile[fn]) continue;
+    seenFile[fn] = true;
+    const pm = u.match(/_(\d{3,4})p\.mp4/i);
+    const realH = await probeTkhd(u, url);
+    const h = realH || (pm ? parseInt(pm[1], 10) : 0);
+    out.push([h ? h + 'p' : '原画', u, h]);
+  }
+  const hi = out.filter((l) => l[2] >= 720);
+  const kept = hi.length ? hi : out.slice().sort((a, b) => b[2] - a[2]).slice(0, 1);
+  kept.sort((a, b) => b[2] - a[2]);
+  return kept.map((l) => [l[0], l[1]]);
+}
 async function play(reqIn) {
   const body = (reqIn && reqIn.body) || {};
-  const id = t(body.id);
+  let id = t(body.id);
+  if (id.indexOf('KVS:') === 0) {
+    const rest = id.slice(4);
+    const at = rest.lastIndexOf('@@');
+    const durl = at > 0 ? rest.slice(0, at) : rest;
+    const want = at > 0 ? rest.slice(at + 2) : '';
+    const dd = await detail({ body: { id: durl } });
+    const v = dd && dd.list && dd.list[0];
+    if (v && v.vod_play_url) {
+      const parts = v.vod_play_url.split('$$$').map((s) => { const i = s.indexOf('$'); return [s.slice(0, i), s.slice(i + 1)]; });
+      const hit = parts.find((p) => p[0] === want) || parts[0];
+      if (hit && hit[1].indexOf('KVS:') === 0) {
+        // 二次现铸：detail 刚铸的直链藏在 KVS 壳里，重新解析取真直链
+        const raw = await resolveRawLines(durl);
+        const rhit = raw.find((p) => p[0] === want) || raw[0];
+        if (rhit) id = rhit[1];
+      } else if (hit) id = hit[1];
+    }
+  }
   const headers = { 'User-Agent': UA, 'Referer': ZH + '/' };
   if (/\.mp4/i.test(id)) {
     const subsP = subSearchAll(subNormKey(id)).catch(() => []);
