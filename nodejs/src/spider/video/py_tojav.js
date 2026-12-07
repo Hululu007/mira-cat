@@ -73,6 +73,76 @@ async function reqPostForm(url, data, headers) {
   }
 }
 
+// ---- JavTiful 嵌套腿新链（2026-12-07，照 JavLust 新链）----
+// POST playback endpoint 取 sources（ticket 可选；validateStatus 全收，409 续票体才读得到）
+async function postTifulSources(endpoint, ticket, failedToken, jtEmbed) {
+  try {
+    let body = ticket ? 'ticket=' + encodeURIComponent(ticket) : '';
+    if (failedToken) body += (body ? '&' : '') + 'failedMedia=' + encodeURIComponent(failedToken);
+    const r = await req.post(endpoint, body, {
+      headers: { 'User-Agent': UA, 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8', Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest', Referer: jtEmbed },
+      timeout: 15000,
+      validateStatus: () => true,
+    });
+    return typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
+  } catch { return null; }
+}
+// 探活：Range 探首字节判真媒体。探活只作选路依据，探不过不丢弃地址。
+async function probeTiful(url, jtEmbed) {
+  try {
+    const r = await req.get(url, {
+      headers: { 'User-Agent': UA, Referer: jtEmbed, Range: 'bytes=0-2047', Accept: '*/*' },
+      timeout: 10000,
+      responseType: 'arraybuffer',
+      validateStatus: () => true,
+      maxRedirects: 4,
+    });
+    if (r.status !== 200 && r.status !== 206) return false;
+    const buf = Buffer.from(r.data || []);
+    if (buf.length <= 16) return false;
+    const ct = String((r.headers && (r.headers['content-type'] || r.headers['Content-Type'])) || '').toLowerCase();
+    const magic = buf.slice(4, 8).toString('latin1') === 'ftyp' || buf.slice(0, 7).toString('latin1') === '#EXTM3U' || buf[0] === 0x47;
+    return /video|mpegurl|octet-stream/.test(ct) || magic;
+  } catch { return false; }
+}
+// embed 页 -> 最佳源直链（新链全程）；解不出回 ''
+async function resolveTifulEmbed(jtEmbed) {
+  const eh = await reqGet(jtEmbed, { 'User-Agent': UA, Referer: HOST + '/' });
+  const ehtml = eh.body || '';
+  const pb = ehtml.match(/"playback"\s*:\s*\{([^}]*)\}/i);
+  const scope = pb ? pb[1] : ehtml;
+  const epM = scope.match(/"endpoint"\s*:\s*"([^"]+)"/i);
+  if (!epM) return '';
+  let endpoint = epM[1].startsWith('http') ? epM[1] : 'https://javtiful.com' + epM[1];
+  const tkM = scope.match(/"ticket"\s*:\s*"([^"]+)"/i);
+  let ticket = tkM ? tkM[1] : '';
+  let pj = await postTifulSources(endpoint, ticket, '', jtEmbed);
+  if (pj && pj.renewTicket) {
+    if (ticket) ticket = String(pj.renewTicket);
+    else endpoint = 'https://javtiful.com/playback/token=' + encodeURIComponent(String(pj.renewTicket));
+    pj = await postTifulSources(endpoint, ticket, '', jtEmbed);
+  }
+  if (!pj || !pj.success || !Array.isArray(pj.sources) || !pj.sources.length) return '';
+  let best = pj.sources[0];
+  for (const s of pj.sources) { if ((s.size || 0) > (best.size || 0)) best = s; }
+  let src = best.src || best.fallbackSrc || '';
+  if (src && !/^https?:\/\//i.test(src)) src = 'https://javtiful.com' + (src.startsWith('/') ? '' : '/') + src;
+  if (!src) return '';
+  const ok = await probeTiful(src, jtEmbed);
+  if (!ok && (best.wafAliasRetry || best.retryCdnOrigin)) {
+    const tokM = src.match(/\/playback\/token=([0-9a-f]+)/i);
+    if (tokM) {
+      const rr = await postTifulSources(endpoint, ticket, tokM[1], jtEmbed);
+      if (rr && rr.success && rr.retrySrc) {
+        let retrySrc = rr.retrySrc;
+        if (!/^https?:\/\//i.test(retrySrc)) retrySrc = 'https://javtiful.com' + (retrySrc.startsWith('/') ? '' : '/') + retrySrc;
+        return retrySrc;
+      }
+    }
+  }
+  return src;
+}
+
 // ---------- 鉴权（首页 meta，30 分钟缓存） ----------
 let AUTH_CACHE = null;
 async function getAuth() {
@@ -567,26 +637,12 @@ async function play(reqIn) {
       if (jm) {
         const jtEmbed = 'https://javtiful.com/embed/' + jm[1];
         try {
-          const eh = await reqGet(jtEmbed, { 'User-Agent': UA, Referer: HOST + '/' });
-          const pm = (eh.body || '').match(/"playback"\s*:\s*\{\s*"endpoint"\s*:\s*"([^"]+)"\s*,\s*"ticket"\s*:\s*"([^"]+)"/i);
-          if (pm) {
-            const endpoint = pm[1].startsWith('http') ? pm[1] : 'https://javtiful.com' + pm[1];
-            const pb = await reqPostForm(endpoint, { ticket: pm[2] },
-              { 'User-Agent': UA, Referer: jtEmbed, 'X-Requested-With': 'XMLHttpRequest' });
-            let pj = pb.json;
-            if (!pj && pb.text) { try { pj = JSON.parse(pb.text); } catch (e) {} }
-            if (pj && pj.success && Array.isArray(pj.sources) && pj.sources.length) {
-              let best = pj.sources[0];
-              for (const s of pj.sources) { if ((s.size || 0) > (best.size || 0)) best = s; }
-              let src = best.src || best.fallbackSrc || '';
-              if (src && !/^https?:\/\//i.test(src)) src = 'https://javtiful.com' + (src.startsWith('/') ? '' : '/') + src;
-              if (src) {
-                const subs = await subsP;
-                const res = { parse: 0, url: src, header: { Referer: jtEmbed, 'User-Agent': UA } };
-                if (subs && subs.length) res.subs = subs;
-                return res;
-              }
-            }
+          const src = await resolveTifulEmbed(jtEmbed);
+          if (src) {
+            const subs = await subsP;
+            const res = { parse: 0, url: src, header: { Referer: jtEmbed, 'User-Agent': UA } };
+            if (subs && subs.length) res.subs = subs;
+            return res;
           }
         } catch (e) { /* 落到嗅探 */ }
         // javtiful 链路失败时退回嵌套页嗅探，绝不回空地址（空地址即转圈）
