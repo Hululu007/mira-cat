@@ -92,6 +92,7 @@ import py_javhdporn from './spider/video/py_javhdporn.js';
 import py_kankux from './spider/video/py_kankux.js';
 import py_hornyleak from './spider/video/py_hornyleak.js';
 import py_watchfreejav from './spider/video/py_watchfreejav.js';
+import py_spankbang from './spider/video/py_spankbang.js';
 import javportals from './spider/video/py_javportals.js';
 import javmit from './spider/video/py_javmit.js';
 import ipornbase from './spider/video/py_ipornbase.js';
@@ -143,6 +144,7 @@ import x1hub from './spider/video/py_x1hub.js';
 const spiders = [
     missav,
     av123,
+    py_spankbang,
     supjav,
     sextb,
     chigua51,
@@ -224,7 +226,6 @@ const spiders = [
     javshujin,
     javtiful,
     javtubs,
-    py_watchfreejav,
     javxxx,
     jinguo,
     jptt,
@@ -275,6 +276,7 @@ const spiders = [
     x1hub,
     xingmengasmr,
     xnxx,
+    py_watchfreejav,
     xvideos,
     xxxfollow,
     yeguo,
