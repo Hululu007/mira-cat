@@ -586,18 +586,80 @@ async function detail(reqIn) {
     const thumbs = data.thumb ? [t(data.thumb)] : [];
     const signed = await signImages(thumbs);
 
+    // 档位枚举（2026-12-07）：现铸 play/url 读主清单列真实档位（有 1080p 出 1080p 集，
+    // 没有不编）；删「自动」集。主清单读不到时回落 720p/480p 两集。
+    let tierNames = ['720p', '480p'];
+    try {
+      const pd = await apiCallAuth('/api/v2/home/user/video/play/url', { id: vodId });
+      if (pd) {
+        const cdns0 = await getCdnList();
+        const mAbs = absPlayUrl(pd.masterUrl || '', cdns0);
+        const tiers = await fetchMasterTiers(mAbs);
+        if (tiers.length) tierNames = tiers.map((x) => x.name);
+      }
+    } catch (e) { /* 回落默认两档 */ }
     const vod = {
       vod_id: vodId,
       vod_name: data.title || '',
       vod_pic: data.thumb ? (signed.get(t(data.thumb)) || '') : '',
       vod_content: (data.content || '').replace(/<[^>]+>/g, '').trim(),
       vod_play_from: 'Uu视频',
-      vod_play_url: `自动$${vodId}#720p$${vodId}@720p#480p$${vodId}@480p`,
+      vod_play_url: tierNames.map((n) => `${n}$${vodId}@${n}`).join('#'),
     };
     subRegister(vodId, vod);
     list.push(vod);
   }
   return { list };
+}
+
+// play/url 相对地址按 cdnId 拼 CDN（与 play 内口径一致）
+function absPlayUrl(relUrl, cdns) {
+  const rel = String(relUrl || '');
+  if (!rel) return '';
+  if (/^https?:\/\//i.test(rel)) return rel;
+  let cdnIdx = 0;
+  const cm = rel.match(/cdnId=(\d+)/);
+  if (cm) { const cid = parseInt(cm[1], 10); if (cid >= 0 && cid < cdns.length) cdnIdx = cid; }
+  return cdns[cdnIdx].replace(/\/$/, '') + rel;
+}
+
+// 读主清单枚举真实档位：手机侧直连（带 Referer），直连失败走中转读清单。
+// 回 [{h, name, url}] 按高度降序；失败回 []。
+const RELAY_UU = 'https://javsb-relay.li768435813.workers.dev/uu?u=';
+async function fetchMasterTiers(masterUrl) {
+  if (!masterUrl) return [];
+  let txt = '';
+  try {
+    const r = await req.get(masterUrl, { headers: { 'User-Agent': UA, Referer: HOST + '/' }, timeout: 12000, validateStatus: () => true });
+    txt = typeof r.data === 'string' ? r.data : '';
+  } catch (e) { txt = ''; }
+  if (!txt.includes('#EXT-X-STREAM-INF')) {
+    try {
+      const r2 = await req.get(RELAY_UU + encodeURIComponent(masterUrl), { headers: { 'User-Agent': UA }, timeout: 15000, validateStatus: () => true });
+      txt = typeof r2.data === 'string' ? r2.data : '';
+    } catch (e) { txt = ''; }
+  }
+  if (!txt.includes('#EXT-X-STREAM-INF')) return [];
+  const lines = txt.split(/\r?\n/);
+  const tiers = [];
+  const seenH = new Set();
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].startsWith('#EXT-X-STREAM-INF')) continue;
+    const resM = lines[i].match(/RESOLUTION=(\d+)x(\d+)/);
+    let uri = '';
+    for (let j = i + 1; j < lines.length; j++) { const ln = lines[j].trim(); if (!ln) continue; if (!ln.startsWith('#')) uri = ln; break; }
+    if (!uri) continue;
+    let url = uri;
+    const uuM = uri.match(/[?&]u=([^&]+)/);
+    if (uuM) { try { url = decodeURIComponent(uuM[1]); } catch (e) { url = uri; } }
+    else if (!/^https?:\/\//i.test(uri)) { try { url = new URL(uri, masterUrl).href; } catch (e) { continue; } }
+    const h = resM ? parseInt(resM[2], 10) : 0;
+    if (!h || seenH.has(h)) continue;
+    seenH.add(h);
+    tiers.push({ h, name: h + 'p', url });
+  }
+  tiers.sort((a, b) => b.h - a.h);
+  return tiers;
 }
 
 async function play(reqIn) {
@@ -607,7 +669,7 @@ async function play(reqIn) {
   if (id.includes('$')) id = id.split('$').pop().trim();
   // 档位后缀（detail 三集用 @ 编码）：播放地址 API 只认纯数字 id，须先剥离；字幕键也用干净 id
   let quality = '';
-  const qm = id.match(/@(720p|480p)$/);
+  const qm = id.match(/@(1080p|720p|480p)$/);
   if (qm) { quality = qm[1]; id = id.slice(0, -qm[0].length); }
   const subsP = subSearchAll(subNormKey(id)).catch(() => []);
 
@@ -632,6 +694,16 @@ async function play(reqIn) {
     const playData = await apiCallAuth('/api/v2/home/user/video/play/url', { id });
     if (playData) {
       let relUrl = '';
+      // 档位现解（2026-12-07）：读主清单按真实档位选变体直链（含 1080p 若站方有），
+      // 读不到回落字段档。直连带 Referer 头交播放器（分片绑取数出口，须手机直连全链）。
+      const cdns1 = await getCdnList();
+      const mAbs1 = absPlayUrl(playData.masterUrl || '', cdns1);
+      const tiers1 = await fetchMasterTiers(mAbs1);
+      if (tiers1.length) {
+        const wantH = quality ? parseInt(quality, 10) : 0;
+        const pick = tiers1.find((x) => x.h === wantH) || tiers1[0];
+        return subAttach({ parse: 0, url: pick.url, header: { Referer: HOST + '/', 'User-Agent': UA } }, subsP);
+      }
       if (quality === '720p') relUrl = playData.p720Url || playData.masterUrl || playData.p480Url || '';
       else if (quality === '480p') relUrl = playData.p480Url || playData.masterUrl || playData.p720Url || '';
       else relUrl = playData.masterUrl || playData.p720Url || playData.p480Url || '';
