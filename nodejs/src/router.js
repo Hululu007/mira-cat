@@ -170,6 +170,7 @@ const spiders = [
     avporn,
     hyjx0817,
     baoyu,
+    py_bestjavporn,
     beeg,
     bigbuttshub,
     brazz,
