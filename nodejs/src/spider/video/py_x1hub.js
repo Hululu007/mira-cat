@@ -1,6 +1,9 @@
-// X1Hub (py_viralxxxporn) — 2026-12-08 新增：KVS 站（www.x1hub.com/zh）。
+// X1Hub — 2026-12-08 新增，2026-12-08 分类扩充：KVS 站（www.x1hub.com）。
 // 结构（实测）：/latest-updates/<p>/、/most-popular/、/top-rated/、
-// /categories/<slug>/<p>/、/models/<slug>/<p>/、搜索 /search/<q>/<p>/。
+// /categories/<slug>/<p>/、/models/<slug>/<p>/、/tags/<slug>/<p>/；
+// 搜索分页走 KVS async 块（from_videos/from_albums），路径 /2/ 会 404。
+// 破坏版 = 站内搜索「破壞版」真池（1296 页，标题均带破壞版），
+// 其子分类用站方搜索页 category_ids 真筛选（已逐个验有结果才挂卡）。
 // 详情 flashvars：video_url（postfix _1080p 等）、video_alt_url*、event_reporting2 基档 mp4，
 // get_file 直链带 v-acctoken，Range 探活 206。线路按真实档位分线（1080p/720p/原画）。
 // 取数：直连→dfetch→jina HTML，按解析结果验收。
@@ -15,12 +18,62 @@ const DFETCH = 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=';
 
 const CATS = [
   ['latest', '最新更新'],
+  ['decensored', '破坏版'],
+  ['bigass', '大屁股'],
+  ['bigtits', '巨乳'],
+  ['japanese', '日本'],
+  ['chinese', '中文'],
   ['popular', '热门'],
   ['toprated', '高分'],
   ['cats', '分类'],
   ['models', '模特'],
   ['tags', '标签'],
 ];
+
+// 站方 43 个真分类（/categories/ 实测）中文名与卡片顺序。
+const CAT_NAMES = {
+  chinese: '中文', amateur: '业余', anal: '肛交', asian: '亚洲', babe: '美女',
+  'big-ass': '大屁股', 'big-dick': '大屌', 'big-tits': '巨乳', blonde: '金发',
+  blowjob: '口交', bondage: '捆绑', celebrity: '名人', college: '大学',
+  compilation: '合集', cosplay: 'Cosplay', creampie: '中出', cuckold: '绿帽',
+  cumshot: '射精', ebony: '黑人', feet: '恋足', fetish: '恋物', gangbang: '群交',
+  handjob: '手淫', hardcore: '硬核', hentai: '动漫', interracial: '跨种族',
+  japanese: '日本', lesbian: '女同', massage: '按摩', masturbation: '自慰',
+  mature: '熟女', milf: '人妻', orgy: '乱交', pov: 'POV', public: '公共',
+  romantic: '浪漫', russian: '俄罗斯', squirt: '潮吹', teen: '青春18+',
+  threesome: '三人行', vintage: '复古', webcam: '直播', asmr: 'ASMR',
+};
+const CAT_ORDER = ['japanese', 'chinese', 'asian', 'big-ass', 'big-tits', 'amateur', 'milf', 'mature', 'creampie', 'anal', 'blowjob', 'babe', 'blonde', 'bondage', 'celebrity', 'college', 'compilation', 'cosplay', 'cuckold', 'cumshot', 'ebony', 'feet', 'fetish', 'gangbang', 'handjob', 'hardcore', 'hentai', 'interracial', 'lesbian', 'massage', 'masturbation', 'orgy', 'pov', 'public', 'romantic', 'russian', 'squirt', 'teen', 'threesome', 'vintage', 'webcam', 'asmr', 'big-dick'];
+const CAT_FALLBACK = CAT_ORDER.map((slug) => ({ name: CAT_NAMES[slug] || slug, value: slug }));
+
+// 破坏版子分类：站方搜索页 category_ids，2026-12-08 逐个实测有结果才收。
+const DCAT_CARDS = [
+  ['日本', '26'], ['巨乳', '7'], ['人妻', '31'], ['熟女', '30'], ['中出', '15'],
+  ['口交', '9'], ['绿帽', '16'], ['Cosplay', '14'], ['群交', '21'], ['潮吹', '37'],
+  ['捆绑', '10'], ['按摩', '28'], ['肛交', '2'], ['大学', '12'], ['公共', '34'],
+  ['女同', '27'], ['青春18+', '38'], ['恋物', '20'], ['硬核', '23'], ['中文', '87'],
+  ['亚洲', '3'], ['手淫', '22'], ['名人', '11'], ['三人行', '39'], ['直播', '41'],
+  ['合集', '13'], ['射精', '17'], ['恋足', '19'], ['ASMR', '42'], ['大屌', '6'],
+  ['动漫', '24'], ['自慰', '29'],
+].map(([name, value]) => ({ name, value }));
+
+// 标签卡：站方真标签（逐个实测有卡有分页），不现扒 4MB 标签总页。
+const TAG_CARDS = [
+  ['中出', 'cc968b42e08b4d6c47127cda3cdb356b'], ['巨乳', '32397b639187c9b080fec8e84df9de96'],
+  ['大屁股', '351a17f5e069848dd640482758828877'], ['巨尻', '230d452e9201bea56db3115db229daa0'],
+  ['人妻', 'd82f199413a28cea0c5c6ed2c5302cc8'], ['熟女', '889157bf585a8b7380141c025874d241'],
+  ['素人', '17e89bdfde9ffb89b664d9a8b1ab894b'], ['无修正', '0c7cf2d7e1c24e296227d2d807e4c323'],
+  ['FC2', 'fc2'], ['无码', 'uncensored'], ['JAV', 'jav'], ['美少女', '07de9686a38535c5c2f3b6629f7b3780'],
+  ['潮吹', '3562d993026fc64fba4cc82cdb0c9ab9'], ['美乳', '5aa4674cbda44d80f78d53b69dbe7e26'],
+  ['爆乳', '408553dc5274fafee35533725baaca40'], ['大奶', 'b7b6af56a843225ae47365d238ebb02c'],
+  ['口交', 'fb44c4c81239f503795f23169360011b'], ['肛交', 'b3fa96fdfab5c2c96ad70cb16c6c4e66'],
+  ['乱交', '1c1f38c00c2abaab28ca678dfe99af2c'], ['自慰', 'd4dcdacb9f032afbe3195a924f0a1076'],
+  ['按摩', '297537928de82dfbb4a78bdeeeef6bc6'], ['野外', '225e780f1d2954ab78d91c41fc5e3bbe'],
+  ['露出', 'e23e9ce7ae1de9d2fcac8c23e1996083'], ['无套', '54631d2d20c50e1d19c43228fcf546bb'],
+  ['极品', 'b0e4e4bb1830f3eef3d4661f6b84d5f4'], ['中文', '29d88b607c225af10f3d73181908be04'],
+  ['日本', 'japanese'], ['亚洲', 'asian'], ['业余', 'amateur'], ['自拍', 'homemade'],
+  ['PAWG', 'pawg'], ['BBW', 'bbw'], ['巨乳大奶', 'big-boobs'], ['巨臀', 'huge-ass'],
+].map(([name, value]) => ({ name, value }));
 
 function t(v) { return String(v == null ? '' : v).trim(); }
 function clean(s) {
@@ -42,6 +95,7 @@ async function fetchText(url, referer, jinaHtml) {
   const headers = { 'User-Agent': UA, 'Accept': 'text/html,application/xhtml+xml,*/*;q=0.8', 'Accept-Language': 'zh-CN,zh;q=0.9' };
   if (referer) headers.Referer = referer;
   if (jinaHtml) headers['x-respond-with'] = 'html';
+  if (String(url).includes('mode=async')) headers['X-Requested-With'] = 'XMLHttpRequest';
   const r = await req.get(url, { headers, timeout: 20000, responseType: 'text' });
   return typeof r === 'string' ? r : t(r && r.data != null ? r.data : r);
 }
@@ -95,8 +149,14 @@ function parseCards(html) {
 
 function parsePagecount(html) {
   let max = 1;
-  const re = /\/(?:latest-updates|most-popular|top-rated|categories\/[^/]+|models\/[^/]+|search\/[^/]+)\/(\d+)\//g;
   let m;
+  // KVS 分页是 AJAX 块：Last 的 data-parameters from/from_videos+from_albums 即末页号。
+  const reFrom = /from(?:_videos\+from_albums)?:(\d+)/g;
+  while ((m = reFrom.exec(html)) !== null) {
+    const n = parseInt(m[1], 10);
+    if (n > max && n < 100000) max = n;
+  }
+  const re = /\/(?:latest-updates|most-popular|top-rated|categories\/[^/]+|models\/[^/]+|tags\/[^/]+|search\/[^/]+)\/(\d+)\//g;
   while ((m = re.exec(html)) !== null) {
     const n = parseInt(m[1], 10);
     if (n > max && n < 100000) max = n;
@@ -104,51 +164,78 @@ function parsePagecount(html) {
   return max;
 }
 
-// 分类/模特筛选卡：现取站方列表页（缓存 10 分钟）
-let filterCache = { ts: 0, cats: [], models: [], tags: [] };
-async function loadFilters() {
-  if (Date.now() - filterCache.ts < 600000 && filterCache.cats.length) return filterCache;
-  const parseAnchors = (html, kind) => {
-    const out = [];
-    const seen = {};
-    const re = new RegExp('<a\\s+[^>]*href="(?:https?://[^"/]+)?' + (ZH.replace(SITE, '') || '') + '/' + kind + '/([^"/]+)/"[^>]*>', 'gi');
-    let m;
-    while ((m = re.exec(html)) !== null) {
-      const slug = m[1];
-      if (seen[slug] || /^\d+$/.test(slug)) continue;
-      const tag = m[0];
-      const win = html.slice(m.index, m.index + 2600);
-      let name = (tag.match(/title="([^"]*)"/i) || [])[1] || '';
-      if (!name) name = (win.match(/<strong[^>]*>([^<]+)<\/strong>/i) || [])[1] || '';
-      if (!name) name = clean(win.slice(0, win.indexOf('</a>') > 0 ? win.indexOf('</a>') : 200));
-      name = clean(name).replace(/\s*\d[\d,]*\s*$/, '').replace(/\d+\s*(个)?视频.*$/, '').replace(/\d+\s*videos?.*$/i, '').trim();
-      seen[slug] = true;
-      out.push({ name: (name || slug).slice(0, 40), value: slug });
-    }
-    return out;
-  };
-  const loadPaged = async (kind) => {
-    const all = [];
-    const seen = {};
-    for (let p = 1; p <= 12; p++) {
-      const { parsed } = await fetchParsed(ZH + '/' + kind + '/' + (p > 1 ? p + '/' : ''), (h) => parseAnchors(h, kind));
-      let added = 0;
-      for (const it of parsed || []) {
-        if (/^\d+$/.test(it.value) || seen[it.value]) continue;
+function searchUrl(term, page, categoryId) {
+  const q = enc(term);
+  const cid = t(categoryId);
+  if (page <= 1 && !cid) return ZH + '/search/' + q + '/';
+  return ZH + '/search/' + q + '/?mode=async&function=get_block&block_id=list_videos_videos_list_search_result&from_videos=' + page + '&from_albums=' + page + (cid ? '&category_ids=' + enc(cid) : '');
+}
+
+function normSearchTerm(wd) {
+  const s = t(wd);
+  if (/^(破坏版|破壊版|破壞版|破坏|破壊|破壞|破壞破|破壊破|破坏破)$/.test(s)) return '破壞版';
+  return s;
+}
+
+// 分类/模特筛选卡：分类与模特现取站方列表页（缓存 10 分钟），
+// 标签用已验真标签快照（标签总页 4MB 且多为话题标签，不现扒）。
+let filterCache = { ts: 0, cats: [], models: [], tags: TAG_CARDS, dcats: DCAT_CARDS };
+function parseAnchors(html, kind) {
+  const out = [];
+  const seen = {};
+  const re = new RegExp('<a\\s+[^>]*href="(?:https?://[^"/]+)?/' + kind + '/([^"/]+)/"[^>]*>([\\s\\S]*?)</a>', 'gi');
+  let m;
+  while ((m = re.exec(html)) !== null) {
+    let slug = m[1];
+    try { slug = decodeURIComponent(slug); } catch (e) { /* 保持原样 */ }
+    if (seen[slug] || /^\d+$/.test(slug)) continue;
+    const tag = m[0];
+    const win = html.slice(m.index, m.index + 3000);
+    let name = (tag.match(/title="([^"]*)"/i) || [])[1] || '';
+    if (!name) name = (win.match(/<strong[^>]*>([^<]+)<\/strong>/i) || [])[1] || '';
+    if (!name) name = clean(m[2]);
+    name = clean(name).replace(/\s*\d[\d,]*\s*$/, '').replace(/\d+\s*(个)?视频.*$/, '').replace(/\d+\s*videos?.*$/i, '').trim();
+    if (kind === 'categories' && CAT_NAMES[slug]) name = CAT_NAMES[slug];
+    seen[slug] = true;
+    out.push({ name: (name || slug).slice(0, 40), value: slug });
+  }
+  return out;
+}
+async function loadCategories() {
+  const { parsed } = await fetchParsed(ZH + '/categories/', (h) => parseAnchors(h, 'categories'));
+  const bySlug = {};
+  for (const it of parsed || []) bySlug[it.value] = it;
+  const out = [];
+  for (const slug of CAT_ORDER) if (bySlug[slug]) out.push(bySlug[slug]);
+  for (const it of parsed || []) if (!CAT_ORDER.includes(it.value)) out.push(it);
+  return out.length ? out : CAT_FALLBACK;
+}
+async function loadModels() {
+  const all = [];
+  const seen = {};
+  for (let start = 1; start <= 27; start += 6) {
+    const pages = [];
+    for (let p = start; p < Math.min(start + 6, 28); p++) pages.push(p);
+    const results = await Promise.all(pages.map((p) => fetchParsed(ZH + '/models/' + (p > 1 ? p + '/' : ''), (h) => parseAnchors(h, 'models')).then((r) => r.parsed || []).catch(() => [])));
+    for (const list of results) {
+      for (const it of list) {
+        if (seen[it.value]) continue;
         seen[it.value] = true;
         all.push(it);
-        added++;
       }
-      if (!added) break;
     }
-    return all;
-  };
+    if (all.length >= 320) break;
+  }
+  return all.slice(0, 320);
+}
+async function loadFilters() {
+  if (Date.now() - filterCache.ts < 600000 && filterCache.cats.length) return filterCache;
   try {
-    const cats = await loadPaged('categories');
-    const models = await loadPaged('models');
-    const tags = await loadPaged('tags');
-    filterCache = { ts: Date.now(), cats: cats.slice(0, 200), models: models.slice(0, 200), tags: tags.slice(0, 200) };
-  } catch (e) { /* 保持旧缓存 */ }
+    const [cats, models] = await Promise.all([loadCategories(), loadModels()]);
+    filterCache = { ts: Date.now(), cats, models, tags: TAG_CARDS, dcats: DCAT_CARDS };
+  } catch (e) {
+    if (!filterCache.cats.length) filterCache = { ts: Date.now(), cats: CAT_FALLBACK, models: filterCache.models || [], tags: TAG_CARDS, dcats: DCAT_CARDS };
+  }
   return filterCache;
 }
 
@@ -156,14 +243,20 @@ async function home(reqIn) {
   const f = await loadFilters();
   const classes = CATS.map(([id, name]) => ({ type_id: id, type_name: name }));
   const filters = {};
+  filters.decensored = [{ key: 'dcat', name: '分类', value: [{ n: '全部', v: '' }].concat(f.dcats.map((c) => ({ n: c.name, v: c.value }))) }];
   if (f.cats.length) filters.cats = [{ key: 'cat', name: '分类', value: [{ n: '全部', v: '' }].concat(f.cats.map((c) => ({ n: c.name, v: c.value }))) }];
   if (f.models.length) filters.models = [{ key: 'model', name: '模特', value: [{ n: '全部', v: '' }].concat(f.models.map((c) => ({ n: c.name, v: c.value }))) }];
-  if (f.tags && f.tags.length) filters.tags = [{ key: 'tag', name: '标签', value: [{ n: '全部', v: '' }].concat(f.tags.map((c) => ({ n: c.name, v: c.value }))) }];
+  filters.tags = [{ key: 'tag', name: '标签', value: [{ n: '全部', v: '' }].concat(f.tags.map((c) => ({ n: c.name, v: c.value }))) }];
   return { class: classes, filters };
 }
 
 function listUrl(tid, page, filters) {
   const p = page > 1 ? page + '/' : '';
+  if (tid === 'decensored') return searchUrl('破壞版', page, filters.dcat);
+  if (tid === 'bigass') return ZH + '/categories/big-ass/' + p;
+  if (tid === 'bigtits') return ZH + '/categories/big-tits/' + p;
+  if (tid === 'japanese') return ZH + '/categories/japanese/' + p;
+  if (tid === 'chinese') return ZH + '/categories/chinese/' + p;
   if (tid === 'popular') return ZH + '/most-popular/' + p;
   if (tid === 'toprated') return ZH + '/top-rated/' + p;
   if (tid === 'cats') {
@@ -188,20 +281,23 @@ async function category(reqIn) {
   const filters = body.filters || body.extend || {};
   const url = listUrl(tid, page, filters);
   const { html, parsed } = await fetchParsed(url, parseCards);
-  const list = parsed || [];
+  let list = parsed || [];
+  if (tid === 'decensored' && list.length) {
+    const marked = list.filter((it) => /破[坏壊壞]/.test(it.vod_name || ''));
+    if (marked.length) list = marked;
+  }
   return { list, page, pagecount: Math.max(page, parsePagecount(html)), limit: 24, total: 0 };
 }
 
 async function search(reqIn) {
   const body = (reqIn && reqIn.body) || {};
-  const wd = t(body.wd || body.keyword || '');
+  const wd = normSearchTerm(body.wd || body.keyword || '');
   const page = parseInt(body.page, 10) || 1;
   if (!wd) return { list: [], page, pagecount: 1, limit: 24, total: 0 };
-  const url = ZH + '/search/' + enc(wd) + '/' + (page > 1 ? page + '/' : '');
+  const url = searchUrl(wd, page, '');
   const { html, parsed } = await fetchParsed(url, parseCards);
   return { list: parsed || [], page, pagecount: Math.max(page, parsePagecount(html)), limit: 24, total: 0 };
 }
-
 
 function kvsKey(license) {
   const d = String(license || '');
