@@ -95,6 +95,7 @@ import py_watchfreejav from './spider/video/py_watchfreejav.js';
 import py_spankbang from './spider/video/py_spankbang.js';
 import py_aibyq from './spider/video/py_aibyq.js';
 import py_ssis1 from './spider/video/py_ssis1.js';
+import py_onlychickshub from './spider/video/py_onlychickshub.js';
 import javportals from './spider/video/py_javportals.js';
 import javmit from './spider/video/py_javmit.js';
 import ipornbase from './spider/video/py_ipornbase.js';
@@ -250,6 +251,7 @@ const spiders = [
     njavtv,
     noodle,
     one,
+    py_onlychickshub,
     openload,
     pandalive,
     perverzija,
