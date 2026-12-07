@@ -598,11 +598,29 @@ async function detail(reqIn) {
         if (tiers.length) tierNames = tiers.map((x) => x.name);
       }
     } catch (e) { /* 回落默认两档 */ }
+    // 诊断（2026-12-07）：手机侧直连探清单+密钥+首分片，状态码写进 vod_remarks，截图可读。
+    let diagTxt = '探活:未跑';
+    try {
+      const pd2 = await apiCallAuth('/api/v2/home/user/video/play/url', { id: vodId });
+      if (pd2) {
+        const cdns2 = await getCdnList();
+        const p720 = absPlayUrl(pd2.p720Url || pd2.masterUrl || '', cdns2);
+        const pr = await req.get(p720, { headers: { 'User-Agent': UA, Referer: HOST + '/' }, timeout: 12000, validateStatus: () => true, responseType: 'text' });
+        const ptxt = typeof pr.data === 'string' ? pr.data : '';
+        let segSt = 0, keySt = 0;
+        const km = ptxt.match(/URI="([^"]+)"/);
+        if (km) { const kr = await req.get(km[1], { headers: { 'User-Agent': UA, Referer: HOST + '/' }, timeout: 8000, validateStatus: () => true, responseType: 'arraybuffer' }); keySt = kr.status; }
+        const segLine = ptxt.split(/\r?\n/).map((l) => l.trim()).find((l) => l && !l.startsWith('#'));
+        if (segLine) { const sr = await req.get(segLine, { headers: { 'User-Agent': UA, Referer: HOST + '/', Range: 'bytes=0-2047' }, timeout: 8000, validateStatus: () => true, responseType: 'arraybuffer' }); segSt = sr.status; }
+        diagTxt = `探活:清单${pr.status}/密钥${keySt}/分片${segSt}`;
+      }
+    } catch (e) { diagTxt = '探活:异常' + String((e && e.message) || e).slice(0, 30); }
     const vod = {
       vod_id: vodId,
       vod_name: data.title || '',
       vod_pic: data.thumb ? (signed.get(t(data.thumb)) || '') : '',
       vod_content: (data.content || '').replace(/<[^>]+>/g, '').trim(),
+      vod_remarks: diagTxt,
       vod_play_from: 'Uu视频',
       vod_play_url: tierNames.map((n) => `${n}$${vodId}@${n}`).join('#'),
     };
