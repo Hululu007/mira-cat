@@ -1,0 +1,1019 @@
+// JavDock — www.javdock.com/zh（WordPress dock 主题，与 javxxx 同族）
+// 播放链（2026-12-07 逆向 cast.js 0.3.1 + 播放器 main.js 坐实）：
+//   详情页 #player-wrapper[data-ts-live][data-ts-id]；
+//   sources = fme(tsId, tsLive, true)（RC4，密钥 reverse(btoa(tsId+"_0x48107a"))，
+//   解后是 base64 再 atob 一次）；POST /api/play/ {sources, ep, ver:'2'}；
+//   响应 data 用 fme(tsId, data, false)（后缀 'undefined'）得
+//   //video.javdock.com/p/<code>?t=&s= 播放页；播放页 data-config 用
+//   configDecrypt（key=btoa(path+search).slice(6,22)，RC4 密钥
+//   reverse(btoa(key+"_0x59a0e4"))）得 {src,img,vtt}；src 是 base64 的
+//   [{file,type,label}]（Streamtape get_video）；get_video 手动跟 302 到
+//   tapecontent mp4（最终链不绑 IP）。reserve 为备用播放页（同法解密）。
+// 取数：手机直连优先，失败走 f4-sess dfetch 中转（javdock 已入白名单且支持
+//   POST 透传），列表再兜 jina。链路尽量同出口（直连链/中转链二选一整链跑）。
+// 分类：v 号动态解析（首页 /zh/ 链接），type_id 只用 slug。
+// 站内无 LTX 内容（搜索 LTX=0）；无码破解（decensored）为对应档位。
+// 有番号的片接字幕聚合（照 supjav 字幕芯，含 subHttp/SUB_UA/subCleanText）。
+import req from '../../util/req.js';
+
+const KEY = 'py_javdock';
+const NAME = 'JavDock';
+const HOST = 'https://www.javdock.com';
+const ZH = HOST + '/zh';
+const JINA = 'https://r.jina.ai/';
+const DFETCH = 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=';
+const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
+
+const CLASSES = [
+  { type_id: 'uncensored-leaked', type_name: '无码流出' },
+  { type_id: 'decensored', type_name: '无码破解' },
+  { type_id: 'uncensored', type_name: '无码' },
+  { type_id: 'chinese-subtitle', type_name: '中文字幕' },
+  { type_id: 'tag-big-asses', type_name: '巨尻' },
+  { type_id: 'tag-huge-butt', type_name: '大屁股' },
+  { type_id: 'tag-big-breasts', type_name: '巨乳' },
+  { type_id: 'censored', type_name: '有码' },
+  { type_id: 'amateur', type_name: '素人' },
+  { type_id: 'tags', type_name: '标签' },
+  { type_id: 'studios', type_name: '片商' },
+  { type_id: 'actress', type_name: '女优' },
+];
+
+const FILTERS = {
+  decensored: [
+    { key: 'sub', name: '子分类', value: [
+      { n: '无码流出', v: 'uncensored-leaked' },
+    ] },
+  ],
+  uncensored: [
+    { key: 'sub', name: '子分类', value: [
+      { n: 'FC2 PPV', v: 'fc2-ppv' },
+      { n: '東京熱', v: 'tokyo-hot' },
+    ] },
+  ],
+  censored: [
+    { key: 'sub', name: '子分类', value: [
+      { n: '中文字幕', v: 'chinese-subtitle' },
+      { n: '英文字幕', v: 'english-subtitle' },
+      { n: '印尼字幕', v: 'subtitle-indonesia' },
+    ] },
+  ],
+};
+
+// 子分类的父分类路径（站方真实 URL 结构）
+const SUB_PARENT = {
+  'uncensored-leaked': 'decensored',
+  'fc2-ppv': 'uncensored',
+  'tokyo-hot': 'uncensored',
+  'chinese-subtitle': 'censored',
+  'english-subtitle': 'censored',
+  'subtitle-indonesia': '',
+};
+
+const V_DEFAULT = {
+  'censored': 'v10',
+  'uncensored': '',
+  'amateur': 'v21',
+  'decensored': 'v11',
+  'chinese-subtitle': 'v13',
+  'fc2-ppv': 'v9',
+  'english-subtitle': 'v9',
+  'subtitle-indonesia': 'v1',
+  'uncensored-leaked': '',
+  'tokyo-hot': '',
+};
+
+let vMapCache = null;
+
+function clean(s) {
+  return String(s || '').replace(/<[^>]*>/g, ' ').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
+}
+function absUrl(u, base) {
+  u = String(u || '').trim();
+  if (!u) return '';
+  if (/^https?:\/\//i.test(u)) return u;
+  if (u.startsWith('//')) return 'https:' + u;
+  const b = base || HOST;
+  return b + (u.startsWith('/') ? u : '/' + u);
+}
+function isRealHtml(t) {
+  if (!t || typeof t !== 'string') return false;
+  if (/Just a moment|Attention Required|challenges\.cloudflare/i.test(t)) return false;
+  return t.length >= 800;
+}
+
+// ---------- base64 / RC4 ----------
+function b64ToBytes(b64) {
+  const bin = atob(String(b64 || '').replace(/-/g, '+').replace(/_/g, '/'));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+function bytesToB64(bytes) {
+  let s = '';
+  for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+  return btoa(s);
+}
+function strToBytes(s) {
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i) & 0xff;
+  return out;
+}
+function bytesToStr(bytes) {
+  let s = '';
+  for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+  return s;
+}
+function rc4(keyBytes, dataBytes) {
+  const S = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) S[i] = i;
+  let j = 0;
+  for (let i = 0; i < 256; i++) {
+    j = (j + S[i] + keyBytes[i % keyBytes.length]) & 0xff;
+    const t = S[i]; S[i] = S[j]; S[j] = t;
+  }
+  let a = 0; j = 0;
+  const out = new Uint8Array(dataBytes.length);
+  for (let n = 0; n < dataBytes.length; n++) {
+    a = (a + 1) & 0xff;
+    j = (j + S[a]) & 0xff;
+    const t = S[a]; S[a] = S[j]; S[j] = t;
+    out[n] = dataBytes[n] ^ S[(S[a] + S[j]) & 0xff];
+  }
+  return out;
+}
+// cast.js fme：RC4(atob(data)) 后再 atob 一次
+function fme(tsId, encB64, isFirst) {
+  try {
+    const suffix = isFirst ? '_0x48107a' : 'undefined';
+    const keyB64 = bytesToB64(strToBytes('' + tsId + suffix));
+    const keyBytes = strToBytes(keyB64.split('').reverse().join(''));
+    const plain = b64ToBytes(bytesToStr(rc4(keyBytes, b64ToBytes(encB64))));
+    return bytesToStr(plain);
+  } catch (e) { return ''; }
+}
+// 播放器 data-config 解密（与 javxxx 同款）
+function configDecrypt(blob, playerAbs) {
+  try {
+    const m = String(playerAbs || '').match(/^https?:\/\/[^/]+([^?#]*)(\?[^#]*)?/);
+    const pathSearch = (m ? m[1] : '') + (m && m[2] ? m[2] : '');
+    const keyStr = bytesToB64(strToBytes(pathSearch)).substring(6, 22);
+    const keyB64 = bytesToB64(strToBytes(keyStr + '_0x59a0e4'));
+    const keyBytes = strToBytes(keyB64.split('').reverse().join(''));
+    const cipher = b64ToBytes(blob);
+    if (!cipher.length || !keyBytes.length) return null;
+    const plain = b64ToBytes(bytesToStr(rc4(keyBytes, cipher)));
+    if (!plain.length) return null;
+    return JSON.parse(bytesToStr(plain));
+  } catch (e) { return null; }
+}
+
+// ---------- 取页 ----------
+async function reqText(url, referer, timeout) {
+  try {
+    const r = await req.get(url, {
+      headers: { 'User-Agent': UA, 'Accept': 'text/html,application/xhtml+xml,*/*;q=0.8', 'Accept-Language': 'zh-CN,zh;q=0.9', 'Referer': referer || ZH + '/' },
+      timeout: timeout || 20000, responseType: 'text',
+    });
+    return typeof r.data === 'string' ? r.data : '';
+  } catch (e) { return ''; }
+}
+async function dfetchText(url) {
+  try {
+    const r = await req.get(DFETCH + encodeURIComponent(url), { headers: { 'User-Agent': UA }, timeout: 25000, responseType: 'text' });
+    return typeof r.data === 'string' ? r.data : '';
+  } catch (e) { return ''; }
+}
+async function getText(url, referer) {
+  let t = await reqText(url, referer);
+  if (isRealHtml(t)) return t;
+  t = await dfetchText(url);
+  if (isRealHtml(t)) return t;
+  return '';
+}
+async function getListText(url, referer) {
+  let t = await getText(url, referer);
+  if (t) return t;
+  try {
+    const r = await req.get(JINA + url, { headers: { 'User-Agent': UA, 'x-respond-with': 'html' }, timeout: 30000, responseType: 'text' });
+    t = typeof r.data === 'string' ? r.data : '';
+    if (isRealHtml(t)) return t;
+  } catch (e) {}
+  return '';
+}
+
+// ---------- v 号动态解析 ----------
+function parseVMap(html) {
+  const m = {};
+  const re = /\/zh\/(v\d+)\/(?:category|tag)\/([a-z0-9\-]+)\//gi;
+  let mm;
+  while ((mm = re.exec(html || '')) !== null) {
+    const slug = mm[2].toLowerCase();
+    if (!m[slug]) m[slug] = mm[1];
+  }
+  return m;
+}
+async function getVMap(force) {
+  if (vMapCache && !force) return vMapCache;
+  const html = await getText(ZH + '/', ZH + '/');
+  const m = parseVMap(html);
+  if (Object.keys(m).length) vMapCache = m;
+  return vMapCache || {};
+}
+function vFor(slug, vmap) {
+  const s = String(slug || '').toLowerCase();
+  if (vmap && vmap[s]) return vmap[s];
+  return V_DEFAULT[s] || '';
+}
+function catUrl(slug, page, vmap) {
+  const parent = SUB_PARENT[slug];
+  const v = vFor(slug, vmap);
+  let path;
+  if (parent) path = '/zh/' + (v ? v + '/' : '') + 'category/' + parent + '/' + slug + '/';
+  else if (slug === 'subtitle-indonesia') path = '/zh/' + (v ? v + '/' : '') + 'category/' + slug + '/';
+  else path = '/zh/' + (v ? v + '/' : '') + 'category/' + slug + '/';
+  return HOST + path + (page > 1 ? 'page/' + page + '/' : '');
+}
+function tagUrl(slug, page, vmap) {
+  const v = vFor(slug, vmap);
+  return HOST + '/zh/' + (v ? v + '/' : '') + 'tag/' + slug + '/' + (page > 1 ? 'page/' + page + '/' : '');
+}
+
+// ---------- 列表解析 ----------
+function parseCards(html) {
+  const items = [];
+  const seen = new Set();
+  const re = /<a[^>]+href="(https?:\/\/www\.javdock\.com\/zh\/video\/([^"/]+)\/)"[^>]*>([\s\S]*?)<\/a>/gi;
+  let m;
+  while ((m = re.exec(html || '')) !== null) {
+    const slug = m[2];
+    if (seen.has(slug)) continue;
+    const inner = m[3];
+    const img = (inner.match(/<img[^>]+(?:src|data-src|data-lazy-src)="([^"]+)"/i) || [])[1] || '';
+    const alt = (inner.match(/<img[^>]+alt="([^"]*)"/i) || [])[1] || '';
+    const titleM = inner.match(/title="([^"]+)"/i);
+    let name = clean(alt || (titleM ? titleM[1] : ''));
+    if (!name) {
+      const txt = clean(inner);
+      name = txt.length > 3 ? txt : slug.toUpperCase();
+    }
+    if (!img && name === slug.toUpperCase()) continue;
+    seen.add(slug);
+    items.push({
+      vod_id: HOST + '/zh/video/' + slug + '/',
+      vod_name: name,
+      vod_pic: absUrl(img),
+      vod_remarks: '',
+    });
+  }
+  return items;
+}
+function parsePagecount(html, page) {
+  let max = page;
+  const re = /\/page\/(\d+)\//g;
+  let m;
+  while ((m = re.exec(html || '')) !== null) {
+    const n = parseInt(m[1], 10);
+    if (n > max) max = n;
+  }
+  return max;
+}
+
+// ---------- 播放链 ----------
+async function postPlay(sources, ep, via) {
+  const body = 'sources=' + encodeURIComponent(sources) + '&ep=' + ep + '&ver=2';
+  const headers = {
+    'User-Agent': UA, 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+    'Accept': 'application/json, text/javascript, */*; q=0.01',
+    'X-Requested-With': 'XMLHttpRequest', 'Origin': HOST, 'Referer': ZH + '/',
+  };
+  try {
+    if (via === 'dfetch') {
+      const r = await req.post(DFETCH + encodeURIComponent(HOST + '/api/play/'), body, { headers, timeout: 25000, responseType: 'text' });
+      const t = typeof r.data === 'string' ? r.data : JSON.stringify(r.data || {});
+      return JSON.parse(t);
+    }
+    const r = await req.post(HOST + '/api/play/', body, { headers, timeout: 20000, responseType: 'text' });
+    const t = typeof r.data === 'string' ? r.data : JSON.stringify(r.data || {});
+    return JSON.parse(t);
+  } catch (e) { return null; }
+}
+async function resolveStreamtape(file, via) {
+  if (!/streamtape\.com\/get_video/i.test(file)) return file;
+  if (via === 'dfetch') {
+    // 中转链：get_video 令牌绑铸造出口，须同出口跟跳；dfetch 回 X-Final-Url
+    try {
+      const r = await req.get(DFETCH + encodeURIComponent(file), {
+        headers: { 'User-Agent': UA }, timeout: 25000, responseType: 'text', validateStatus: () => true,
+      });
+      const fin = r.headers && (r.headers['x-final-url'] || r.headers['X-Final-Url']);
+      if (fin && /tapecontent\.net/i.test(fin)) return fin;
+    } catch (e) {}
+  }
+  try {
+    const r = await req.get(file, {
+      headers: { 'User-Agent': UA, 'Referer': 'https://streamtape.com/' },
+      timeout: 15000, maxRedirects: 0, validateStatus: () => true,
+    });
+    const loc = r.headers && (r.headers.location || r.headers.Location);
+    if (loc && /^https?:\/\//i.test(loc)) return loc;
+  } catch (e) {}
+  return file;
+}
+async function linesFromPlayer(playerUrl, via) {
+  const html = via === 'dfetch' ? await dfetchText(playerUrl) : await reqText(playerUrl, ZH + '/');
+  const blob = ((html || '').match(/data-config="([^"]+)"/) || [])[1] || '';
+  if (!blob) return [];
+  const cfg = configDecrypt(blob, playerUrl);
+  if (!cfg || !cfg.src) return [];
+  let sources = [];
+  try { sources = JSON.parse(bytesToStr(b64ToBytes(String(cfg.src)))); } catch (e) { return []; }
+  const lines = [];
+  for (const s of sources) {
+    let file = String(s.file || '').replace(/\\\//g, '/');
+    if (!file) continue;
+    file = await resolveStreamtape(file, via);
+    const label = String(s.label || '').trim();
+    const h = (label.match(/(\d{3,4})p/i) || [])[1];
+    lines.push({ name: h ? h + 'p' : (label && label !== 'auto' ? label : 'MP4'), url: file, type: /\.m3u8(\?|$)/i.test(file) ? 'hls' : 'mp4' });
+  }
+  return lines;
+}
+async function resolveChain(tsLive, tsId, ep, via) {
+  const sources = fme(tsId, tsLive, true);
+  if (!sources) return [];
+  const resp = await postPlay(sources, ep, via);
+  if (!resp || !resp.status) return [];
+  const candidates = [];
+  if (resp.data) candidates.push(resp.data);
+  if (resp.reserve) candidates.push(resp.reserve);
+  for (const enc of candidates) {
+    const purl = fme(tsId, enc, false);
+    if (!purl) continue;
+    const abs = absUrl(purl);
+    if (!/video\.javdock\.com/i.test(abs)) continue;
+    const lines = await linesFromPlayer(abs, via);
+    if (lines.length) return lines;
+  }
+  return [];
+}
+async function resolveEpisodes(tsLive, tsId, epCount) {
+  // 整链同出口：直连链先行，失败整链走中转
+  for (const via of ['direct', 'dfetch']) {
+    const eps = [];
+    let ok = true;
+    for (let ep = 1; ep <= epCount; ep++) {
+      const lines = await resolveChain(tsLive, tsId, ep, via);
+      if (!lines.length) { ok = false; break; }
+      for (const ln of lines) {
+        const nm = epCount > 1 ? ('第' + ep + '集' + (lines.length > 1 ? '·' + ln.name : '')) : ln.name;
+        eps.push(nm.replace(/[#\$]/g, ' ') + '$' + ln.url);
+      }
+    }
+    if (ok && eps.length) return eps;
+  }
+  return [];
+}
+
+// ---------- 接口 ----------
+async function init() { return {}; }
+
+async function home() {
+  const filters = JSON.parse(JSON.stringify(FILTERS));
+  // 标签/片商/女优：站内索引现取做筛选卡片（扁平维度挂各自顶级分类）
+  try {
+    const th = await getText(ZH + '/tags/', ZH + '/');
+    const tags = [];
+    const seen = new Set();
+    const re = /\/zh\/(?:v\d+\/)?tag\/([a-z0-9\-]+)\/"[^>]*>([^<]{1,24})</gi;
+    let m;
+    while ((m = re.exec(th || '')) !== null && tags.length < 120) {
+      const slug = m[1].toLowerCase();
+      const nm = clean(m[2]);
+      if (!nm || /videos$/i.test(nm) || seen.has(slug)) continue;
+      seen.add(slug);
+      tags.push({ n: nm, v: slug });
+    }
+    if (tags.length) filters.tags = [{ key: 'tag', name: '标签', value: tags }];
+  } catch (e) {}
+  try {
+    const sh = await getText(ZH + '/studios/', ZH + '/');
+    const studios = [];
+    const seen = new Set();
+    const re = /\/zh\/studio\/([a-z0-9\-]+)\/"[^>]*>([^<]{1,40})</gi;
+    let m;
+    while ((m = re.exec(sh || '')) !== null && studios.length < 120) {
+      const slug = m[1].toLowerCase();
+      const nm = clean(m[2]);
+      if (!nm || /videos$/i.test(nm) || seen.has(slug)) continue;
+      seen.add(slug);
+      studios.push({ n: nm, v: slug });
+    }
+    if (studios.length) filters.studios = [{ key: 'studio', name: '片商', value: studios }];
+  } catch (e) {}
+  try {
+    const ah = await getText(ZH + '/pornstars/', ZH + '/');
+    const stars = [];
+    const seen = new Set();
+    const re = /\/zh\/pornstar\/([a-z0-9\-]+)\/"[^>]*>([\s\S]{0,600}?)<\/a>/gi;
+    let m;
+    while ((m = re.exec(ah || '')) !== null && stars.length < 120) {
+      const slug = m[1].toLowerCase();
+      const alt = (m[2].match(/alt="([^"]+)"/i) || [])[1] || '';
+      const nm = clean(alt) || clean(m[2]);
+      if (!nm || /videos$/i.test(nm) || seen.has(slug)) continue;
+      seen.add(slug);
+      stars.push({ n: nm, v: slug });
+    }
+    if (stars.length) filters.actress = [{ key: 'star', name: '女优', value: stars }];
+  } catch (e) {}
+  return { class: CLASSES, filters };
+}
+
+async function homeVod() {
+  const html = await getListText(ZH + '/', ZH + '/');
+  return { list: parseCards(html).slice(0, 24) };
+}
+
+async function category(reqIn) {
+  const body = (reqIn && reqIn.body) || {};
+  const tid = String(body.type_id || body.id || '');
+  const page = Math.max(1, parseInt(body.page || body.pg || '1', 10) || 1);
+  const extend = body.filters || body.extend || {};
+  const vmap = await getVMap(false);
+  let url = '';
+  if (tid === 'tags') {
+    url = tagUrl(String(extend.tag || 'creampie'), page, vmap);
+  } else if (tid === 'studios') {
+    url = ZH + '/studio/' + String(extend.studio || 's1-no-1-style') + '/' + (page > 1 ? 'page/' + page + '/' : '');
+  } else if (tid === 'actress') {
+    url = ZH + '/pornstar/' + String(extend.star || 'aoi-tsukasa') + '/' + (page > 1 ? 'page/' + page + '/' : '');
+  } else if (tid.startsWith('tag-')) {
+    url = tagUrl(tid.slice(4), page, vmap);
+  } else {
+    const sub = String(extend.sub || '');
+    url = catUrl(sub || tid, page, vmap);
+  }
+  const html = await getListText(url, ZH + '/');
+  const list = parseCards(html);
+  return { page, pagecount: parsePagecount(html, page), limit: 24, total: 0, list };
+}
+
+async function detail(reqIn) {
+  const body = (reqIn && reqIn.body) || {};
+  const durl = String(body.id || '');
+  const html = await getText(durl, ZH + '/');
+  const slug = (durl.match(/\/video\/([^/]+)\//) || [])[1] || '';
+  const title = clean(((html || '').match(/<h1[^>]*>([\s\S]*?)<\/h1>/i) || [])[1] || slug.toUpperCase());
+  const pic = absUrl(((html || '').match(/og:image"\s+content="([^"]+)"/i) || [])[1] || '');
+  const code = clean(((html || '').match(/Code:<\/span>\s*<span[^>]*>([^<]+)<\/span>/i) || [])[1] || '');
+  const date = clean(((html || '').match(/日期:<\/span>\s*([0-9\-]+)/i) || [])[1] || '');
+  const actors = [];
+  const acRe = /\/zh\/pornstar\/[a-z0-9\-]+\/"[^>]*>([^<]+)</gi;
+  let am;
+  const seenA = new Set();
+  while ((am = acRe.exec(html || '')) !== null) {
+    const nm = clean(am[1]);
+    if (nm && !seenA.has(nm)) { seenA.add(nm); actors.push(nm); }
+  }
+  const studio = clean(((html || '').match(/片商:<\/span>\s*<a[^>]*>([^<]+)<\/a>/i) || [])[1] || '');
+  const tagNames = [];
+  const tgRe = /\/zh\/(?:v\d+\/)?(?:tag|category)\/[a-z0-9\-\/]+\/"[^>]*title="([^"]+)"/gi;
+  let tm;
+  while ((tm = tgRe.exec(html || '')) !== null) {
+    const nm = clean(tm[1]);
+    if (nm && !tagNames.includes(nm)) tagNames.push(nm);
+  }
+  const tsLive = ((html || '').match(/data-ts-live="([^"]+)"/) || [])[1] || '';
+  const tsId = ((html || '').match(/data-ts-id="([^"]+)"/) || [])[1] || '';
+  let eps = [];
+  if (tsLive && tsId) {
+    // 先探 ep=1 拿集数
+    const sources = fme(tsId, tsLive, true);
+    let epCount = 1;
+    if (sources) {
+      const resp = await postPlay(sources, 1, 'direct') || await postPlay(sources, 1, 'dfetch');
+      if (resp && resp.eps) epCount = Math.min(12, Math.max(1, parseInt(resp.eps, 10) || 1));
+    }
+    eps = await resolveEpisodes(tsLive, tsId, epCount);
+  }
+  if (!eps.length) eps = ['正片$' + durl];
+  const vod = {
+    vod_id: durl,
+    vod_name: title,
+    vod_pic: pic,
+    vod_remarks: code,
+    vod_year: (date.match(/(\d{4})/) || [])[1] || '',
+    vod_class: tagNames.join(' / '),
+    vod_actor: actors.join(' '),
+    vod_director: studio,
+    vod_content: title,
+    vod_play_from: 'JavDock',
+    vod_play_url: eps.join('#'),
+  };
+  subRegister([code, slug, durl], vod);
+  return { list: [vod] };
+}
+
+async function play(reqIn) {
+  const body = (reqIn && reqIn.body) || {};
+  const id = String(body.id || '');
+  const subsP = subSearchAll(subNormKey(id)).catch(() => []);
+  const headers = { 'User-Agent': UA, 'Referer': 'https://streamtape.com/' };
+  let url = id;
+  if (/\/zh\/video\//.test(id)) {
+    // 集 id 是详情页（详情时解析失败）：现走整链
+    const html = await getText(id, ZH + '/');
+    const tsLive = ((html || '').match(/data-ts-live="([^"]+)"/) || [])[1] || '';
+    const tsId = ((html || '').match(/data-ts-id="([^"]+)"/) || [])[1] || '';
+    if (tsLive && tsId) {
+      const eps = await resolveEpisodes(tsLive, tsId, 1);
+      if (eps.length) url = eps[0].split('$')[1] || id;
+    }
+  } else if (/streamtape\.com\/get_video/i.test(id)) {
+    url = await resolveStreamtape(id);
+  }
+  const res = { parse: 0, url, header: headers };
+  return subAttach(res, subsP);
+}
+
+async function search(reqIn) {
+  const body = (reqIn && reqIn.body) || {};
+  const wd = String(body.wd || body.keyword || '').trim();
+  const page = Math.max(1, parseInt(body.page || body.pg || '1', 10) || 1);
+  if (!wd) return { page, pagecount: 1, limit: 24, total: 0, list: [] };
+  const url = ZH + '/search/' + encodeURIComponent(wd) + '/' + (page > 1 ? 'page/' + page + '/' : '');
+  const html = await getListText(url, ZH + '/');
+  const list = parseCards(html);
+  return { page, pagecount: parsePagecount(html, page), limit: 24, total: 0, list };
+}
+
+// ---------------- 字幕聚合（沿用旧版 Layer A） ----------------
+function subNormKey(k) {
+  const s = String(k || '');
+  const i = s.indexOf('$');
+  if (i > 0) {
+    const before = s.slice(0, i);
+    if (before.length <= 30 && !/[{/]/.test(before) && !/http/i.test(before)) return s.slice(i + 1).trim();
+  }
+  return s.trim();
+}
+
+// detail 侧登记: 片名按 [detail 入参 id, vod_id, 每个 episode 的
+// 播放 id] 多键写入 subNameCache, 并以首个 episode id 预热搜索。
+function subRegister(detailIds, vod) {
+  try {
+    if (!vod || !vod.vod_name) return;
+    const name = String(vod.vod_name);
+    const keys = new Set();
+    for (const i of (Array.isArray(detailIds) ? detailIds : [detailIds])) {
+      if (i) keys.add(String(i));
+    }
+    if (vod.vod_id) keys.add(String(vod.vod_id));
+    const eps = [];
+    for (const grp of String(vod.vod_play_url || '').split('$$$')) {
+      for (const seg of grp.split('#')) {
+        const k = seg.indexOf('$');
+        if (k >= 0) {
+          const ep = seg.slice(k + 1);
+          if (ep) { keys.add(ep); eps.push(ep); }
+        }
+      }
+    }
+    for (const k of keys) subCacheName(k, name);
+    const warmKey = eps[0] || (vod.vod_id ? String(vod.vod_id) : '');
+    if (warmKey) subWarm(warmKey);
+  } catch (e) { /* 字幕登记失败不影响详情 */ }
+}
+
+// play 侧挂载: 仅当结果带非空 url 且字幕有命中时才加 subs 键。
+async function subAttach(res, subsP) {
+  try {
+    const subs = await subsP;
+    if (subs && subs.length && res && typeof res === 'object' && res.url) res.subs = subs;
+  } catch (e) { /* 字幕挂载失败不影响播放结果 */ }
+  return res;
+}
+
+// ---------------- 字幕聚合 (Layer A 重写, 2026-10-23) ----------------
+// 按用户自有迅雷看看 REX 组件 (xunlei.subtitle) 的方法重写: 旧版把
+// [番号, 全标题, 番号+标题] 多个键的召回合并成一池只排序不过滤,
+// 全标题键的模糊召回灌进大量别片字幕 (实测 JUR-887 全标题键池
+// 前排即 JUX-021 等别片), 且迅雷档位恒占满上限 10, SubtitleCat
+// 永远挤不进来。新版三招 (与组件一致):
+// (a) 键序逐个查、首个有结果的键即停 — 番号键命中的池小而准;
+// (b) 命中后严过滤: 条目 name/langs/ext 须含番号 (宽松形亦可)
+//     或片名全文, 不含的全扔, 无回退 (组件原法的回退宽松名单
+//     在冷门番号上会把邻近番号的模糊池整池放行, 实测有害已删;
+//     乱码单字键亦实测能召回无关字幕, 同样靠严过滤挡下);
+// (c) 组件打分: cid_match 100000、含番号 +25000, 再加 oracle 自
+//     带 score / fingerprintScore / 下载量, 按名+址去重取 top。
+// 槽位 (用户钦定): 迅雷 (键序 [番号, 紧凑番号]) > 迅雷看看
+// (组件完整键序 [番号, 紧凑番号, 番号+标题, 紧凑番号+标题,
+// 全标题]) > SubtitleCat; 两迅雷槽同走同一 oracle 接口、不管
+// 重不重复, 合并按 URL 去重、同条归高档位。合并序 = 档位 ->
+// 语言 (简中>繁中>双语>英文>日文>其他, 沿用 subLangOf 口径)
+// -> 分数; 全局上限 10、单槽软上限 8 (SubtitleCat 留位)。
+// 全程 subHttp (框架 req 主栈), 迅雷系逐请求超时 3s、键序串行
+// 首中即停; 总预算 6s、失败全静默; 无结果时 play 返回对象不带
+// subs 键, 与未接入前逐字段一致。SubHD (下载被站方门控) 与
+// 射手 (源站 522) 仍不接入。
+const SUB_TTL = 10 * 60 * 1000;
+const subNameCache = new Map();   // durl -> 片名 (detail 时 best-effort 写入)
+const subResultCache = new Map(); // durl -> {ts, subs}
+const SUB_UA = (typeof UA !== 'undefined' && UA) ? UA : 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/604.1.14 (KHTML, like Gecko)';
+
+function subCleanText(s) {
+  return String(s || '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+}
+
+// subHttp: 状态码不抛错、仅 2xx 给正文、文本恒等变换防自动 JSON 解析, 底层框架 req。
+async function subHttp(url, headers, timeoutMs) {
+  try {
+    const r = await req.request({
+      method: 'GET',
+      url,
+      headers: headers || {},
+      timeout: timeoutMs || 10000,
+      responseType: 'text',
+      transformResponse: [(d) => d],
+      validateStatus: () => true,
+      maxRedirects: 5,
+    });
+    const text = typeof r.data === 'string' ? r.data : (r.data == null ? '' : String(r.data));
+    const ok = r.status >= 200 && r.status < 300;
+    return { status: r.status || 0, body: ok ? text : '' };
+  } catch (e) {
+    return { status: 0, body: '' };
+  }
+}
+
+function subCacheName(durl, name) {
+  if (!durl || !name) return;
+  subNameCache.set(durl, String(name));
+  if (subNameCache.size > 200) subNameCache.delete(subNameCache.keys().next().value);
+}
+
+function subSlugTitle(durl) {
+  const slug = (String(durl || '').match(/\/video\/([^/]+)\//) || [])[1] || '';
+  return slug ? subCleanText(slug.replace(/[-_]+/g, ' ')) : '';
+}
+
+// 番号抽取 (移植自迅雷看看 REX 组件 extractSearchCode 的核心档)
+function subExtractCode(text) {
+  const s = String(text || '').toUpperCase().replace(/[._]/g, ' ').replace(/\s+/g, ' ');
+  const pats = [
+    /\bFC2(?:[- ]?PPV)?[- ]?\d{5,8}\b/,
+    /\bCARIBBEANCOM[- ]?\d{6}[- ]?\d{3}\b/,
+    /\bCARIB(?:PR)?[- ]?\d{6,8}\b/,
+    /\b1PONDO[- ]?\d{6,8}\b/,
+    /\bHEYZO[- ]?\d{3,6}\b/,
+    /\b[A-Z]{2,10}[- ]\d{2,8}[A-Z]?\b/,
+    /\b[A-Z]{2,10}\d{2,8}[A-Z]?\b/,
+  ];
+  for (const re of pats) {
+    const m = s.match(re);
+    if (m) {
+      let code = m[0].replace(/\s+/g, '-').replace(/-+/g, '-');
+      // Caribbeancom 番号本体是日期码 (022009-991), 字幕源按日期码索引
+      if (code.indexOf('CARIBBEANCOM-') === 0) code = code.slice('CARIBBEANCOM-'.length);
+      return code;
+    }
+  }
+  return '';
+}
+
+// 搜索上下文: 片名、番号、紧凑番号、标题部分 (去番号与噪声词)
+function subCtx(durl) {
+  const title = (subNameCache.get(durl) || subSlugTitle(durl) || '').trim();
+  const code = subExtractCode(title) || subExtractCode(String(durl || ''));
+  const compact = code ? code.replace(/[-_ ]/g, '') : '';
+  let titlePart = '';
+  if (code && title) {
+    titlePart = title
+      .replace(new RegExp(code.replace(/[-_]/g, '[-_ ]?'), 'i'), ' ')
+      .replace(/\b(UNCENSORED|LEAK|OTHER|COMPLETE|FULL|HDR|WEB|BLURAY|BDRIP|WEBDL|REMUX|X264|X265|10BIT|8BIT|HEVC|AVC)\b/gi, ' ')
+      .replace(/\b(?:EP|E|S|SEASON)\s*\d{1,3}\b/gi, ' ')
+      .replace(/^[\s\-_:]+|[\s\-_:]+$/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (titlePart === code || titlePart === compact) titlePart = '';
+  }
+  return { title, code, compact, titlePart };
+}
+
+// 迅雷槽键序: 只番号两键 (锚定)
+function subKeysX(ctx) {
+  const keys = [];
+  if (ctx.code) {
+    keys.push(ctx.code);
+    if (ctx.compact && ctx.compact !== ctx.code) keys.push(ctx.compact);
+  }
+  return keys;
+}
+
+// 迅雷看看槽键序: 组件完整键序 (番号、紧凑番号、番号+标题、
+// 紧凑番号+标题、全标题), 逐个查、首中即停。
+function subKeysXL(ctx) {
+  const keys = subKeysX(ctx);
+  if (ctx.code && ctx.titlePart) {
+    keys.push(ctx.code + ' ' + ctx.titlePart);
+    keys.push(ctx.compact + ' ' + ctx.titlePart);
+  }
+  if (ctx.title && ctx.title !== ctx.code) keys.push(ctx.title);
+  return [...new Set(keys)].filter((k) => k.length >= 2);
+}
+
+// 严过滤的匹配文本 (组件口径: 片名 + 上下文, 全小写与去分隔符两形)
+function subMatchOf(durl, ctx) {
+  const text = ((ctx.title || '') + ' ' + String(durl || '')).trim().toLowerCase();
+  const title = (ctx.title || '').toLowerCase();
+  return {
+    text,
+    loose: text.replace(/[-_\s.]/g, ''),
+    title,
+    titleLoose: title.replace(/[-_\s.]/g, ''),
+  };
+}
+
+// 语言判定: rank 越小越优先 (简中 > 繁中 > 双语 > 英文 > 其他)
+function subLangOf(name, langs) {
+  const s = (String(name || '') + ' ' + String(langs || '')).toLowerCase();
+  // 尾码优先 (2026-11-07)：SubtitleCat 文件形如 "<标题>-<语码>.srt"，尾码才是文件实际语言；标题里的"简体中文"是原字幕名，不能覆盖尾码。
+  const tail = String(name || '').match(/[-_.]([a-z]{2,3})\.(?:srt|vtt|ass|ssa)$/i);
+  if (tail) {
+    const c = tail[1].toLowerCase();
+    if (c === 'zh' || c === 'chs' || c === 'cn' || c === 'hans') return { tag: '简中', rank: 0 };
+    if (c === 'cht' || c === 'tw' || c === 'hant') return { tag: '繁中', rank: 1 };
+    if (c === 'en' || c === 'eng') return { tag: '英文', rank: 3 };
+    if (c === 'ja' || c === 'jpn' || c === 'jp') return { tag: '日文', rank: 4 };
+    if (/^(fr|fre|de|ger|es|spa|it|ita|pt|por|ru|rus|nl|dut|sv|swe|da|dan|fi|fin|no|nor|pl|pol|cs|cze|sk|slo|hu|hun|ro|rum|bg|bul|uk|ukr|el|gre|tr|tur|ar|ara|he|heb|hi|hin|id|ind|ms|may|vi|vie|th|tha|km|khm|ko|kor|ak|af|afr|sq|alb|eu|baq|ca|cat|gl|glg|cy|wel|ga|gle|gd|gla|br|bre|co|cos|eo|epo|et|est|lv|lav|lt|lit|mt|mlt|sl|slv|mk|mac|sr|srp|hr|hrv|bs|bos|am|amh|so|som|sw|swa|yo|yor|ig|ibo|ha|hau|zu|zul|xh|xho|st|sot|sn|sna|ka|geo|hy|arm|az|aze|kk|kaz|uz|uzb|mn|mon|ky|kir|tg|tgk|tk|tuk|ti|tir|fa|per|ur|urd|bn|ben|ta|tam|te|tel|ml|mal|mr|mar|pa|pan|gu|guj|kn|kan|as|asm|or|ori|sa|san|ne|nep|si|sin|my|bur|lo|lao)$/.test(c)) return { tag: '', rank: 5 };
+  }
+  if (/简体|简中|chs|zh[-_. ]?cn|zh[-_. ]?hans/.test(s)) return { tag: '简中', rank: 0 };
+  if (/繁体|繁中|cht|zh[-_. ]?tw|zh[-_. ]?hk|zh[-_. ]?hant/.test(s)) return { tag: '繁中', rank: 1 };
+  if (/双语|中英|中日|bilingual/.test(s)) return { tag: '双语', rank: 2 };
+  if (/英文|english|eng|(^|[-_. ])en([-_. ]|$)/.test(s)) return { tag: '英文', rank: 3 };
+  if (/日文|日语|japanese|jpn|(^|[-_. ])ja([-_. ]|$)/.test(s)) return { tag: '日文', rank: 4 };
+  return { tag: '', rank: 5 };
+}
+
+const SUB_TEXT_RE = /\.(srt|vtt|ass|ssa)(\?|#|$)/i;
+
+// 文本字幕格式判定: 文件名扩展名 > 条目 ext 字段 > url 后缀;
+// 压缩包一律剔除 (与组件 getExt 口径一致, 只认 srt/vtt/ass/ssa)。
+function subFmtOf(name, ext, url) {
+  const hay = (String(name || '') + ' ' + String(url || '')).toLowerCase();
+  if (/\.(zip|rar|7z)(\?|#|$)/.test(hay)) return '';
+  const fromName = String(name || '').toLowerCase().match(/\.(srt|vtt|ass|ssa)$/);
+  if (fromName) return fromName[1];
+  const e = String(ext || '').toLowerCase().replace(/^\./, '');
+  if (/^(srt|vtt|ass|ssa)$/.test(e)) return e;
+  const fromUrl = String(url || '').match(SUB_TEXT_RE);
+  if (fromUrl) return fromUrl[1].toLowerCase();
+  return '';
+}
+
+// 裸哈希名不可读: 显示名换成番号字幕 (匹配/过滤仍用原名)
+function subDispName(nm, code) {
+  const base = String(nm || '').replace(/\.(srt|vtt|ass|ssa)$/i, '');
+  if (/^[0-9a-f]{24,}$/i.test(base.trim())) return code ? code + ' 字幕' : '字幕';
+  return nm;
+}
+
+// oracle 单键查询 (同趟搜索内按键缓存, 两槽共用, 不重复发请求)
+async function subOracle(key, ocache) {
+  if (ocache.has(key)) return ocache.get(key);
+  const p = (async () => {
+    const r = await subHttp('https://api-shoulei-ssl.xunlei.com/oracle/subtitle?name=' + encodeURIComponent(key),
+      { 'User-Agent': 'ForwardWidgets/1.0.2', Accept: '*/*' }, 3000);
+    if (r.status !== 200 || !r.body) return [];
+    let j;
+    try { j = JSON.parse(r.body); } catch (e) { return []; }
+    if (!j || Number(j.code) !== 0 || !Array.isArray(j.data)) return [];
+    return j.data;
+  })();
+  ocache.set(key, p);
+  return p;
+}
+
+// oracle 条目归一 (组件 normalizeResult 的字段口径)
+function subNormItem(it) {
+  const name = String(it.name || it.Name || it.title || it.Title || it.filename || it.FileName || '字幕');
+  const langs = Array.isArray(it.languages) ? it.languages.join(',')
+    : (Array.isArray(it.Languages) ? it.Languages.join(',') : String(it.langs || it.Langs || it.language || ''));
+  return {
+    name,
+    langs,
+    ext: String(it.ext || it.Ext || it.format || it.Format || ''),
+    url: String(it.url || it.Url || ''),
+    cid: Boolean(it.cid_match ?? it.CidMatch),
+    down: Number(it.down_count || it.DownCount || it.downloads || it.Downloads || 0) || 0,
+    score: Number(it.score || it.Score || 0) || 0,
+    fp: Number(it.fingerprintf_score || it.fingerprint_score || it.FingerprintScore || it.fingerprintfScore || 0) || 0,
+    duration: Number(it.duration || it.Duration || 0) || 0,
+    size: Number(it.file_size || it.FileSize || it.size || it.Size || 0) || 0,
+  };
+}
+
+// 严过滤 (组件口径): 条目 name/langs/ext 须含番号 (原形或宽松
+// 形) 或片名全文, 否则扔掉。片名分支必须守非空: 个别蜘蛛的
+// 播放 id 与 detail 登记键对不上时片名缓存会落空 (title=''),
+// 空串是任何字符串的子串, 不守就会全池放行 (bigbuttshub 实测
+// 教训: 假番号 EMPTY-24 搜出的 Sherlock 剧集字幕整页漏入)。
+function subRelevant(it, ctx, match) {
+  const text = (it.name + ' ' + it.langs + ' ' + it.ext).toLowerCase();
+  const loose = text.replace(/[-_\s.]/g, '');
+  if (ctx.code) {
+    if (text.includes(ctx.code.toLowerCase())) return true;
+    if (ctx.compact && loose.includes(ctx.compact.toLowerCase())) return true;
+  }
+  if (!match.text) return false;
+  return text.includes(match.text) || loose.includes(match.loose)
+    || (match.title ? (text.includes(match.title) || loose.includes(match.titleLoose)) : false)
+    || match.text.includes(text);
+}
+
+// 组件打分 (scoreItem 的电影路径): cid_match 100000、含番号
+// +25000、oracle 自带 score/fingerprintScore、下载量、时长/大小。
+function subScoreItem(it, ctx, match) {
+  const text = (it.name + ' ' + it.langs + ' ' + it.ext).toLowerCase();
+  const loose = text.replace(/[-_\s.]/g, '');
+  let s = (it.cid ? 100000 : 0) + it.down / 10000;
+  if (ctx.code && (text.includes(ctx.code.toLowerCase()) || (ctx.compact && loose.includes(ctx.compact.toLowerCase())))) s += 25000;
+  s += Math.max(0, it.score) + Math.max(0, it.fp);
+  if (it.duration > 0) s += 50;
+  if (it.size > 0) s += Math.min(it.size / 1024 / 1024, 20);
+  if (match.title && (text.includes(match.title) || loose.includes(match.titleLoose))) s += 1000;
+  if (ctx.code) s += 500;
+  if (text.includes('sub') || text.includes('subtitle') || text.includes('字幕')) s += 300;
+  return s;
+}
+
+// 迅雷系槽位 (迅雷 tier 0 / 迅雷看看 tier 1): 键序逐个查、首个
+// 有结果的键即停; 命中池只过严过滤、无任何回退 — 组件原法的
+// 「过滤到空回退宽松名单」在冷门番号上实测有害 (oracle 对无精
+// 确字幕的番号返回邻近番号的模糊池, 回退等于整池垃圾放行:
+// MOGK-006 挂上 MOGK-004/002、FC2-PPV-4991508 挂上他人番号),
+// 与「宁缺毋滥」冲突, 故删除 (与 REX 版相关性闸门口径一致)。
+async function subSlotOracle(keys, src, tier, ctx, match, ocache, bag) {
+  let pool = null;
+  for (const k of keys) {
+    const list = await subOracle(k, ocache);
+    if (list && list.length) { pool = list; break; }
+  }
+  if (!pool) return;
+  const items = [];
+  for (const raw of pool) {
+    if (!raw) continue;
+    const it = subNormItem(raw);
+    if (!it.url) continue;
+    const fmt = subFmtOf(it.name, it.ext, it.url);
+    if (!fmt) continue;
+    items.push({ name: it.name, langs: it.langs, ext: it.ext, url: it.url, fmt, norm: it });
+  }
+  if (!items.length) return;
+  const finalItems = items.filter((it) => subRelevant(it, ctx, match));
+  for (const it of finalItems) {
+    const lang = subLangOf(it.name, it.langs);
+    bag.push({ src, tier, name: subDispName(it.name, ctx.code), url: it.url, fmt: it.fmt, lang: lang.tag, langRank: lang.rank, score: subScoreItem(it.norm, ctx, match), dur: it.norm.duration });
+  }
+}
+
+// SubtitleCat 槽 (tier 2): 沿用旧芯搜索/解析 (按番号键搜、逐页
+// 取按语言分的直链), 同样过严过滤 (无回退)。
+async function subFromSubtitleCat(ctx, match, bag) {
+  const key = ctx.code || ctx.title;
+  if (!key) return;
+  const r = await subHttp('https://subtitlecat.com/index.php?search=' + encodeURIComponent(key),
+    { 'User-Agent': SUB_UA, Referer: 'https://subtitlecat.com/' }, 5000);
+  if (r.status !== 200 || !r.body) return;
+  const pages = [];
+  const seen = new Set();
+  for (const m of r.body.matchAll(/href="(subs\/\d+\/[^"]+\.html)"/g)) {
+    if (seen.has(m[1])) continue;
+    seen.add(m[1]);
+    pages.push(m[1]);
+    if (pages.length >= 3) break;
+  }
+  await Promise.all(pages.map(async (p) => {
+    const pr = await subHttp('https://subtitlecat.com/' + p, { 'User-Agent': SUB_UA, Referer: 'https://subtitlecat.com/' }, 4000);
+    if (pr.status !== 200 || !pr.body) return;
+    for (const m of pr.body.matchAll(/href="(\/subs\/\d+\/[^"]+\.(?:srt|vtt|ass))"/gi)) {
+      let nm = m[1].split('/').pop() || '字幕';
+      try { nm = decodeURIComponent(nm); } catch (e) { /* 保持原样 */ }
+      if (!subRelevant({ name: nm, langs: '', ext: '' }, ctx, match)) continue;
+      const lang = subLangOf(nm, '');
+      const fmt = (nm.match(/\.(srt|vtt|ass)$/i) || [])[1].toLowerCase();
+      bag.push({ src: 'SubtitleCat', tier: 2, name: nm, url: 'https://subtitlecat.com' + m[1], fmt, lang: lang.tag, langRank: lang.rank, score: 0 });
+    }
+  }));
+}
+
+// 合并: 档位 -> 语言 -> 分数; 按 URL 去重 (同条归先到高档位);
+// 全局上限 10、单槽软上限 8 (给 SubtitleCat 留位)。
+// 时长后缀（2026-11-02）：oracle 给毫秒（>100000 视为毫秒除 1000），
+// 秒级原值直接用；无时长不显示、不编造。
+// 去重键用秒（2026-11-02 名字+时长口径）：毫秒值 >100000 除 1000；
+// 无时长记 nodur（沿用名字去重）；同名同时长才算重复。
+function subDurSec(v) {
+  let s = Number(v) || 0;
+  if (s > 100000) s = Math.floor(s / 1000);
+  return s > 0 ? s : 0;
+}
+function subDurStr(v) {
+  let s = Number(v) || 0;
+  if (s > 100000) s = Math.floor(s / 1000);
+  if (s <= 0) return '';
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  const mm = h > 0 ? String(m).padStart(2, '0') : String(m);
+  const ss = String(sec).padStart(2, '0');
+  return h > 0 ? h + ':' + mm + ':' + ss : mm + ':' + ss;
+}
+function subMerge(items) {
+  const sorted = items.slice().sort((a, b) =>
+    (a.tier - b.tier) || (a.langRank - b.langRank) || (b.score - a.score) || String(a.name).localeCompare(String(b.name)));
+  const seenUrl = new Set();
+  const seenName = new Set();
+  const perTier = {};
+  const out = [];
+  for (const it of sorted) {
+    if (out.length >= 10) break;
+    if (seenUrl.has(it.url)) continue;
+    const nameKey = (it.lang || '') + '|' + it.name.toLowerCase().replace(/\.(srt|vtt|ass|ssa)$/i, '') + '|' + (subDurSec(it.dur) || 'nodur');
+    if (seenName.has(nameKey)) continue;
+    if ((perTier[it.tier] || 0) >= 8) continue;
+    seenUrl.add(it.url);
+    seenName.add(nameKey);
+    perTier[it.tier] = (perTier[it.tier] || 0) + 1;
+    const cleanName = it.name.replace(/\.(srt|vtt|ass|ssa)$/i, '').slice(0, 60);
+    const dur = subDurStr(it.dur);
+    out.push({ name: it.src + '·' + (it.lang ? it.lang + '·' : '') + cleanName + (dur ? '·' + dur : ''), url: it.url, format: it.fmt });
+  }
+  return out;
+}
+
+const subInflight = new Map(); // durl -> Promise<subs> (detail 预热与 play 共用同一趟)
+
+async function subSearchAll(durl) {
+  const hit = subResultCache.get(durl);
+  if (hit && Date.now() - hit.ts < SUB_TTL) return hit.subs;
+  if (subInflight.has(durl)) return subInflight.get(durl);
+  const p = (async () => {
+    const ctx = subCtx(durl);
+    let subs = [];
+    if (ctx.code || ctx.title) {
+      const match = subMatchOf(durl, ctx);
+      const bag = [];
+      const ocache = new Map();
+      const jobs = [
+        subSlotOracle(subKeysX(ctx), '迅雷', 0, ctx, match, ocache, bag),
+        subSlotOracle(subKeysXL(ctx), '迅雷看看', 1, ctx, match, ocache, bag),
+        subFromSubtitleCat(ctx, match, bag),
+      ].map((jp) => Promise.resolve(jp).catch(() => {}));
+      const all = Promise.allSettled(jobs);
+      // 总预算 6s: 到点先用已入 bag 的部分合并返回; 后台源跑完
+      // 后若凑出结果再迟填缓存 (慢出口下 detail 预热靠此命中)。
+      // 空结果不缓存 (无字幕的片每次点播重查, 由在途去重兜底)。
+      await Promise.race([all, new Promise((r) => setTimeout(r, 6000))]);
+      subs = subMerge(bag);
+      if (subs.length) {
+        subResultCache.set(durl, { ts: Date.now(), subs });
+        if (subResultCache.size > 200) subResultCache.delete(subResultCache.keys().next().value);
+      } else {
+        all.then(() => {
+          const late = subMerge(bag);
+          if (late.length) {
+            subResultCache.set(durl, { ts: Date.now(), subs: late });
+            if (subResultCache.size > 200) subResultCache.delete(subResultCache.keys().next().value);
+          }
+        }).catch(() => {});
+      }
+    }
+    return subs;
+  })();
+  subInflight.set(durl, p);
+  try { return await p; } finally { subInflight.delete(durl); }
+}
+
+// detail 入口即预热 (不 await): 慢出口下单趟搜索可达数秒, 让它
+// 与详情页的铸造链并行跑, 用户点播时 play 直接命中缓存/在途。
+function subWarm(durl) {
+  subSearchAll(durl).catch(() => {});
+}
+
+export default function createSpider() {
+  return {
+    meta: { key: KEY, name: NAME, type: 3 },
+    api: async (fastify) => {
+      fastify.post('/init', init);
+      fastify.post('/home', home);
+      fastify.post('/homeVod', homeVod);
+      fastify.post('/category', category);
+      fastify.post('/detail', detail);
+      fastify.post('/play', play);
+      fastify.post('/search', search);
+    },
+  };
+}
