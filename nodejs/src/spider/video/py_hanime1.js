@@ -249,4 +249,17 @@ async function play(reqIn) {
   return { parse: 0, url: '', header };
 }
 
-export default { key: KEY, name: NAME, init, home, homeVod, category, detail, play, search };
+export default function createSpider() {
+  return {
+    meta: { key: KEY, name: NAME, type: 3 },
+    api: async (fastify) => {
+      fastify.post('/init', init);
+      fastify.post('/home', home);
+      fastify.post('/homeVod', homeVod);
+      fastify.post('/category', category);
+      fastify.post('/detail', detail);
+      fastify.post('/play', play);
+      fastify.post('/search', search);
+    },
+  };
+}
