@@ -1,4 +1,7 @@
 // Javtiful - CatPawOpen JS Spider（2026-10-30 新源）
+// 2026-12-07 播放接口改版跟进（照 JavLust 新链）：playback 对象内分开抽 endpoint/ticket
+// （ticket 可选），POST 取 sources，renewTicket 续票一次；每源探活，探不过走 WAF 重试
+// （failedMedia 换 retrySrc）；详情行带 ?e=<endpoint>，play 时剥参探活、探不过现铸重试。
 // 站点：https://javtiful.com/（点播站；首页重定向到 /main）
 // 结构（2026-10-30 VM 全链实测）：
 //  - 列表：卡片链接 /video/{id}/{slug}；分类 /category/{slug}；
@@ -153,28 +156,94 @@ async function category(reqIn) {
   return { page, pagecount: 9999, limit: 90, total: list.length ? 999999 : 0, list };
 }
 
-async function fetchPlayback(durl, html) {
-  // 详情页内联 JSON： "playback":{"endpoint":"…","ticket":"…"}
-  const pm = html.match(/"playback"\s*:\s*\{\s*"endpoint"\s*:\s*"([^"]+)"\s*,\s*"ticket"\s*:\s*"([^"]+)"/i);
-  if (!pm) return null;
-  const endpoint = pm[1].startsWith('http') ? pm[1] : HOST + pm[1];
-  const ticket = pm[2];
-  const embedMatch = html.match(/"embedUrl"\s*:\s*"([^"]+)"/i);
-  const referer = embedMatch ? embedMatch[1] : durl;
+// POST playback endpoint 取 sources（ticket 可选；failedToken 给 WAF 重试换 retrySrc）
+async function postSources(endpoint, ticket, failedToken, referer) {
   try {
-    const { data } = await req.post(endpoint, 'ticket=' + encodeURIComponent(ticket), {
+    let body = ticket ? 'ticket=' + encodeURIComponent(ticket) : '';
+    if (failedToken) body += (body ? '&' : '') + 'failedMedia=' + encodeURIComponent(failedToken);
+    const { data } = await req.post(endpoint, body, {
       headers: {
         'User-Agent': UA,
-        'Content-Type': 'application/x-www-form-urlencoded',
+        'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+        'Accept': 'application/json',
         'X-Requested-With': 'XMLHttpRequest',
         'Referer': referer,
       },
       timeout: 15000,
+      validateStatus: () => true,
     });
-    const j = typeof data === 'string' ? JSON.parse(data) : data;
-    if (j && j.success && Array.isArray(j.sources) && j.sources.length) return j.sources;
-  } catch {}
-  return null;
+    return typeof data === 'string' ? JSON.parse(data) : data;
+  } catch { return null; }
+}
+
+// 探活：Range 探首字节判真媒体（axios 跟跳）。探活只作选路依据，探不过不丢弃地址。
+async function probeMedia(url, referer) {
+  try {
+    const r = await req.get(url, {
+      headers: { 'User-Agent': UA, 'Referer': referer || HOST + '/', 'Range': 'bytes=0-2047', 'Accept': '*/*' },
+      timeout: 10000,
+      responseType: 'arraybuffer',
+      validateStatus: () => true,
+      maxRedirects: 4,
+    });
+    const status = r.status || 0;
+    if (status !== 200 && status !== 206) return false;
+    const buf = Buffer.from(r.data || []);
+    if (buf.length <= 16) return false;
+    const ct = String((r.headers && (r.headers['content-type'] || r.headers['Content-Type'])) || '').toLowerCase();
+    const magic = buf.slice(4, 8).toString('latin1') === 'ftyp' || buf.slice(0, 7).toString('latin1') === '#EXTM3U' || buf[0] === 0x47;
+    return /video|mpegurl|octet-stream/.test(ct) || magic;
+  } catch { return false; }
+}
+
+// 详情页内联 playback -> sources（现取现投）。返回 { quals:[{label,h,url}], fbUrl, endpoint, referer }
+// 2026-12-07 新链：endpoint=/playback/token=<hex>（ticket 可选）；renewTicket 续票一次；
+// 每源探活，探不过且站方给 WAF 重试标记时带 failedMedia 换 retrySrc 再探。
+async function fetchPlayback(durl, html) {
+  const out = { quals: [], fbUrl: '', endpoint: '', referer: durl };
+  const pb = String(html || '').match(/"playback"\s*:\s*\{([^}]*)\}/i);
+  const scope = pb ? pb[1] : String(html || '');
+  const epM = scope.match(/"endpoint"\s*:\s*"([^"]+)"/i);
+  if (!epM) return out;
+  let endpoint = epM[1].startsWith('http') ? epM[1] : HOST + epM[1];
+  const tkM = scope.match(/"ticket"\s*:\s*"([^"]+)"/i);
+  let ticket = tkM ? tkM[1] : '';
+  const embedMatch = html.match(/"embedUrl"\s*:\s*"([^"]+)"/i);
+  const referer = embedMatch ? embedMatch[1] : durl;
+  out.endpoint = endpoint;
+  out.referer = referer;
+  let j = await postSources(endpoint, ticket, '', referer);
+  if (j && j.renewTicket) {
+    if (ticket) ticket = String(j.renewTicket);
+    else endpoint = HOST + '/playback/token=' + encodeURIComponent(String(j.renewTicket));
+    out.endpoint = endpoint;
+    j = await postSources(endpoint, ticket, '', referer);
+  }
+  if (!j || !j.success || !Array.isArray(j.sources) || !j.sources.length) return out;
+  const seen = new Set();
+  for (const s of j.sources) {
+    if (!s) continue;
+    if (s.fallbackSrc && !out.fbUrl) out.fbUrl = absUrl(s.fallbackSrc);
+    if (!s.src) continue;
+    const cand = absUrl(s.src);
+    if (seen.has(cand)) continue;
+    seen.add(cand);
+    let h = parseInt(s.size, 10) || 0;
+    if (!h) { const lm = String(s.src).match(/\/(\d+)p\//); h = lm ? parseInt(lm[1], 10) : 0; }
+    const label = s.label || (h ? h + 'p' : '播放');
+    let url = cand;
+    const ok = await probeMedia(cand, referer);
+    if (!ok && (s.wafAliasRetry || s.retryCdnOrigin)) {
+      const tokM = cand.match(/\/playback\/token=([0-9a-f]+)/i);
+      if (tokM) {
+        const rr = await postSources(endpoint, ticket, tokM[1], referer);
+        if (rr && rr.success && rr.retrySrc) url = absUrl(rr.retrySrc);
+      }
+    }
+    out.quals.push({ label, h, url });
+  }
+  out.quals.sort((a, b) => b.h - a.h);
+  return out;
 }
 
 async function detail(reqIn) {
@@ -192,25 +261,16 @@ async function detail(reqIn) {
     const embedUrl = em ? em[1] : '';
     let playUrl = '';
     const lineUrls = [];
-    const sources = await fetchPlayback(durl, html);
-    if (sources) {
+    const pb = await fetchPlayback(durl, html);
+    if (pb && (pb.quals.length || pb.fbUrl)) {
       const lines = [];
-      const abs = (u) => {
-        // 2026-11-01 站方 sources 改相对地址 MP4（如 /media/video/115295/720p?…，无 .mp4 后缀）：
-        // 相对地址对播放器无意义，必须补成绝对地址（旧格式是绝对地址，无需处理）。
-        u = String(u || '');
-        if (!u) return u;
-        if (/^https?:\/\//i.test(u)) return u;
-        return HOST + (u.startsWith('/') ? u : '/' + u);
-      };
-      for (const s of sources) {
-        if (!s.src) continue;
-        const label = s.label || (s.size ? s.size + 'p' : '播放');
-        lines.push(label + '$' + abs(s.src));
-        lineUrls.push(abs(s.src));
+      // 行尾带 ?e=<endpoint>：play 时剥参探活，探不过用 endpoint 现铸重试（令牌绑铸造出口、WAF 重试地址短效）
+      const withE = (u) => pb.endpoint ? u + (u.includes('?') ? '&e=' : '?e=') + encodeURIComponent(pb.endpoint) : u;
+      for (const q of pb.quals) {
+        lines.push(q.label + '$' + withE(q.url));
+        lineUrls.push(q.url);
       }
-      const fb = sources.find(s => s.fallbackSrc);
-      if (fb) { lines.push('MP4$' + abs(fb.fallbackSrc)); lineUrls.push(abs(fb.fallbackSrc)); }
+      if (pb.fbUrl) { lines.push('MP4$' + withE(pb.fbUrl)); lineUrls.push(pb.fbUrl); }
       if (lines.length) playUrl = lines.join('#');
     }
     if (!playUrl) { playUrl = '网页播放$' + (embedUrl || durl); lineUrls.push(embedUrl || durl); }
@@ -233,9 +293,45 @@ async function detail(reqIn) {
 async function play(reqIn) {
   let id = String(reqIn?.body?.id || '').trim();
   if (id.includes('$')) id = id.split('$').pop().trim();
+  // 剥 ?e=<endpoint>：detail 行尾带的现铸入口，探活失败时用它重铸
+  let endpoint = '';
+  const eM = id.match(/[?&]e=([^&]+)/);
+  if (eM) {
+    try { endpoint = decodeURIComponent(eM[1]); } catch { endpoint = eM[1]; }
+    id = id.replace(/[?&]e=[^&]+/, '').replace(/[?&]$/, '');
+  }
   // 2026-11-01：站方新 MP4 无 .mp4 后缀，旧判定（只认 .m3u8/.mp4）会误判 parse:1；
-  // 含 /media/video/ 的即为站方直链视频，判 parse:0。
-  const isVideo = /\.(m3u8|mp4)/i.test(id) || /\/media\/video\//i.test(id);
+  // 含 /media/video/ 的即为站方直链视频，判 parse:0。2026-12-07 新链令牌地址
+  // 在 cdn.jav.si（/playback/token=…、/v/token=…），同样判 parse:0。
+  const isVideo = /\.(m3u8|mp4)/i.test(id) || /\/media\/video\//i.test(id) || /jav\.si/i.test(id) || /\/playback\/token=/i.test(id);
+  if (isVideo && endpoint) {
+    const ok = await probeMedia(id, HOST + '/');
+    if (!ok) {
+      // 探不过：先带 failedMedia 换 retrySrc，不行再整轮现铸取同档位
+      let fresh = '';
+      const tokM = id.match(/\/playback\/token=([0-9a-f]+)/i);
+      if (tokM) {
+        const rr = await postSources(endpoint, '', tokM[1], HOST + '/');
+        if (rr && rr.success && rr.retrySrc) fresh = absUrl(rr.retrySrc);
+      }
+      if (!fresh) {
+        const j = await postSources(endpoint, '', '', HOST + '/');
+        if (j && j.success && Array.isArray(j.sources) && j.sources.length) {
+          const hm = id.match(/\/(\d+)p\//);
+          const wantH = hm ? parseInt(hm[1], 10) : 0;
+          let best = null;
+          for (const s of j.sources) {
+            if (!s || !s.src) continue;
+            const h = parseInt(s.size, 10) || 0;
+            if (!best || (wantH && h === wantH) || (!wantH && h > (parseInt(best.size, 10) || 0))) best = s;
+            if (wantH && h === wantH) break;
+          }
+          if (best) fresh = absUrl(best.src);
+        }
+      }
+      if (fresh) id = fresh;
+    }
+  }
   // 字幕：detail 预热过则命中缓存/在途，一般不增加点播延迟；无命中不带 subs 键
   const subs = await subSearchAll(id).catch(() => []);
   const result = {
