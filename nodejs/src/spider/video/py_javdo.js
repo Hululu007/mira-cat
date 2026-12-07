@@ -1,4 +1,8 @@
 // jav.do - CatPawOpen JS Spider（2026-11-15 新源，L2 组）
+// 2026-12-08：jav.do 全站 500 Server Error（直连/jina/真实浏览器三路实测一致，
+// 站方服务器故障，非蜘蛛问题）。本轮加固：列表/搜索/详情取数补 dfetch+jina
+// 中转腿（dfetch 白名单已加 jav.do），站方恢复即自动接通；分类重构——
+// 类型 192 卡只挂「类型」分类，巨乳/人妻/熟女/素人升顶级分类。
 // 站点：https://jav.do/（Laravel 站；视频页 /videos/<slug>，slug 含番号+标题）
 // 结构（2026-11-15 VM 全链实测）：
 //  - 列表：卡片 <a href="https://jav.do/videos/<slug>" title="CODE - 标题" aria-label=…>
@@ -31,6 +35,7 @@ const HOST = 'https://jav.do';
 // （Worker 单次调用内抓详情页接 Cookie 再 POST resolve；直链不绑 IP/Cookie、
 // 180 秒过期，点播时现调现解）。Worker 未部署/失败时返回空，走直连回落。
 const WORKER = 'https://javdo-fetch.li768435813.workers.dev';
+const DFETCH = 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=';
 const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
 
 function H(referer) {
@@ -52,6 +57,41 @@ async function getFull(url, referer) {
 async function getText(url, referer) {
   const r = await getFull(url, referer);
   return r.text;
+}
+
+// 列表/详情取数腿：直连 → dfetch 中转 → jina HTML，按解析结果验收。
+// 2026-12-08：jav.do 全站 Laravel 500（站方故障）；直连单腿无兜底，
+// 补中转腿使站方恢复/出口被拦时自动接通。
+async function fetchParsed(url, parser) {
+  const legs = [
+    () => getText(url, HOST + '/'),
+    async () => {
+      try {
+        const r = await req.get(DFETCH + encodeURIComponent(url), { headers: H(''), timeout: 20000, responseType: 'text', validateStatus: () => true });
+        return String((r && r.data) || '');
+      } catch (e) { return ''; }
+    },
+    async () => {
+      try {
+        const r = await req.get('https://r.jina.ai/' + url, { headers: { 'User-Agent': UA, 'x-respond-with': 'html' }, timeout: 25000, responseType: 'text', validateStatus: () => true });
+        return String((r && r.data) || '');
+      } catch (e) { return ''; }
+    },
+  ];
+  let lastHtml = '';
+  let lastParsed = null;
+  for (const leg of legs) {
+    let html = '';
+    try { html = await leg(); } catch (e) { html = ''; }
+    if (!html) continue;
+    lastHtml = html;
+    let parsed = null;
+    try { parsed = parser(html); } catch (e) { parsed = null; }
+    lastParsed = parsed;
+    const ok = Array.isArray(parsed) ? parsed.length > 0 : !!parsed;
+    if (ok) return { html, parsed };
+  }
+  return { html: lastHtml, parsed: lastParsed };
 }
 
 function stripTags(s) {
@@ -105,10 +145,18 @@ const CATS = [
   // 2026-11-23 加 5 个分类：均为站内 /search?q= 真实可验（各 25 条/页，标题对题；&page=2 已验通）
   // 子代理逐个验过 14 个候选词后定稿：censored/amateur/4k 因结果混杂/对题度差被排除，改用以下三家
   { type_id: 'uncensored', type_name: 'Uncensored', path: '/search?q=uncensored' },
+  // 2026-12-08 加：热门类型升顶级分类（均为站内 /genres/<slug> 真实路由，
+  // slug 取自 2026-11-15 实测的 192 类型全量表，不编造）
+  { type_id: 'g-bigtits', type_name: '巨乳', path: '/genres/big-tits' },
+  { type_id: 'g-married', type_name: '人妻', path: '/genres/married-woman' },
+  { type_id: 'g-mature', type_name: '熟女', path: '/genres/mature-woman' },
+  { type_id: 'g-amateur', type_name: '素人', path: '/genres/amateur' },
   { type_id: 'fc2', type_name: 'FC2', path: '/search?q=fc2' },
   { type_id: 'heyzo', type_name: 'HEYZO', path: '/search?q=heyzo' },
   { type_id: 'caribbean', type_name: 'Caribbeancom', path: '/search?q=caribbean' },
   { type_id: 'vr', type_name: 'VR', path: '/search?q=vr' },
+  // 类型：192 个真实类型做筛选小卡片（只挂本分类；未选卡时默认最新列表）
+  { type_id: 'genres', type_name: '类型', path: '/videos' },
 ];
 const PATH_BY_ID = {};
 for (const c of CATS) PATH_BY_ID[c.type_id] = c.path;
@@ -328,14 +376,14 @@ async function init() { return {}; }
 
 async function home() {
   const cls = CATS.map((c) => ({ type_id: c.type_id, type_name: c.type_name }));
-  const filters = {};
-  for (const c of CATS) filters[c.type_id] = filtersFor();
+  // 类型筛选卡只挂「类型」分类（真有子分类才做卡片，不把同一排卡挂到每个分类下）
+  const filters = { genres: filtersFor() };
   return { class: cls, filters };
 }
 
 function listUrl(id, page, genre) {
   let url;
-  if (genre) {
+  if (id === 'genres' && genre) {
     url = HOST + '/genres/' + encodeURIComponent(genre);
   } else if (id === 'rm') {
     url = HOST + '/search?q=reducing-mosaic';
@@ -353,9 +401,9 @@ async function category(reqIn) {
   const flt = body.filters || body.extend || {};
   const genre = fltVal(flt, 'genre');
   const url = listUrl(id, page, genre);
-  const html = await getText(url, HOST + '/');
-  const list = parseCards(html);
-  return { page, pagecount: parsePagecount(html), limit: 90, total: list.length ? 999999 : 0, list };
+  const r = await fetchParsed(url, parseCards);
+  const list = r.parsed || [];
+  return { page, pagecount: parsePagecount(r.html), limit: 90, total: list.length ? 999999 : 0, list };
 }
 
 async function search(reqIn) {
@@ -364,9 +412,9 @@ async function search(reqIn) {
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   if (!wd) return { page, pagecount: page, limit: 90, total: 0, list: [] };
   const url = HOST + '/search?q=' + encodeURIComponent(wd) + (page > 1 ? '&page=' + page : '');
-  const html = await getText(url, HOST + '/');
-  const list = parseCards(html);
-  return { page, pagecount: parsePagecount(html), limit: 90, total: list.length, list };
+  const r = await fetchParsed(url, parseCards);
+  const list = r.parsed || [];
+  return { page, pagecount: parsePagecount(r.html), limit: 90, total: list.length, list };
 }
 
 // Set-Cookie -> Cookie 头（只取真实 cookie 名值，剔 expires/path/domain 等属性；
@@ -433,7 +481,8 @@ async function detail(reqIn) {
   const list = [];
   for (const raw of ids.filter(Boolean)) {
     const durl = /^https?:\/\//i.test(raw) ? raw : HOST + (String(raw).startsWith('/') ? raw : '/' + raw);
-    const html = await getText(durl, HOST + '/');
+    const dr = await fetchParsed(durl, (h) => (h.indexOf('data-resolve-url') >= 0 || h.indexOf('og:title') >= 0 ? h : null));
+    const html = dr.html || '';
     const tm = html.match(/<title>([^<]*)<\/title>/i);
     const title = tm ? clean(tm[1]) : 'jav.do';
     const og = html.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i);
