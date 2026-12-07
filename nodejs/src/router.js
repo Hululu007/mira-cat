@@ -145,8 +145,6 @@ import x1hub from './spider/video/py_x1hub.js';
 const spiders = [
     missav,
     av123,
-    py_ssis1,
-    py_spankbang,
     supjav,
     sextb,
     chigua51,
@@ -265,6 +263,8 @@ const spiders = [
     rou,
     py_saucesenpai,
     siguaspw,
+    py_spankbang,
+    py_ssis1,
     stripchat,
     taiav,
     thothd,
