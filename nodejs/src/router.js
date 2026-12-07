@@ -127,6 +127,7 @@ import popjav from './spider/video/popjav.js';
 import tinyav from './spider/video/tinyav.js';
 
 import javxxx from './spider/video/py_javxxx.js';
+import viralxxxporn from './spider/video/py_viralxxxporn.js';
 
 const spiders = [
     missav,
@@ -249,6 +250,7 @@ const spiders = [
     topjav,
     ultra,
     uu_video,
+    viralxxxporn,
     xingmengasmr,
     xnxx,
     xvideos,
