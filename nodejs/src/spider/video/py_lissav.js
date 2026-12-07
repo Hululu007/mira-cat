@@ -10,7 +10,7 @@ import req from '../../util/req.js';
 // 2026-11-04 round3：竞速在设备上导致列表直接失败，已回退顺序执行 + 单次 12s（见 getHtml/fetchStream）。
 // 2026-11-04 增：顶级分类新增 巨乳/大屁股/好屁股/美乳/巨乳偏好/屁股偏好（均为 /videos/genre/ 路径，VM 实测各 12 条，翻页 /page/N 同规律）
 // 详情：/asian/{lang}/video/cid/<番号>；播放走站方自家播放器接口 /asian/{lang}/api/video/stream?video_uid=<uid>
-// 播单：接口 playlist 两条（高清主源 + 480p），分集列出供手动选；480p 线 VM 实测 200 可播，主源 VM 侧 403（设备侧可能不同）
+// 播单：接口 playlist 混 master/media，2026-12-08 起展开实测分档（删「高清」伪标），分集列出供手动选
 // 字幕：条目自带番号（cid 即番号），按条目接聚合芯（迅雷 > 迅雷看看 > SubtitleCat）
 const HOST = 'https://lissav.vip';
 const HOSTS = ['https://lissav.vip', 'https://lissav.net'];
@@ -32,6 +32,12 @@ const FIXED = [
   { id: 'genre_pg_pref', name: '屁股偏好', path: '/videos/genre/%E5%B1%81%E8%82%A1%E5%81%8F%E5%A5%BD' },
 ];
 const GENRES = [{"v": "%E9%AB%98%E6%B8%85", "n": "高清"}, {"v": "%E5%8D%95%E4%BD%93%E4%BD%9C%E5%93%81", "n": "单体作品"}, {"v": "%E7%8B%AC%E5%AE%B6", "n": "独家"}, {"v": "%E4%B8%AD%E5%87%BA", "n": "中出"}, {"v": "%E5%B7%A8%E4%B9%B3", "n": "巨乳"}, {"v": "%E4%BA%BA%E5%A6%BB", "n": "人妻"}, {"v": "%E6%97%A0%E7%A0%81%E6%B5%81%E5%87%BA", "n": "无码流出"}, {"v": "%E7%B4%A0%E4%BA%BA", "n": "素人"}, {"v": "%E7%86%9F%E5%A5%B3", "n": "熟女"}, {"v": "%E7%BE%8E%E5%B0%91%E5%A5%B3", "n": "美少女"}, {"v": "%E5%8F%A3%E4%BA%A4", "n": "口交"}, {"v": "%E8%96%84%E6%A0%BC", "n": "薄格"}, {"v": "%E8%87%AA%E6%8B%8D", "n": "自拍"}, {"v": "%E7%97%B4%E5%A5%B3", "n": "痴女"}, {"v": "%E5%A4%9A%E4%BA%BA%E8%BF%90%E5%8A%A8", "n": "多人运动"}, {"v": "%E9%AA%91%E4%B9%98", "n": "骑乘"}, {"v": "%E8%8B%97%E6%9D%A1", "n": "苗条"}, {"v": "%E6%BD%AE%E5%90%B9", "n": "潮吹"}, {"v": "4K", "n": "4K"}, {"v": "NTR", "n": "NTR"}, {"v": "%E7%BE%8E%E4%B9%B3", "n": "美乳"}, {"v": "%E4%B9%B3%E4%BA%A4", "n": "乳交"}, {"v": "%E4%B8%AD%E6%96%87%E5%AD%97%E5%B9%95", "n": "中文字幕"}, {"v": "%E5%A5%B3%E9%AB%98%E4%B8%AD%E7%94%9F", "n": "女高中生"}, {"v": "4%E5%B0%8F%E6%97%B6%E4%BB%A5%E4%B8%8A", "n": "4小时以上"}, {"v": "%E9%A2%9C%E5%B0%84", "n": "颜射"}, {"v": "%E6%B7%AB%E4%B9%B1", "n": "淫乱"}, {"v": "%E4%BC%81%E5%88%92", "n": "企划"}, {"v": "%E4%B8%9A%E9%A6%80", "n": "业馀"}, {"v": "%E5%89%A7%E6%83%85", "n": "剧情"}, {"v": "%E6%89%8B%E6%B7%AB", "n": "手淫"}, {"v": "%E9%A5%BC", "n": "饼"}, {"v": "%E4%B9%B1%E4%BC%A6", "n": "乱伦"}, {"v": "%E6%90%AD%E8%AE%AA", "n": "搭讪"}, {"v": "%E5%A6%84%E6%83%B3", "n": "妄想"}, {"v": "%E5%90%88%E9%9B%86", "n": "合集"}, {"v": "%E6%81%8B%E7%89%A9%E7%99%96", "n": "恋物癖"}, {"v": "%E5%A7%90%E5%A7%90", "n": "姐姐"}, {"v": "%E7%BA%AA%E5%BD%95%E7%89%87", "n": "纪录片"}, {"v": "%E4%BB%85%E9%80%81%E8%B4%A7", "n": "仅送货"}, {"v": "%E5%81%B7%E6%8B%8D", "n": "偷拍"}, {"v": "%E8%88%94%E9%98%B4", "n": "舔阴"}, {"v": "%E5%88%B6%E6%9C%8D", "n": "制服"}, {"v": "%E7%BE%9E%E8%BE%B1", "n": "羞辱"}, {"v": "%E8%A7%92%E8%89%B2%E6%89%AE%E6%BC%94", "n": "角色扮演"}, {"v": "%E5%89%83%E6%AF%9B", "n": "剃毛"}, {"v": "OL", "n": "OL"}, {"v": "%E4%B8%8D%E4%BC%A6", "n": "不伦"}, {"v": "%E5%A5%B3%E5%A4%A7%E5%AD%A6%E7%94%9F", "n": "女大学生"}, {"v": "%E8%87%AA%E6%85%B0", "n": "自慰"}, {"v": "%E8%BE%A3%E5%A6%B9", "n": "辣妹"}, {"v": "%E5%A4%A7%E5%B1%81%E8%82%A1", "n": "大屁股"}, {"v": "%E5%B0%8F%E5%8F%AA%E9%A9%AC", "n": "小只马"}, {"v": "%E6%8C%89%E6%91%A9%E6%A3%92", "n": "按摩棒"}, {"v": "%E6%8B%98%E6%9D%9F", "n": "拘束"}, {"v": "%E5%85%A8%E9%AB%98%E6%B8%85%20%28FHD%29", "n": "全高清 (FHD)"}, {"v": "%E7%BE%9E%E8%80%BB", "n": "羞耻"}, {"v": "%E5%A5%BD%E5%B1%81%E8%82%A1", "n": "好屁股"}, {"v": "%E5%87%BA%E9%81%93%E4%BD%9C", "n": "出道作"}, {"v": "%E7%BE%8E%E4%B8%BD%E7%9A%84%E8%83%B8%E9%83%A8", "n": "美丽的胸部"}, {"v": "S1%20NO.1%20STYLE", "n": "S1 NO.1 STYLE"}, {"v": "Madonna", "n": "Madonna"}, {"v": "%E6%8E%A5%E5%90%BB", "n": "接吻"}, {"v": "%E5%BC%BA%E5%88%B6%E5%8F%A3%E4%BA%A4", "n": "强制口交"}, {"v": "%E5%B1%81%E8%82%A1%E5%81%8F%E5%A5%BD", "n": "屁股偏好"}, {"v": "%E7%8E%A9%E5%85%B7", "n": "玩具"}, {"v": "%E4%B9%B1%E4%BA%A4", "n": "乱交"}, {"v": "%E5%A5%B3%E5%90%8C%E6%80%A7%E6%81%8B", "n": "女同性恋"}, {"v": "%E6%9C%AA%E7%BB%8F%E5%AE%A1%E6%9F%A5", "n": "未经审查"}, {"v": "%E6%B7%AB%E8%AF%AD", "n": "淫语"}, {"v": "%E5%A5%87%E9%97%BB%E8%B6%A3%E4%BA%8B", "n": "奇闻趣事"}, {"v": "%E8%82%9B%E9%97%A8", "n": "肛门"}, {"v": "%E9%A3%8E%E4%BF%97%E5%A8%98", "n": "风俗娘"}, {"v": "%E6%B3%B3%E8%A3%85", "n": "泳装"}, {"v": "----", "n": "----"}, {"v": "%E5%B7%B2%E5%A9%9A%E5%A5%B3%E4%BA%BA", "n": "已婚女人"}, {"v": "%E4%B8%BB%E8%A7%82%E8%A7%86%E8%A7%92", "n": "主观视角"}, {"v": "69", "n": "69"}, {"v": "%E4%B8%9D%E8%A2%9C", "n": "丝袜"}, {"v": "%E6%8D%86%E7%BB%91", "n": "捆绑"}, {"v": "%E5%90%B9", "n": "吹"}, {"v": "%E6%8C%89%E6%91%A9", "n": "按摩"}, {"v": "%E6%8C%89%E6%91%A9%E6%B2%B9", "n": "按摩油"}, {"v": "%E6%8C%87%E6%8F%92", "n": "指插"}, {"v": "%E5%90%84%E7%A7%8D%E8%81%8C%E4%B8%9A", "n": "各种职业"}, {"v": "%E6%A0%A1%E6%9C%8D", "n": "校服"}, {"v": "%E5%8E%9F%E6%9D%A5%E7%9A%84", "n": "原来的"}, {"v": "%E8%B4%AB%E4%B9%B3", "n": "贫乳"}, {"v": "%E8%B6%85%E8%96%84%E6%A0%BC", "n": "超薄格"}, {"v": "%E6%AF%8D%E4%BA%B2", "n": "母亲"}, {"v": "%E6%9E%81%E9%99%90%E9%AB%98%E6%BD%AE", "n": "极限高潮"}, {"v": "%E5%A7%90%E5%A6%B9", "n": "姐妹"}, {"v": "%E5%A5%B3%E6%95%99%E5%B8%88", "n": "女教师"}, {"v": "%E5%90%9E%E7%B2%BE", "n": "吞精"}, {"v": "%E5%B7%A8%E4%B9%B3%E5%81%8F%E5%A5%BD", "n": "巨乳偏好"}, {"v": "HHH%E3%82%B0%E3%83%AB%E3%83%BC%E3%83%97", "n": "HHHグループ"}, {"v": "%E5%B9%B4%E7%B3%95", "n": "年糕"}, {"v": "SM", "n": "SM"}, {"v": "%E3%83%86%E3%82%A3%E3%83%83%E3%82%B7%E3%83%A5", "n": "ティッシュ"}, {"v": "%E9%87%8E%E5%A4%96%E9%9C%B2%E5%87%BA", "n": "野外露出"}];
+// 2026-12-08: genre/tag slugs are localized per language (verified: 282 mapped slugs return cards).
+// null = no equivalent in that language -> fall back to the zh-CN page for that category only.
+const GENRE_MAP = {"69":{"ja":"69","en":null,"zh-HK":"69"},"高清":{"ja":"高解像度","en":"Hd","zh-HK":"高清"},"单体作品":{"ja":"単独で完成する作品","en":"Individual","zh-HK":"單體作品"},"独家":{"ja":"独占的なもの","en":"Exclusive","zh-HK":"獨家"},"中出":{"ja":"中出し","en":"Creampie","zh-HK":"中出"},"巨乳":{"ja":"巨乳","en":"Big Breast","zh-HK":"巨乳"},"人妻":{"ja":"人妻","en":"Wife","zh-HK":"人妻"},"无码流出":{"ja":"ノーコードで流出","en":"Uncensored leak","zh-HK":"無碼流出"},"素人":{"ja":"素人","en":"Ordinary Person","zh-HK":"素人"},"熟女":{"ja":"熟女","en":"Mature Woman","zh-HK":"熟女"},"美少女":{"ja":"美しい少女","en":"Pretty Girl","zh-HK":"美少女"},"口交":{"ja":"オーラルセックス","en":"Oral Sex","zh-HK":"口交"},"薄格":{"ja":"薄い格子","en":"Slim Pixelated","zh-HK":"薄格"},"自拍":{"ja":"セルフィー","en":"Selfie","zh-HK":"自拍"},"痴女":{"ja":"痴女","en":"Slut","zh-HK":"痴女"},"多人运动":{"ja":"複数人で行うスポーツ","en":"Orgy","zh-HK":"多人運動"},"骑乘":{"ja":"乗馬","en":"Ride","zh-HK":"騎乘"},"苗条":{"ja":"スリム","en":"Slim","zh-HK":"苗條"},"潮吹":{"ja":null,"en":"Squirting","zh-HK":"潮吹"},"4K":{"ja":"4K","en":"4K","zh-HK":"4K"},"NTR":{"ja":"NTR","en":"Ntr","zh-HK":"NTR"},"美乳":{"ja":"美しい胸","en":"Beautiful Breast","zh-HK":"美乳"},"乳交":{"ja":"母乳交渉","en":"Tit Job","zh-HK":"乳交"},"中文字幕":{"ja":"中国語字幕","en":null,"zh-HK":"中文字幕"},"女高中生":{"ja":"女子高校生","en":"High School Girl","zh-HK":"女高中生"},"4小时以上":{"ja":"4時間以上","en":"4 Hours Or More","zh-HK":"4小時以上"},"颜射":{"ja":"顔射","en":"Bukkake","zh-HK":"顏射"},"淫乱":{"ja":"放蕩","en":"Promiscuou","zh-HK":"淫亂"},"企划":{"ja":"企画案","en":"Planning","zh-HK":"企劃"},"业馀":{"ja":"アマチュア","en":null,"zh-HK":"業餘"},"剧情":{"ja":"プロット","en":"Plot","zh-HK":"劇情"},"手淫":{"ja":"自慰行為","en":"Masturbation","zh-HK":"手淫"},"饼":{"ja":"パンケーキ","en":null,"zh-HK":"餅"},"乱伦":{"ja":"近親相姦","en":"Incest","zh-HK":"亂倫"},"搭讪":{"ja":"声をかける","en":"Hit On Girl","zh-HK":"搭訕"},"妄想":{"ja":"妄想","en":"Delusion","zh-HK":"妄想"},"合集":{"ja":"コレクション","en":"Collection","zh-HK":"合集"},"恋物癖":{"ja":"オブセッション","en":"Fetish","zh-HK":"戀物癖"},"姐姐":{"ja":"お姉ちゃん","en":"Elder Sister","zh-HK":"姐姐"},"纪录片":{"ja":"ドキュメンタリー","en":"Documentary","zh-HK":"紀錄片"},"仅送货":{"ja":"配送のみ","en":"Delivery Only","zh-HK":"僅送貨"},"偷拍":{"ja":"こっそり撮影する","en":"Sneak Shot","zh-HK":"偷拍"},"舔阴":{"ja":"陰部を舐める","en":"Cunnilingu","zh-HK":"舔陰"},"制服":{"ja":"制服","en":"Uniform","zh-HK":"制服"},"羞辱":{"ja":"恥をかかせること","en":"Humiliation","zh-HK":"羞辱"},"角色扮演":{"ja":"ロールプレイ","en":"Cosplay","zh-HK":"角色扮演"},"剃毛":{"ja":"ひげを剃る","en":"Shaving","zh-HK":"剃毛"},"OL":{"ja":"OL","en":"Ol","zh-HK":"OL"},"不伦":{"ja":"不倫","en":"Adultery","zh-HK":"不倫"},"女大学生":{"ja":"女子大学生","en":"Female College Student","zh-HK":"女大學生"},"自慰":{"ja":"自慰","en":"Masturbate","zh-HK":"自慰"},"辣妹":{"ja":"辛い女の子","en":"Hot Girl","zh-HK":"辣妹"},"大屁股":{"ja":"でかいお尻","en":"Big A","zh-HK":"大屁股"},"小只马":{"ja":"小さな馬","en":"Petite","zh-HK":"小隻馬"},"按摩棒":{"ja":"マッサージ棒","en":"Vibrator","zh-HK":"按摩棒"},"拘束":{"ja":"束縛","en":"Restraint","zh-HK":"拘束"},"全高清 (FHD)":{"ja":"フルハイデファインション（FHD）","en":"Full Hd (Fhd)","zh-HK":"全高清 (FHD)"},"羞耻":{"ja":"恥ずかしさ","en":"Shame","zh-HK":"羞恥"},"好屁股":{"ja":"いいお尻","en":null,"zh-HK":"好屁股"},"出道作":{"ja":"デビュー作","en":"Debut","zh-HK":"出道作"},"美丽的胸部":{"ja":"美しい胸","en":"Beautiful Breast","zh-HK":"美麗的胸部"},"S1 NO.1 STYLE":{"ja":"S1 NO.1 STYLE","en":"S1 NO.1 STYLE","zh-HK":"S1 NO.1 STYLE"},"Madonna":{"ja":"マドンナ","en":"Madonna","zh-HK":"Madonna"},"接吻":{"ja":"キス","en":"Ki","zh-HK":"接吻"},"强制口交":{"ja":"強制的なオーラルセックス","en":"Forced Blowjob","zh-HK":"強制口交"},"屁股偏好":{"ja":"お尻の好み","en":"Butt Fetish","zh-HK":"屁股偏好"},"玩具":{"ja":"おもちゃ","en":"Toy","zh-HK":"玩具"},"乱交":{"ja":"無秩序な性交渉","en":"Orgy","zh-HK":"亂交"},"女同性恋":{"ja":"レズビアン","en":"Lesbian","zh-HK":"女同性戀"},"未经审查":{"ja":"審査を経ていない","en":null,"zh-HK":"未經審查"},"淫语":{"ja":"わいせつな言葉","en":"Dirty Talk","zh-HK":"淫語"},"奇闻趣事":{"ja":"奇妙で興味深い話","en":null,"zh-HK":"奇聞趣事"},"肛门":{"ja":"肛門","en":"Anu","zh-HK":"肛門"},"风俗娘":{"ja":"風俗娘","en":"Prostitute","zh-HK":"風俗娘"},"泳装":{"ja":"水着","en":"Swimsuit","zh-HK":"泳裝"},"已婚女人":{"ja":"既婚女性","en":null,"zh-HK":"已婚女人"},"主观视角":{"ja":"主観的な視点","en":"Subjective Perspective","zh-HK":"主觀視角"},"丝袜":{"ja":"ストッキング","en":"Pantyhose","zh-HK":"絲襪"},"捆绑":{"ja":null,"en":"Tied Up","zh-HK":"捆綁"},"按摩":{"ja":"マッサージ","en":"Massage","zh-HK":"按摩"},"吹":{"ja":"吹く","en":null,"zh-HK":"吹"},"按摩油":{"ja":"マッサージオイル","en":"Massage Oil","zh-HK":"按摩油"},"指插":{"ja":"指を挿入する","en":"Fingering","zh-HK":"指插"},"各种职业":{"ja":"さまざまな職業","en":"Various Occupation","zh-HK":"各種職業"},"校服":{"ja":"制服","en":"Uniform","zh-HK":"校服"},"原来的":{"ja":"元の","en":null,"zh-HK":"原來的"},"贫乳":{"ja":"貧乳","en":"Small Breast","zh-HK":"貧乳"},"超薄格":{"ja":"超薄型フレーム","en":"Ultra Slim Pixelated","zh-HK":"超薄格"},"母亲":{"ja":"母親","en":"Mother","zh-HK":"母親"},"极限高潮":{"ja":"極限のクライマックス","en":"Extreme Orgasm","zh-HK":"極限高潮"},"姐妹":{"ja":"姉妹","en":"Sister","zh-HK":"姐妹"},"女教师":{"ja":"女性教師","en":"Female Teacher","zh-HK":"女教師"},"吞精":{"ja":"精を飲み込む","en":"Swallow Sperm","zh-HK":"吞精"},"巨乳偏好":{"ja":"巨乳が好まれる傾向","en":"Big Breast Fetish","zh-HK":"巨乳偏好"},"HHHグループ":{"ja":"HHHグループ","en":"HHHグループ","zh-HK":"HHHグループ"},"年糕":{"ja":"年糕","en":null,"zh-HK":null},"SM":{"ja":"SM","en":"Sm","zh-HK":"SM"},"ティッシュ":{"ja":"ティッシュ","en":"ティッシュ","zh-HK":"ティッシュ"},"野外露出":{"ja":null,"en":"Outdoor Exposure","zh-HK":"野外露出"}};
+const TAG_MAP = {"中文字幕":{"ja":"中国語字幕","en":null,"zh-HK":"中文字幕"},"无码流出":{"ja":"ノーコードで流出","en":null,"zh-HK":"無碼流出"}};
+function genreSlug(zhName, lang) { if (lang === 'zh-CN') return zhName; const m = GENRE_MAP[zhName]; return (m && m[lang]) || null; }
+function tagSlug(zhName, lang) { if (lang === 'zh-CN') return zhName; const m = TAG_MAP[zhName]; return (m && m[lang]) || null; }
 
 function unescapeHtml(s) {
   return String(s || '')
@@ -473,13 +479,28 @@ async function category(reqIn) {
   const extend = body.filters || body.extend || {};
   const lang = LANGS.some((l) => l.v === extend.lang) ? extend.lang : 'zh-CN';
   let base = '';
+  let useLang = lang;
   const f = FIXED.find((x) => x.id === zoneId);
-  if (f) base = f.path;
-  else if (zoneId === 'genre') {
+  if (f) {
+    if (f.id === 'tag_cn' || f.id === 'tag_leak') {
+      const zh = f.id === 'tag_cn' ? '中文字幕' : '无码流出';
+      const s = tagSlug(zh, lang);
+      if (s) base = '/videos/tag/' + encodeURIComponent(s);
+      else { useLang = 'zh-CN'; base = '/videos/tag/' + encodeURIComponent(zh); }
+    } else if (f.id.indexOf('genre_') === 0) {
+      const zh = decodeURIComponent(f.path.split('/').pop());
+      const s = genreSlug(zh, lang);
+      if (s) base = '/videos/genre/' + encodeURIComponent(s);
+      else { useLang = 'zh-CN'; base = f.path; }
+    } else base = f.path;
+  } else if (zoneId === 'genre') {
     const sub = String(extend.sub || '');
-    base = '/videos/genre/' + (sub || GENRES[0].v);
+    const zh = decodeURIComponent(sub || GENRES[0].v);
+    const s = genreSlug(zh, lang);
+    if (s) base = '/videos/genre/' + encodeURIComponent(s);
+    else { useLang = 'zh-CN'; base = '/videos/genre/' + encodeURIComponent(zh); }
   } else base = '/videos/new-releases';
-  const path = '/asian/' + lang + base + (page > 1 ? '/page/' + page : '');
+  const path = '/asian/' + useLang + base + (page > 1 ? '/page/' + page : '');
   const html = await getHtml(path);
   const list = parseCards(html);
   const next = html.includes('/page/' + (page + 1) + '"');
@@ -489,6 +510,219 @@ async function category(reqIn) {
 async function search(reqIn) {
   // LissAV 站内搜索接口未证实，不编搜索地址
   return { list: [] };
+}
+
+
+// 2026-12-08 播放扩展：站方 playlist 混有 master 与 media playlist（旧版把 playlist[0] 一律标「高清」，不对版）。
+// master 按 RESOLUTION 拆档并逐档 SPS 实测；media playlist 直接 SPS 实测分片；同高去重（master 优先、码率高优先）；
+// 有 720p+ 只留 720p+，否则只留最高档。实测不到尺寸时用 URL 里的 WxH/Np 标记兜底标名。
+function respBytes(r) {
+  const d = r && r.data;
+  if (!d) return new Uint8Array(0);
+  if (d instanceof Uint8Array) return d;
+  if (d instanceof ArrayBuffer) return new Uint8Array(d);
+  if (ArrayBuffer.isView(d)) return new Uint8Array(d.buffer, d.byteOffset, d.byteLength);
+  if (typeof d === 'string') return new Uint8Array(Buffer.from(d, 'binary'));
+  return new Uint8Array(0);
+}
+async function fetchBytes(url, referer, end) {
+  try {
+    const r = await req.get(url, { headers: { 'User-Agent': UA, Referer: referer || HOST + '/', Range: 'bytes=0-' + (end || 262143) }, timeout: 8000, responseType: 'arraybuffer', validateStatus: () => true });
+    if (!r || (r.status !== 200 && r.status !== 206)) return null;
+    const bytes = respBytes(r);
+    const hd = r.headers || {};
+    const cr = String(hd['content-range'] || hd['Content-Range'] || '');
+    const total = parseInt((cr.match(/\/(\d+)\s*$/) || [])[1] || '', 10) || bytes.length;
+    return { bytes, total, status: r.status };
+  } catch (e) { return null; }
+}
+function BitReader(bytes) { this.b = bytes; this.pos = 0; }
+BitReader.prototype.bit = function () { const byte = this.b[this.pos >> 3] || 0; const v = (byte >> (7 - (this.pos & 7))) & 1; this.pos++; return v; };
+BitReader.prototype.u = function (n) { let v = 0; for (let i = 0; i < n; i++) v = (v << 1) | this.bit(); return v; };
+BitReader.prototype.ue = function () { let z = 0; while (z < 32 && this.bit() === 0) z++; return (1 << z) - 1 + this.u(z); };
+BitReader.prototype.se = function () { const v = this.ue(); return (v & 1) ? (v + 1) >> 1 : -(v >> 1); };
+function parseSps(rbsp) {
+  try {
+    if (!rbsp || rbsp.length < 4) return null;
+    const br = new BitReader(rbsp);
+    const profile = br.u(8); if (!profile) return null;
+    br.u(8); br.u(8); br.ue();
+    let chroma = 1; let separate = 0;
+    if ([100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135].indexOf(profile) >= 0) {
+      chroma = br.ue(); if (chroma === 3) separate = br.bit();
+      br.ue(); br.ue(); br.bit();
+      if (br.bit()) {
+        const count = chroma !== 3 ? 8 : 12;
+        for (let i = 0; i < count; i++) if (br.bit()) { const size = i < 6 ? 16 : 64; let last = 8; let next = 8; for (let j = 0; j < size; j++) { if (next) { const d = br.se(); next = (last + d + 256) % 256; } last = next || last; } }
+      }
+    }
+    br.ue();
+    const pocType = br.ue();
+    if (pocType === 0) br.ue(); else if (pocType === 1) { br.bit(); br.se(); br.se(); const n = br.ue(); for (let i = 0; i < n; i++) br.se(); }
+    br.ue(); br.bit();
+    const wMbs = br.ue() + 1; const hMap = br.ue() + 1;
+    const frameOnly = br.bit();
+    if (!frameOnly) br.bit();
+    br.bit();
+    let cl = 0; let cr = 0; let ct = 0; let cb = 0;
+    if (br.bit()) { cl = br.ue(); cr = br.ue(); ct = br.ue(); cb = br.ue(); }
+    let subW = 1; let subH = 1;
+    if (chroma === 1) { subW = 2; subH = 2; } else if (chroma === 2) { subW = 2; subH = 1; }
+    if (separate) { subW = 1; subH = 1; }
+    const cropX = chroma === 0 ? 1 : subW;
+    const cropY = chroma === 0 ? (2 - frameOnly) : subH * (2 - frameOnly);
+    const w = wMbs * 16 - cropX * (cl + cr);
+    const h = (2 - frameOnly) * hMap * 16 - cropY * (ct + cb);
+    return w > 0 && h > 0 ? { w, h } : null;
+  } catch (e) { return null; }
+}
+function rbspFromNal(bytes, start, end) {
+  const out = [];
+  for (let i = start; i < end; i++) {
+    if (i + 2 < end && bytes[i] === 0 && bytes[i + 1] === 0 && bytes[i + 2] === 3) { out.push(0, 0); i += 2; } else out.push(bytes[i]);
+  }
+  return new Uint8Array(out);
+}
+function findSpsDims(bytes) {
+  if (!bytes || !bytes.length) return null;
+  const starts = [];
+  for (let i = 0; i + 3 < bytes.length; i++) {
+    if (i + 4 < bytes.length && bytes[i] === 0 && bytes[i + 1] === 0 && bytes[i + 2] === 0 && bytes[i + 3] === 1) { starts.push({ p: i + 4, code: i }); i += 3; }
+    else if (bytes[i] === 0 && bytes[i + 1] === 0 && bytes[i + 2] === 1) { starts.push({ p: i + 3, code: i }); i += 2; }
+  }
+  for (let s = 0; s < starts.length; s++) {
+    const p = starts[s].p; if (p >= bytes.length) continue;
+    if ((bytes[p] & 31) !== 7) continue;
+    const end = s + 1 < starts.length ? starts[s + 1].code : bytes.length;
+    const dims = parseSps(rbspFromNal(bytes, p + 1, end));
+    if (dims) return dims;
+  }
+  for (let i = 0; i + 10 < bytes.length; i++) {
+    if (bytes[i] === 0x61 && bytes[i + 1] === 0x76 && bytes[i + 2] === 0x63 && bytes[i + 3] === 0x43) {
+      const p = i + 4; const num = bytes[p + 5] & 31; let q = p + 6;
+      for (let n = 0; n < num && q + 2 < bytes.length; n++) { const len = (bytes[q] << 8) | bytes[q + 1]; q += 2; const dims = parseSps(rbspFromNal(bytes, q, q + len)); if (dims) return dims; q += len; }
+    }
+  }
+  return null;
+}
+function findTkhdDims(bytes) {
+  let best = null; if (!bytes) return null;
+  for (let i = 4; i + 8 < bytes.length; i++) {
+    if (bytes[i] === 0x74 && bytes[i + 1] === 0x6b && bytes[i + 2] === 0x68 && bytes[i + 3] === 0x64) {
+      const size = ((bytes[i - 4] << 24) | (bytes[i - 3] << 16) | (bytes[i - 2] << 8) | bytes[i - 1]) >>> 0;
+      if (size >= 32 && i - 4 + size <= bytes.length) {
+        const p = i - 4 + size - 8;
+        const w = (((bytes[p] << 24) | (bytes[p + 1] << 16) | (bytes[p + 2] << 8) | bytes[p + 3]) >>> 16);
+        const h = (((bytes[p + 4] << 24) | (bytes[p + 5] << 16) | (bytes[p + 6] << 8) | bytes[p + 7]) >>> 16);
+        if (w > 0 && h > 0 && (!best || w * h > best.w * best.h)) best = { w, h };
+      }
+    }
+  }
+  return best;
+}
+async function probeDims(url, referer) {
+  const got = await fetchBytes(url, referer, 262143);
+  if (!got) return null;
+  return findSpsDims(got.bytes) || findTkhdDims(got.bytes);
+}
+function urlDims(url) {
+  const s = String(url || '');
+  const rm = s.match(/\/(\d+)x(\d+)\//);
+  if (rm) return { w: parseInt(rm[1], 10), h: parseInt(rm[2], 10) };
+  const pm = s.match(/\/(\d+)p\//);
+  if (pm) return { w: 0, h: parseInt(pm[1], 10) };
+  return null;
+}
+async function probeVariant(v, referer) {
+  let w = v.w || 0; let h = v.h || 0; let kbps = v.kbps || 0;
+  try {
+    const r = await req.get(v.url, { headers: { 'User-Agent': UA, Referer: referer || HOST + '/' }, timeout: 8000, responseType: 'text', validateStatus: () => true });
+    const text = String((r && r.data) || '');
+    if (r && r.status === 200 && text.indexOf('#EXTM3U') >= 0) {
+      const lines = text.split('\n'); let seg = ''; let dur = 0; let map = '';
+      for (let i = 0; i < lines.length; i++) {
+        const ln = lines[i].trim();
+        if (ln.indexOf('#EXT-X-MAP:') === 0) map = (ln.match(/URI="([^"]+)"/) || [])[1] || '';
+        if (ln.indexOf('#EXTINF:') === 0) { dur = parseFloat(ln.slice(8)) || 0; const nl = (lines[i + 1] || '').trim(); if (nl && nl.charAt(0) !== '#') { seg = new URL(nl, v.url).href; break; } }
+      }
+      const probeUrl = map ? new URL(map, v.url).href : seg;
+      if (probeUrl) {
+        const got = await fetchBytes(probeUrl, referer, 262143);
+        if (got) {
+          const dims = findSpsDims(got.bytes) || findTkhdDims(got.bytes);
+          if (dims) { w = dims.w; h = dims.h; }
+          if (!kbps && dur > 0 && got.total > 0) kbps = Math.round(got.total * 8 / dur / 1000);
+        }
+      }
+      return { url: v.url, w, h, kbps, fromMaster: !!v.fromMaster };
+    }
+  } catch (e) { /* 落直探 */ }
+  const dims = await probeDims(v.url, referer);
+  if (dims) { w = dims.w; h = dims.h; }
+  if (!h) { const ud = urlDims(v.url); if (ud) { w = ud.w; h = ud.h; } }
+  return { url: v.url, w, h, kbps, fromMaster: !!v.fromMaster };
+}
+function tierLabel(w, h) {
+  if (w && h && w < h) return w + 'x' + h + '竖屏';
+  if (h >= 2160) return '2160p';
+  if (h >= 1440) return '1440p';
+  if (h >= 1080) return '1080p';
+  if (h >= 720) return '720p';
+  if (h >= 540) return '540p';
+  if (h >= 480) return '480p';
+  if (h >= 360) return '360p';
+  if (h > 0) return h + 'p';
+  return 'HLS';
+}
+async function expandEntry(url) {
+  const referer = HOST + '/';
+  try {
+    const r = await req.get(url, { headers: { 'User-Agent': UA, Referer: referer }, timeout: 8000, responseType: 'text', validateStatus: () => true });
+    const text = String((r && r.data) || '');
+    if (r && r.status === 200 && text.indexOf('#EXTM3U') >= 0) {
+      if (text.indexOf('#EXT-X-STREAM-INF') >= 0) {
+        const vars = [];
+        const lines = text.split('\n');
+        for (let i = 0; i < lines.length; i++) {
+          if (lines[i].indexOf('#EXT-X-STREAM-INF') === 0) {
+            const mm = lines[i].match(/RESOLUTION=(\d+)x(\d+)/i);
+            const bw = lines[i].match(/AVERAGE-BANDWIDTH=(\d+)/i) || lines[i].match(/BANDWIDTH=(\d+)/i);
+            const nl = (lines[i + 1] || '').trim();
+            if (nl && nl.charAt(0) !== '#') vars.push({ w: mm ? parseInt(mm[1], 10) : 0, h: mm ? parseInt(mm[2], 10) : 0, kbps: bw ? Math.round(parseInt(bw[1], 10) / 1000) : 0, url: new URL(nl, url).href, fromMaster: true });
+          }
+        }
+        if (vars.length) return Promise.all(vars.slice(0, 6).map((v) => probeVariant(v, referer)));
+      }
+      return [await probeVariant({ url, w: 0, h: 0, kbps: 0, fromMaster: false }, referer)];
+    }
+  } catch (e) { /* 落兜底 */ }
+  const ud = urlDims(url);
+  return [{ url, w: ud ? ud.w : 0, h: ud ? ud.h : 0, kbps: 0, fromMaster: false }];
+}
+async function expandPlaylist(pl) {
+  const groups = await Promise.all((pl || []).slice(0, 6).map((e) => expandEntry(e.url).catch(() => [])));
+  const all = [];
+  for (const g of groups) for (const v of g) if (v && v.url) all.push(v);
+  if (!all.length) return [];
+  const known = all.filter((v) => v.h > 0);
+  let pool = known.length ? known : all;
+  const byH = {};
+  for (const v of pool) {
+    const k = String(v.h || 0);
+    const cur = byH[k];
+    if (!cur) { byH[k] = v; continue; }
+    if ((v.fromMaster && !cur.fromMaster) || ((!!v.fromMaster === !!cur.fromMaster) && (v.kbps || 0) > (cur.kbps || 0))) byH[k] = v;
+  }
+  pool = Object.keys(byH).map((k) => byH[k]).sort((a, b) => ((b.h || 0) - (a.h || 0)) || ((b.kbps || 0) - (a.kbps || 0)));
+  if (pool.some((v) => v.h >= 720)) pool = pool.filter((v) => v.h >= 720);
+  else if (known.length) pool = pool.slice(0, 1);
+  const seen = {};
+  return pool.slice(0, 6).map((v) => {
+    let label = tierLabel(v.w, v.h);
+    if (seen[label]) label = label + '低码率';
+    seen[label] = 1;
+    return { label, url: v.url, w: v.w || 0, h: v.h || 0, kbps: v.kbps || 0 };
+  });
 }
 
 async function fetchStreamOnce(host, lang, uid) {
@@ -538,17 +772,16 @@ async function detail(reqIn) {
   if (uid) {
     const pl = await fetchStream(lang, uid);
     if (pl.length) {
-      const eps = pl.map((e, i) => {
-        let nm = '';
-        if (i === 0) nm = '高清';
-        else {
-          const rm = String(e.url).match(/\/(\d+)x(\d+)\//);
-          const pm = String(e.url).match(/\/(\d+)p\//);
-          nm = rm ? rm[2] + 'p' : (pm ? pm[1] + 'p' : ('线路' + (i + 1)));
-        }
-        return nm + '$' + durl + '@@' + e.url;
-      });
-      playUrl = eps.join('#');
+      const lines = await expandPlaylist(pl);
+      if (lines.length) playUrl = lines.map((l) => l.label + '$' + durl + '@@' + l.url).join('#');
+      else {
+        const eps = pl.map((e, i) => {
+          const ud = urlDims(e.url);
+          const nm = ud && ud.h ? tierLabel(ud.w, ud.h) : ('线路' + (i + 1));
+          return nm + '$' + durl + '@@' + e.url;
+        });
+        playUrl = eps.join('#');
+      }
     }
   }
   if (!playUrl && uid) playUrl = '正片$' + durl + '@@UID:' + uid;
@@ -579,8 +812,10 @@ async function play(reqIn) {
     const uid = target.slice(4);
     const lang = (durl.match(/\/asian\/([^/]+)\//) || [])[1] || 'zh-CN';
     const pl = await fetchStream(lang, uid);
-    if (pl.length) target = pl[0].url;
-    else return { parse: 0, url: '' };
+    if (pl.length) {
+      const lines = await expandPlaylist(pl);
+      target = lines.length ? lines[0].url : pl[0].url;
+    } else return { parse: 0, url: '' };
   }
   // 字幕按条目接：仅当标题或地址含番号才搜，否则不带 subs 键
   const title = subNameCache.get(durl) || '';
