@@ -492,13 +492,14 @@ async function detail(reqIn) {
     // 详情时铸的直链到播放时可能已失效/绑错出口——2026-12-08 真机「解析出 mp4 但播不了」根因）
     const sources = fme(tsId, tsLive, true);
     let epCount = 1;
+    let resp0 = null;
     if (sources) {
-      const resp = await postPlay(sources, 1, 'direct') || await postPlay(sources, 1, 'dfetch');
-      if (resp && resp.eps) epCount = Math.min(12, Math.max(1, parseInt(resp.eps, 10) || 1));
+      resp0 = await postPlay(sources, 1, 'direct') || await postPlay(sources, 1, 'dfetch');
+      if (resp0 && resp0.eps) epCount = Math.min(12, Math.max(1, parseInt(resp0.eps, 10) || 1));
     }
     let typeLabel = '播放';
     try {
-      const resp1 = await postPlay(sources, 1, 'dfetch');
+      const resp1 = resp0;
       if (resp1 && resp1.data) {
         const purl1 = absUrl(fme(tsId, resp1.data, false));
         if (/video\.javdock\.com/i.test(purl1)) {
