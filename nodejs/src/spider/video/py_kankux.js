@@ -114,7 +114,7 @@ async function resolveDetail(durl) {
   if (hit && Date.now() - hit.ts < 120000) return hit.out;
   const html = await fetchParsed(durl, (h) => (h.indexOf('og:video') >= 0 || h.indexOf('.m3u8') >= 0 ? h : null));
   if (!html) return null;
-  const title = clean(((html.match(/og:title" content="([^"]+)"/i) || [])[1] || (html.match(/<title>([^<]+)/i) || [])[1] || '看裤X'));
+  const title = clean(((html.match(/og:title" content="([^"]+)"/i) || [])[1] || (html.match(/<title>([^<]+)/i) || [])[1] || 'KankuX'));
   const pic = absUrl((html.match(/og:image" content="([^"]+)"/i) || [])[1] || '');
   const master = (html.match(/og:video" content="([^"]+\.m3u8[^"]*)"/i) || html.match(/https?:[^"' ]+\.m3u8[^"' ]*/i) || [])[1] || (html.match(/https?:[^"' ]+\.m3u8[^"' ]*/i) || [])[0] || '';
   let lines = [];
@@ -132,12 +132,12 @@ function subAttachLines(lines, durl, title) {
 
 export default function createSpider() {
   return {
-    meta: { key: 'py_kankux', name: '看裤X', type: 3 },
+    meta: { key: 'py_kankux', name: 'KankuX', type: 3 },
     api: async (fastify) => {
       fastify.post('/init', async () => ({}));
       fastify.post('/home', async () => {
         const cats = await loadCats();
-        return { class: [{ type_id: 'latest', type_name: '最新' }].concat(cats), filters: {} };
+        return { class: [{ type_id: 'latest', type_name: '最新' }, { type_id: 'wmpj', type_name: '无码破解' }].concat(cats), filters: {} };
       });
       fastify.post('/category', async (reqIn) => {
         const body = (reqIn && reqIn.body) || {};
@@ -145,7 +145,9 @@ export default function createSpider() {
         const page = Math.max(1, parseInt(body.page, 10) || 1);
         const url = id === 'latest'
           ? SITE + '/?sort=new&page=' + page
-          : SITE + id + '?sort=new&page=' + page;
+          : id === 'wmpj'
+            ? SITE + '/search/' + encodeURIComponent('无码破解') + '.html?page=' + page
+            : SITE + id + '?sort=new&page=' + page;
         const list = await fetchParsed(url, parseCards);
         return { page, pagecount: list && list.length ? page + 1 : page, limit: 48, total: 48, list: list || [] };
       });
@@ -154,7 +156,7 @@ export default function createSpider() {
         const durl = String(body.id || '');
         const info = await resolveDetail(durl);
         if (!info) {
-          return { list: [{ vod_id: durl, vod_name: '看裤X', vod_play_from: '原页', vod_play_url: '原页$' + durl }] };
+          return { list: [{ vod_id: durl, vod_name: 'KankuX', vod_play_from: '原页', vod_play_url: '原页$' + durl }] };
         }
         const lines = info.lines.length ? subAttachLines(info.lines, durl, info.title) : [['原页', durl]];
         return {
