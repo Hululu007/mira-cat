@@ -362,6 +362,8 @@ async function resolveEpisodes(tsLive, tsId, epCount) {
   // 整链同出口：直连链先行，失败整链走中转
   for (const via of ['direct', 'dfetch']) {
     const eps = [];
+  let playFrom = '';
+  let playUrl = '';
     let ok = true;
     for (let ep = 1; ep <= epCount; ep++) {
       const lines = await resolveChain(tsLive, tsId, ep, via);
@@ -491,20 +493,27 @@ async function detail(reqIn) {
   if (tsLive && tsId && slug) {
     // 只探集数；集 id 用 slug|ep，播放时现铸（tapecontent 直链绑取播放页的出口 IP，
     // 详情时铸的直链到播放时可能已失效/绑错出口——2026-12-08 真机「解析出 mp4 但播不了」根因）
-    // 集数+判型走中转 jdinfo（中转侧一次 POST、240 秒缓存，详情不再手机 POST，
-    // 避免与播放现铸撞站方限流——javxxx 1.1.6 同款教训）；jdinfo 失败才回旧手机探针
+    // 集数+判型+档位走中转 jdinfo（240 秒缓存，详情不手机 POST 避限流）；
+    // jdinfo 失败重试一次；HLS 档位中转取不到时手机现铸取 master 档位（铸造缓存与播放共用）
     let epCount = 1;
-    let typeLabel = '播放';
-    let info = null;
-    try {
-      const ir = await req.get(JDPLAY + '&mode=jdinfo&slug=' + encodeURIComponent(slug) + '&ep=1', { headers: { 'User-Agent': UA }, timeout: 20000, responseType: 'text' });
-      const it = typeof ir === 'string' ? ir : String((ir && ir.data) || '');
-      info = JSON.parse(it);
-    } catch (e) { info = null; }
-    if (info && info.ok) {
-      epCount = Math.min(12, Math.max(1, parseInt(info.eps, 10) || 1));
-      typeLabel = info.kind === 'hls' ? 'HLS' : 'MP4';
-    } else {
+    let kind = '';
+    let vars = [];
+    for (let attempt = 0; attempt < 2 && !kind; attempt++) {
+      try {
+        const ir = await req.get(JDPLAY + '&mode=jdinfo&slug=' + encodeURIComponent(slug) + '&ep=1', { headers: { 'User-Agent': UA }, timeout: 20000, responseType: 'text' });
+        const info = JSON.parse(typeof ir === 'string' ? ir : String((ir && ir.data) || ''));
+        if (info && info.ok) {
+          epCount = Math.min(12, Math.max(1, parseInt(info.eps, 10) || 1));
+          kind = info.kind || '';
+          vars = Array.isArray(info.vars) ? info.vars : [];
+        }
+      } catch (e) { /* 重试 */ }
+    }
+    if (kind === 'hls' && !vars.length) {
+      const mnt = await mintPhone(slug, 1).catch(() => null);
+      if (mnt && mnt.vars && mnt.vars.length) vars = mnt.vars.map((v) => ({ h: v.h }));
+    }
+    if (!kind) {
       const sources = fme(tsId, tsLive, true);
       let resp0 = null;
       if (sources) {
@@ -520,15 +529,36 @@ async function detail(reqIn) {
             const cfg1 = blob1 ? configDecrypt(blob1, purl1) : null;
             if (cfg1 && cfg1.src) {
               const srcs1 = JSON.parse(bytesToStr(b64ToBytes(String(cfg1.src))));
-              if (srcs1.length) typeLabel = /\.m3u8(\?|$)/i.test(String(srcs1[0].file || '')) ? 'HLS' : 'MP4';
+              if (srcs1.length) kind = /\.m3u8(\?|$)/i.test(String(srcs1[0].file || '')) ? 'hls' : 'mp4';
             }
           }
         }
-      } catch (e) { /* 判型失败用「播放」 */ }
+      } catch (e) { /* 判型失败 */ }
     }
-    for (let ep = 1; ep <= epCount; ep++) {
-      eps.push((epCount > 1 ? '第' + ep + '集' : typeLabel) + '$jd:' + slug + '@@' + ep);
+    // 分线：HLS 按真实档位分线，只留 720p 及以上（无 720+ 时留最高一档单线）；MP4 站方只有一条流
+    const lineDefs = [];
+    if (kind === 'hls') {
+      const hs = vars.map((v) => parseInt(v.h, 10) || 0).filter((h) => h > 0).sort((a, b) => b - a);
+      const keep = hs.filter((h) => h >= 720);
+      if (keep.length) for (const h of keep) lineDefs.push({ name: h + 'p', h });
+      else lineDefs.push({ name: 'HLS', h: 0 });
+    } else if (kind === 'mp4') {
+      lineDefs.push({ name: 'MP4', h: 0 });
+    } else {
+      lineDefs.push({ name: '播放', h: 0 });
     }
+    const fromParts = [];
+    const urlParts = [];
+    for (const ld of lineDefs) {
+      fromParts.push(ld.name);
+      const epsForLine = [];
+      for (let ep = 1; ep <= epCount; ep++) {
+        epsForLine.push((epCount > 1 ? '第' + ep + '集' : ld.name) + '$jd:' + slug + '@@' + ep + '@@' + ld.h);
+      }
+      urlParts.push(epsForLine.join('#'));
+    }
+    playFrom = fromParts.join('$$$');
+    playUrl = urlParts.join('$$$');
   }
   if (!eps.length) eps = ['正片$' + durl];
   const vod = {
@@ -541,8 +571,8 @@ async function detail(reqIn) {
     vod_actor: actors.join(' '),
     vod_director: studio,
     vod_content: title,
-    vod_play_from: 'JavDock',
-    vod_play_url: eps.join('#'),
+    vod_play_from: playFrom || 'JavDock',
+    vod_play_url: playUrl || eps.join('#'),
   };
   subRegister([code, slug, durl], vod);
   return { list: [vod] };
@@ -550,16 +580,32 @@ async function detail(reqIn) {
 
 // 手机出口现铸：播放页必须手机直连取（get_video 的 ip= 绑取播放页的出口），
 // 直链探活通才用直链；任一步失败落 jdplay 中转流（服务端同出口铸造+回媒体字节）
-async function mintPhoneFinal(slug, ep) {
-  const durl = HOST + '/zh/video/' + slug + '/';
-  const html = await getText(durl, ZH + '/');
+// 手机现铸（缓存 120 秒：详情判档与播放共用一次 POST，避站方 60 秒限流）
+const mintCache = new Map();
+async function mintPhone(slug, ep) {
+  const key = slug + '@@' + ep;
+  const hit = mintCache.get(key);
+  if (hit && Date.now() - hit.ts < 120000) return hit.m;
+  const m = await mintPhoneRaw(slug, ep);
+  if (m) mintCache.set(key, { ts: Date.now(), m });
+  return m;
+}
+async function mintPhoneRaw(slug, ep) {
+  const durl = ZH + '/video/' + slug + '/';
+  let html = '';
+  try { html = await reqText(durl, ZH + '/'); } catch (e) { html = ''; }
+  let mTs = (html || '').match(/data-ts-id="([^"]+)"/);
+  if (!mTs) {
+    try { html = await dfetchText(durl); } catch (e) { html = ''; }
+    mTs = (html || '').match(/data-ts-id="([^"]+)"/);
+  }
+  if (!mTs) return null;
+  const tsId = mTs[1];
   const tsLive = ((html || '').match(/data-ts-live="([^"]+)"/) || [])[1] || '';
-  const tsId = ((html || '').match(/data-ts-id="([^"]+)"/) || [])[1] || '';
-  if (!tsLive || !tsId) return '';
   const sources = fme(tsId, tsLive, true);
-  if (!sources) return '';
+  if (!sources) return null;
   const resp = await postPlay(sources, ep, 'direct') || await postPlay(sources, ep, 'dfetch');
-  if (!resp || !resp.status) return '';
+  if (!resp || !resp.status) return null;
   const candidates = [];
   if (resp.data) candidates.push(resp.data);
   if (resp.reserve) candidates.push(resp.reserve);
@@ -570,8 +616,6 @@ async function mintPhoneFinal(slug, ep) {
     if (!/video\d*\.javdock\.com/i.test(purl)) continue;
     purlSeen = purl;
     const purlS = purl.replace(/(\/p\/[A-Za-z0-9]+)(\?)/, '$1/$2');
-    // 播放页取数：手机直连（无斜杠→尾斜杠）优先；直连被拦时中转取页只为判型/兜底，
-    // 中转铸的 HLS 令牌绑中转出口、手机直取必 403，故 HLS 中转取页后走站内播放。
     let phtml = '';
     let viaRelay = false;
     try { phtml = await reqText(purl, ZH + '/'); } catch (e) { phtml = ''; }
@@ -599,63 +643,80 @@ async function mintPhoneFinal(slug, ep) {
     if (!best) continue;
     const isHlsFile = /\.m3u8(\?|$)/i.test(best.file);
     if (isHlsFile) sawHls = true;
-    if (isHlsFile && viaRelay) return 'PURL:' + purlS;
+    if (isHlsFile && viaRelay) return { purl, purlS, final: '', isHls: true, vars: [], viaRelay: true };
     const final = await resolveStreamtape(best.file, 'direct');
     if (!/^https?:\/\//i.test(final)) continue;
     const isHls = /\.m3u8(\?|$)/i.test(final);
-    const pheaders = isHls
-      ? { 'User-Agent': UA, 'Referer': purl, 'Origin': 'https://video.javdock.com' }
-      : { 'User-Agent': UA, 'Referer': 'https://streamtape.com/' };
+    const out = { purl, purlS, final, isHls, vars: [], viaRelay: false };
     if (isHls) {
-      // HLS 深探：用播放器将用的同一组头取 master→变体→首分片+密钥，全通才回直链
-      // （旧版只探 master 且播放时 Referer 被覆盖成根，vdcdn 分片 403）
+      // 取 master 解析档位（详情分线用）；取不到 vars 空，播放时再深探
       try {
-        const getT = async (u) => {
-          const r = await req.get(u, { headers: pheaders, timeout: 8000, responseType: 'text', validateStatus: () => true });
-          return { status: r && r.status, text: String((r && r.data) || '') };
-        };
-        let pl = await getT(final);
-        if (!pl || pl.status !== 200 || pl.text.indexOf('#EXTM3U') < 0) return 'PURL:' + purlS;
-        let base = final;
-        if (pl.text.indexOf('#EXT-X-STREAM-INF') >= 0) {
-          const vline = pl.text.split('\n').map((x) => x.trim()).filter((x) => x && x.charAt(0) !== '#')[0];
-          if (!vline) return 'PURL:' + purlS;
-          const vurl = new URL(vline, base).href;
-          pl = await getT(vurl);
-          base = vurl;
-          if (!pl || pl.status !== 200 || pl.text.indexOf('#EXTM3U') < 0) return 'PURL:' + purlS;
+        const mr = await req.get(final, { headers: { 'User-Agent': UA, 'Referer': purl, 'Origin': 'https://video.javdock.com' }, timeout: 8000, responseType: 'text', validateStatus: () => true });
+        const mt = String((mr && mr.data) || '');
+        if (mr && mr.status === 200 && mt.indexOf('#EXTM3U') >= 0) {
+          const lines = mt.split('\n');
+          for (let i = 0; i < lines.length; i++) {
+            const mm = lines[i].match(/RESOLUTION=(\d+)x(\d+)/i);
+            if (mm) {
+              const nl = (lines[i + 1] || '').trim();
+              if (nl && nl.charAt(0) !== '#') out.vars.push({ h: parseInt(mm[2], 10), url: new URL(nl, final).href });
+            }
+          }
+          if (!out.vars.length && mt.indexOf('#EXT-X-STREAM-INF') < 0) out.vars = [{ h: 0, url: final }];
         }
-        const segLine = pl.text.split('\n').map((x) => x.trim()).filter((x) => x && x.charAt(0) !== '#')[0];
-        if (!segLine) return 'PURL:' + purlS;
-        const segUrl = new URL(segLine, base).href;
-        const sr = await req.get(segUrl, { headers: Object.assign({}, pheaders, { 'Range': 'bytes=0-1023' }), timeout: 8000, responseType: 'arraybuffer', validateStatus: () => true });
-        const sbuf = sr && sr.data ? Buffer.from(sr.data) : null;
-        let syncOk = false;
-        if (sbuf && sbuf.length) {
-          if (sbuf[0] === 0x47) syncOk = true;
-          else { for (let off = 0; off + 376 < sbuf.length; off++) { if (sbuf[off] === 0x47 && sbuf[off + 188] === 0x47) { syncOk = true; break; } } }
-        }
-        if (!sr || (sr.status !== 200 && sr.status !== 206) || !syncOk) return 'PURL:' + purlS;
-        const keyM = pl.text.match(/URI="([^"]+)"/);
-        if (keyM) {
-          const kr = await req.get(new URL(keyM[1], base).href, { headers: pheaders, timeout: 8000, responseType: 'arraybuffer', validateStatus: () => true });
-          if (!kr || kr.status !== 200) return 'PURL:' + purlS;
-        }
-        return 'HREF:' + purl + '\x00' + final;
-      } catch (e) { return 'PURL:' + purlS; }
+      } catch (e) { /* vars 空 */ }
     }
-    try {
-      const pr = await req.get(final, {
-        headers: Object.assign({}, pheaders, { 'Range': 'bytes=0-1023' }),
-        timeout: 8000, responseType: 'arraybuffer', validateStatus: () => true,
-      });
-      if (pr && (pr.status === 200 || pr.status === 206)) return final;
-    } catch (e) { /* 落中转 */ }
+    return out;
   }
-  // HLS 播放页地址已拿到但直链全灭：站内播放兜底（WebView 全链同出口）。
-  // MP4 不走这里——回 '' 落 jdplay 中转流（原生播放器直出，中转已验 206）。
-  if (purlSeen && sawHls) return 'PURL:' + purlSeen.replace(/(\/p\/[A-Za-z0-9]+)(\?)/, '$1/$2');
-  return '';
+  if (purlSeen && sawHls) return { purl: purlSeen, purlS: purlSeen.replace(/(\/p\/[A-Za-z0-9]+)(\?)/, '$1/$2'), final: '', isHls: true, vars: [], viaRelay: true };
+  return null;
+}
+// HLS 深探：变体→首分片（Range 失败再整取）+密钥，全通才回变体地址
+async function probeHlsVariant(m, wantH) {
+  const pheaders = { 'User-Agent': UA, 'Referer': m.purl, 'Origin': 'https://video.javdock.com' };
+  let vurl = '';
+  if (m.vars && m.vars.length) {
+    const sorted = m.vars.slice().sort((a, b) => b.h - a.h);
+    const pick = (wantH && sorted.find((v) => v.h === wantH)) || (wantH && sorted.filter((v) => v.h < wantH)[0]) || sorted[0];
+    vurl = pick.url;
+  }
+  try {
+    const getT = async (u) => {
+      const r = await req.get(u, { headers: pheaders, timeout: 8000, responseType: 'text', validateStatus: () => true });
+      return { status: r && r.status, text: String((r && r.data) || '') };
+    };
+    if (!vurl) {
+      const pl0 = await getT(m.final);
+      if (!pl0 || pl0.status !== 200 || pl0.text.indexOf('#EXTM3U') < 0) return '';
+      if (pl0.text.indexOf('#EXT-X-STREAM-INF') >= 0) {
+        const vline = pl0.text.split('\n').map((x) => x.trim()).filter((x) => x && x.charAt(0) !== '#')[0];
+        if (!vline) return '';
+        vurl = new URL(vline, m.final).href;
+      } else vurl = m.final;
+    }
+    const pl = await getT(vurl);
+    if (!pl || pl.status !== 200 || pl.text.indexOf('#EXTM3U') < 0) return '';
+    const segLine = pl.text.split('\n').map((x) => x.trim()).filter((x) => x && x.charAt(0) !== '#')[0];
+    if (!segLine) return '';
+    const segUrl = new URL(segLine, vurl).href;
+    const probeSeg = async (hdrs) => {
+      const sr = await req.get(segUrl, { headers: hdrs, timeout: 8000, responseType: 'arraybuffer', validateStatus: () => true });
+      const sbuf = sr && sr.data ? Buffer.from(sr.data) : null;
+      if (!sr || (sr.status !== 200 && sr.status !== 206) || !sbuf || !sbuf.length) return false;
+      if (sbuf[0] === 0x47) return true;
+      for (let off = 0; off + 376 < sbuf.length; off++) { if (sbuf[off] === 0x47 && sbuf[off + 188] === 0x47) return true; }
+      return false;
+    };
+    let ok = await probeSeg(Object.assign({}, pheaders, { 'Range': 'bytes=0-1023' }));
+    if (!ok) ok = await probeSeg(pheaders);
+    if (!ok) return '';
+    const keyM = pl.text.match(/URI="([^"]+)"/);
+    if (keyM) {
+      const kr = await req.get(new URL(keyM[1], vurl).href, { headers: pheaders, timeout: 8000, responseType: 'arraybuffer', validateStatus: () => true });
+      if (!kr || kr.status !== 200) return '';
+    }
+    return vurl;
+  } catch (e) { return ''; }
 }
 
 async function play(reqIn) {
@@ -665,10 +726,11 @@ async function play(reqIn) {
   let url = id;
   let slug = '';
   let ep = 1;
-  const mJd = id.match(/^jd:([A-Za-z0-9._-]+)@@(\d+)$/);
+  let wantH = 0;
+  const mJd = id.match(/^jd:([A-Za-z0-9._-]+)@@(\d+)(?:@@(\d+))?$/);
   const mSlug = id.match(/^([A-Za-z0-9._-]+)\|(\d+)$/);
   const mUrl = id.match(/\/video\/([^/]+)\//);
-  if (mJd) { slug = mJd[1]; ep = parseInt(mJd[2], 10) || 1; }
+  if (mJd) { slug = mJd[1]; ep = parseInt(mJd[2], 10) || 1; wantH = parseInt(mJd[3] || '0', 10) || 0; }
   else if (mSlug) { slug = mSlug[1]; ep = parseInt(mSlug[2], 10) || 1; }
   else if (mUrl) { slug = mUrl[1]; ep = 1; }
   const subKey = slug ? (HOST + '/zh/video/' + slug + '/') : subNormKey(id);
@@ -676,7 +738,7 @@ async function play(reqIn) {
   if (slug) {
     // 中转先行（javxxx 同款）：MP4 类先探 jdplay（Range 窗口已修），通则直接回中转；
     // HLS 类中转取不到 vdcdn master（令牌绑出口），直接走手机现铸深探
-    const relayUrl = JDPLAY + '&mode=jdplay&slug=' + encodeURIComponent(slug) + '&ep=' + ep;
+    const relayUrl = JDPLAY + '&mode=jdplay&slug=' + encodeURIComponent(slug) + '&ep=' + ep + (wantH ? '&h=' + wantH : '');
     let kind = '';
     try {
       const ir = await req.get(JDPLAY + '&mode=jdinfo&slug=' + encodeURIComponent(slug) + '&ep=' + ep, { headers: { 'User-Agent': UA }, timeout: 15000, responseType: 'text' });
@@ -697,7 +759,19 @@ async function play(reqIn) {
         }
       } catch (e) { /* 落手机现铸 */ }
     }
-    url = await mintPhoneFinal(slug, ep);
+    const mnt = await mintPhone(slug, ep);
+    if (mnt && mnt.isHls) {
+      if (mnt.final) {
+        const vurl = await probeHlsVariant(mnt, wantH);
+        if (vurl) url = 'HREF:' + mnt.purl + '\x00' + vurl;
+      }
+      if (!url) url = 'PURL:' + mnt.purlS;
+    } else if (mnt && mnt.final) {
+      try {
+        const pr = await req.get(mnt.final, { headers: { 'User-Agent': UA, 'Referer': 'https://streamtape.com/', 'Range': 'bytes=0-1023' }, timeout: 8000, responseType: 'arraybuffer', validateStatus: () => true });
+        if (pr && (pr.status === 200 || pr.status === 206)) url = mnt.final;
+      } catch (e) { /* 落中转 */ }
+    }
     if (url && url.indexOf('PURL:') === 0) {
       const res = { parse: 1, url: url.slice(5), header: headers };
       return subAttach(res, subsP);
@@ -708,7 +782,7 @@ async function play(reqIn) {
       headers.Origin = 'https://video.javdock.com';
       url = parts2[1] || '';
     }
-    if (!url) url = JDPLAY + '&mode=jdplay&slug=' + encodeURIComponent(slug) + '&ep=' + ep;
+    if (!url || url === id) url = relayUrl;
   } else if (/streamtape\.com\/get_video/i.test(id)) {
     url = await resolveStreamtape(id, 'direct');
   }
@@ -750,6 +824,8 @@ function subRegister(detailIds, vod) {
     }
     if (vod.vod_id) keys.add(String(vod.vod_id));
     const eps = [];
+  let playFrom = '';
+  let playUrl = '';
     for (const grp of String(vod.vod_play_url || '').split('$$$')) {
       for (const seg of grp.split('#')) {
         const k = seg.indexOf('$');
