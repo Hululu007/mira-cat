@@ -538,8 +538,14 @@ async function mintPhoneFinal(slug, ep) {
     if (!/video\.javdock\.com/i.test(purl)) continue;
     let phtml = '';
     try { phtml = await reqText(purl, ZH + '/'); } catch (e) { phtml = ''; }
-    const blob = ((phtml || '').match(/data-config="([^"]+)"/) || [])[1] || '';
-    if (!blob) continue;
+    let blob = ((phtml || '').match(/data-config="([^"]+)"/) || [])[1] || '';
+    if (!blob) {
+      // 部分出口对无斜杠 /p/<code> 路径回拦截页，带尾斜杠可达（2026-12-08 浏览器实测）
+      const purlS = purl.replace(/(\/p\/[A-Za-z0-9]+)(\?)/, '$1/$2');
+      try { phtml = await reqText(purlS, ZH + '/'); } catch (e) { phtml = ''; }
+      blob = ((phtml || '').match(/data-config="([^"]+)"/) || [])[1] || '';
+      if (!blob) continue;
+    }
     const cfg = configDecrypt(blob, purl);
     if (!cfg || !cfg.src) continue;
     let srcs = [];
@@ -562,7 +568,11 @@ async function mintPhoneFinal(slug, ep) {
         timeout: 8000, responseType: 'arraybuffer', validateStatus: () => true,
       });
       if (pr && (pr.status === 200 || pr.status === 206)) return final;
-    } catch (e) { /* 探活失败落中转 */ }
+      // HLS 直链探活失败：回播放页地址走站内播放（WebView 全链同出口，浏览器实测可播）
+      if (isHls) return 'PURL:' + purl.replace(/(\/p\/[A-Za-z0-9]+)(\?)/, '$1/$2');
+    } catch (e) {
+      if (isHls) return 'PURL:' + purl.replace(/(\/p\/[A-Za-z0-9]+)(\?)/, '$1/$2');
+    }
   }
   return '';
 }
@@ -582,6 +592,10 @@ async function play(reqIn) {
   const subsP = subSearchAll(subKey).catch(() => []);
   if (slug) {
     url = await mintPhoneFinal(slug, ep);
+    if (url && url.indexOf('PURL:') === 0) {
+      const res = { parse: 1, url: url.slice(5), header: headers };
+      return subAttach(res, subsP);
+    }
     if (!url) {
       url = 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?mode=jdplay&u='
         + encodeURIComponent(HOST + '/zh/video/' + slug + '/')
