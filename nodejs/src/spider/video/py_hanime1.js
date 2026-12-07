@@ -1,4 +1,8 @@
-// Hanime1 (py_hanime1) — 2026-12-08 修：hanime1.me 動畫站。
+// Hanime1 (py_hanime1) — 2026-12-08 二修：hanime1.me 動畫站。
+// 二修根因（真机：分类全一样/只有480p/播放驴头不对马尾）：上一版读了 reqIn.id，
+// fastify 的 req.id 是框架请求编号（req-3 之类），数字部分被当成影片 id（v=3），
+// 分类全落默认最新上市、详情全开错片。已改读 reqIn.body.*，并加 id 守卫
+//（og:url 对不上/源路径 id 对不上就拒收该腿）。LTX破解 按用户令改名 AI破解。
 // 根因（真机 暂无数据）：旧版猫源只有直连+jina 两腿，jina 回的是 markdown，
 // HTML 锚点正则解析为 0；直连被拦时回的拦截页又被长度判定误收。
 // 修法：直连→dfetch 中转→jina 三腿，按「解析出内容」验收每一腿；
@@ -17,7 +21,7 @@ const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/6
 const CATS = [
   ['newest', '最新上市', '', '', '最新上市'],
   ['uploaded', '最新上傳', '', '', '最新上傳'],
-  ['ltx', 'LTX破解', '', 'AI解碼', ''],
+  ['ltx', 'AI破解', '', 'AI解碼', ''],
   ['uncensored', '無碼', '', '無碼', ''],
   ['uraban', '裏番', '裏番', '', ''],
   ['paomian', '泡麵番', '泡麵番', '', ''],
@@ -96,7 +100,7 @@ function parseCards(html) {
     seen[id] = 1;
     list.push({
       vod_id: id,
-      vod_name: clean(titleM ? titleM[1] : ('Hanime1 ' + id)).replace(/^ssrbtn\s+/i, ''),
+      vod_name: clean(titleM ? titleM[1] : ('Hanime1 ' + id)).replace(/\bssrbtn\b\s*/gi, ''),
       vod_pic: picM ? picM[1].replace(/&amp;/g, '&') : '',
       vod_remarks: '',
     });
@@ -159,9 +163,10 @@ async function homeVod() {
 }
 
 async function category(reqIn) {
-  const id = t(reqIn && reqIn.id);
-  const page = Math.max(1, parseInt(reqIn && reqIn.page, 10) || 1);
-  const extend = (reqIn && (reqIn.filters || reqIn.extend)) || {};
+  const body = (reqIn && reqIn.body) || {};
+  const id = t(body.id);
+  const page = Math.max(1, parseInt(body.page, 10) || 1);
+  const extend = body.filters || body.extend || {};
   const cat = CATS.find((c) => c[0] === id) || CATS[0];
   const r = await fetchParsed(buildSearchUrl(cat, page, extend), parseCards);
   const list = r.parsed || [];
@@ -171,8 +176,9 @@ async function category(reqIn) {
 }
 
 async function search(reqIn) {
-  const kw = t(reqIn && reqIn.wd);
-  const page = Math.max(1, parseInt(reqIn && reqIn.page, 10) || 1);
+  const body = (reqIn && reqIn.body) || {};
+  const kw = t(body.wd);
+  const page = Math.max(1, parseInt(body.page, 10) || 1);
   let u = SITE + '/search?query=' + enc(kw) + '&type=&genre=&tags%5B%5D=&sort=&date=&duration=';
   if (page > 1) u += '&page=' + page;
   const r = await fetchParsed(u, parseCards);
@@ -180,7 +186,12 @@ async function search(reqIn) {
   return { page, pagecount: parsePagecount(r.html || ''), limit: 24, total: list.length, list };
 }
 
-function parseSources(html) {
+function parseSources(html, wantId) {
+  // id 守卫：详情页 og:url 必须对上请求 id（jina markdown 无 og:url 时靠源路径 id 校验）
+  if (wantId) {
+    const og = html.match(/og:url" content="https:\/\/hanime1\.me\/watch\?v=(\d+)"/i);
+    if (og && og[1] !== String(wantId)) return [];
+  }
   const out = [];
   const re = /<source[^>]+src="([^"]+)"[^>]*size="(\d+)"/gi;
   let m;
@@ -202,13 +213,17 @@ function parseSources(html) {
       out.push({ size: sm ? parseInt(sm[1], 10) : 0, url: m[1] });
     }
   }
-  out.sort((a, b) => b.size - a.size);
-  return out;
+  const filtered = wantId
+    ? out.filter((s) => { const mm = s.url.match(/vdownload\.hembed\.com\/(\d+)-\d+p\.mp4/i); return !mm || mm[1] === String(wantId); })
+    : out;
+  filtered.sort((a, b) => b.size - a.size);
+  return filtered;
 }
 
 async function detail(reqIn) {
-  const id = t(reqIn && reqIn.id).replace(/[^\d]/g, '');
-  const r = await fetchParsed(SITE + '/watch?v=' + id, parseSources);
+  const body = (reqIn && reqIn.body) || {};
+  const id = t(body.id).replace(/[^\d]/g, '');
+  const r = await fetchParsed(SITE + '/watch?v=' + id, (h) => parseSources(h, id));
   const html = r.html || '';
   const sources = r.parsed || [];
   const titleM = html.match(/<title>([^<]+)<\/title>/i) || html.match(/###\s*(?:\[[^\]]*\]\s*)?([^\n]+)/);
@@ -263,13 +278,14 @@ async function detail(reqIn) {
 }
 
 async function play(reqIn) {
-  const id = t(reqIn && reqIn.id);
+  const body = (reqIn && reqIn.body) || {};
+  const id = t(body.id);
   const header = { 'User-Agent': UA, 'Referer': SITE + '/' };
   if (/^https?:\/\//i.test(id)) {
     return { parse: 0, url: id, header };
   }
   const vid = id.replace(/[^\d]/g, '');
-  const r = await fetchParsed(SITE + '/watch?v=' + vid, parseSources);
+  const r = await fetchParsed(SITE + '/watch?v=' + vid, (h) => parseSources(h, vid));
   const sources = r.parsed || [];
   if (sources.length) return { parse: 0, url: sources[0].url, header };
   return { parse: 0, url: '', header };
