@@ -77,10 +77,13 @@ async function getHtml(url, referer) {
   return '';
 }
 
+// 2026-12-09 封面错位根因：<img> 标签长 538 字符，旧正则内文限 400 字符永远匹配不到
+// 图片锚点，落到标题锚点后取了下一张卡的 data-src，全列表封面错位一格。改为只匹配
+// 锚点开标签（与 REX 同款、已验 24/24 对齐），不碰播放。
 function parseCards(html) {
   const out = [];
   const seen = new Set();
-  const re = /<a\s[^>]*href="(https?:\/\/supjav\.xxx\/(\d+)\.html)"[^>]*title="([^"]*)"[^>]*>([\s\S]{0,400}?)<\/a>/g;
+  const re = /<a\s[^>]*href="(https?:\/\/supjav\.xxx\/(\d+)\.html)"[^>]*title="([^"]*)"[^>]*>/g;
   let m;
   while ((m = re.exec(html)) !== null) {
     const durl = m[1];
