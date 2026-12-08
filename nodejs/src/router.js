@@ -95,6 +95,7 @@ import py_spankbang from './spider/video/py_spankbang.js';
 import py_ssis1 from './spider/video/py_ssis1.js';
 import py_onlychickshub from './spider/video/py_onlychickshub.js';
 import javportals from './spider/video/py_javportals.js';
+import py_javmenu from './spider/video/py_javmenu.js';
 import javmit from './spider/video/py_javmit.js';
 import ipornbase from './spider/video/py_ipornbase.js';
 import jasex from './spider/video/py_jasex.js';
@@ -214,6 +215,7 @@ const spiders = [
     javhey,
     javideo,
     javlust,
+    py_javmenu,
     javmit,
     javmobile,
     javmost,
