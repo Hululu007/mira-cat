@@ -770,6 +770,170 @@ async function probeHlsVariant(m, wantH) {
   } catch (e) { return ''; }
 }
 
+// ---------- 跨源现解兜底（2026-12-09）----------
+// vdcdn HLS 令牌绑出口，手机与中转出口都可能被拦（PAIOH-001/WAAA-682 真机转圈）。
+// 本站 HLS 深探不过时，按番号去同族站现解真实档位线（SexTB 已验通路子）：
+// F4 腿（javct/javplayer/pubjav 经 f4-sess 现铸嵌页 → sextb-hls /f4 出档位线）+
+// MissAV 腿（fans 详情 packed 解轨 → missav 中转播单）。探活通才回。
+const SESS_URL = 'https://f4-sess-acme-a76e1.vercel.app/api/sess';
+const F4_WORKER = 'https://sextb-hls.li768435813.workers.dev';
+const MISSAV_FETCH = 'https://missav-fetch.li768435813.workers.dev';
+const MISSAV_HLS = 'https://missav-hls.li768435813.workers.dev';
+const VERCEL_HLS = 'https://missav-cover-vercel-acme-a76e1.vercel.app';
+async function sessEmbedFast(u) {
+  try {
+    const r = await req.get(SESS_URL + '?u=' + encodeURIComponent(u) + '&line=F4', { headers: { 'User-Agent': UA, 'Accept': 'application/json' }, timeout: 8000, responseType: 'text', validateStatus: () => true });
+    const j = JSON.parse(typeof r === 'string' ? r : String((r && r.data) || ''));
+    if (j && j.ok && j.embed) return j.embed;
+  } catch (e) { /* 落空 */ }
+  return '';
+}
+function jdCodeVariants(code) {
+  const c = String(code || '').toLowerCase();
+  if (!c) return [];
+  const out = [c];
+  if (!/-rm$/.test(c)) out.push(c + '-rm');
+  return out;
+}
+async function probeVariantSeg(variantUrl, referer) {
+  try {
+    const r = await req.get(variantUrl, { headers: { 'User-Agent': UA, 'Referer': referer || '' }, timeout: 8000, responseType: 'text', validateStatus: () => true });
+    const t = String((r && r.data) || '');
+    if (!r || r.status !== 200 || t.indexOf('#EXTM3U') < 0) return false;
+    const segLine = t.split('\n').map((x) => x.trim()).filter((x) => x && x.charAt(0) !== '#')[0];
+    if (!segLine) return false;
+    const sr = await req.get(new URL(segLine, variantUrl).href, { headers: { 'User-Agent': UA, 'Referer': referer || '', 'Range': 'bytes=0-1023' }, timeout: 8000, responseType: 'arraybuffer', validateStatus: () => true });
+    const sbuf = sr && sr.data ? Buffer.from(sr.data) : null;
+    if (!sr || (sr.status !== 200 && sr.status !== 206) || !sbuf || !sbuf.length) return false;
+    if (sbuf[0] === 0x47) return true;
+    for (let off = 0; off + 376 < sbuf.length; off++) { if (sbuf[off] === 0x47 && sbuf[off + 188] === 0x47) return true; }
+    return false;
+  } catch (e) { return false; }
+}
+async function crossF4Lines(code, wantH) {
+  const variants = jdCodeVariants(code);
+  if (!variants.length) return '';
+  const details = [];
+  for (const v of variants) details.push('https://javct.net/v/' + v);
+  for (const v of variants) details.push('https://javplayer.org/v/' + v);
+  for (const v of variants) details.push('https://pubjav.com/play/' + v);
+  let embeds = (await Promise.all(details.map((du) => sessEmbedFast(du)))).filter(Boolean);
+  embeds = [...new Set(embeds)];
+  for (const em of embeds.slice(0, 2)) {
+    const wu = F4_WORKER + '/f4?u=' + encodeURIComponent(em) + '&r=' + encodeURIComponent(HOST + '/zh/video/' + code + '/');
+    try {
+      const r = await req.get(wu, { headers: { 'User-Agent': UA }, timeout: 12000, responseType: 'text', validateStatus: () => true });
+      const mt = String((r && r.data) || '');
+      if (!r || r.status !== 200 || mt.indexOf('#EXTM3U') < 0) continue;
+      const ml = mt.split('\n');
+      const vars = [];
+      for (let i = 0; i < ml.length; i++) {
+        const mm = ml[i].match(/RESOLUTION=(\d+)x(\d+)/i);
+        const nl = (ml[i + 1] || '').trim();
+        if (nl && nl.charAt(0) !== '#') vars.push({ h: mm ? parseInt(mm[2], 10) : 0, url: new URL(nl, wu).href });
+      }
+      if (!vars.length) continue;
+      vars.sort((a, b) => b.h - a.h);
+      const pick = (wantH && vars.find((v) => v.h === wantH)) || (wantH && vars.filter((v) => v.h < wantH)[0]) || vars[0];
+      if (await probeVariantSeg(pick.url, wu)) return pick.url;
+    } catch (e) { /* 下一嵌页 */ }
+  }
+  return '';
+}
+function unpackPackedJd(src) {
+  const m = String(src || '').match(/eval\s*\(\s*function\s*\(\s*p\s*,\s*a\s*,\s*c\s*,\s*k\s*,\s*e\s*,\s*d\s*\)[\s\S]+?\}\s*\(\s*'([\s\S]+?)'\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*'([\s\S]+?)'[\s\S]+?\)/);
+  if (!m) return '';
+  let p = m[1];
+  const a = parseInt(m[2], 10);
+  const c = parseInt(m[3], 10);
+  const k = m[4].split('|');
+  const enc = (n) => (n < a ? '' : enc(Math.floor(n / a))) + ((n = n % a) > 35 ? String.fromCharCode(n + 29) : n.toString(36));
+  for (let i = c - 1; i >= 0; i--) {
+    const key = enc(i);
+    if (k[i] !== undefined && k[i] !== '') p = p.split(new RegExp('\\b' + key + '\\b', 'g')).join(k[i]);
+  }
+  return p;
+}
+function missavPlayUrlFor(url) {
+  const u = String(url || '');
+  let host = '';
+  try { host = new URL(u).hostname.toLowerCase(); } catch (e) { host = ''; }
+  if (host === 'c.surrit.com' || host.endsWith('.c.surrit.com')) return VERCEL_HLS + '/api/m3u8?u=' + encodeURIComponent(u) + '&r=' + encodeURIComponent('https://missav.live/');
+  if (host === 'c-surrit.mrstcdn.store' || host.endsWith('.c-surrit.mrstcdn.store')) return VERCEL_HLS + '/api/m3u8?u=' + encodeURIComponent(u) + '&r=' + encodeURIComponent('https://missav.fans/');
+  return MISSAV_HLS + '/m3u8?u=' + encodeURIComponent(u);
+}
+async function crossMissavLines(code, wantH) {
+  const c = String(code || '').toLowerCase();
+  if (!/^[a-z]{2,6}-\d{2,5}$/.test(c)) return '';
+  const paths = ['/cn/' + c + '-uncensored-leak', '/cn/' + c];
+  const sizeMap = { '1920x1080': 1080, '1280x720': 720, '842x480': 480, '640x360': 360, '3840x2160': 2160, '1080p': 1080, '720p': 720, '480p': 480, '360p': 360, '2160p': 2160 };
+  for (const p of paths) {
+    let html = '';
+    for (const u of ['https://missav.fans' + p, MISSAV_FETCH + '/?u=' + encodeURIComponent('https://missav.fans' + p)]) {
+      try {
+        const r = await req.get(u, { headers: { 'User-Agent': UA, 'Referer': 'https://missav.fans/' }, timeout: 15000, responseType: 'text', validateStatus: () => true });
+        const t = String((r && r.data) || '');
+        if (t && t.indexOf('p,a,c,k,e,d') >= 0) { html = t; break; }
+      } catch (e) { /* 下一腿 */ }
+    }
+    if (!html) continue;
+    const up = unpackPackedJd(html);
+    if (!up) continue;
+    const urls = up.match(/https?:\/\/[^\s'"<>]+\.m3u8/g) || [];
+    const tracks = [];
+    const seen = {};
+    for (const u of urls) {
+      const m = u.match(/\/(1080p|720p|480p|360p|2160p|1920x1080|1280x720|842x480|640x360|3840x2160)\/video\.m3u8$/);
+      if (!m) continue;
+      const h = sizeMap[m[1]] || 0;
+      if (seen[h]) continue;
+      seen[h] = true;
+      tracks.push({ h, url: missavPlayUrlFor(u) });
+    }
+    if (!tracks.length) continue;
+    tracks.sort((a, b) => b.h - a.h);
+    const pick = (wantH && tracks.find((v) => v.h === wantH)) || (wantH && tracks.filter((v) => v.h < wantH)[0]) || tracks[0];
+    if (await probeVariantSeg(pick.url, 'https://missav.fans/')) return pick.url;
+  }
+  return '';
+}
+async function crossLines(code, wantH) {
+  const f4 = await crossF4Lines(code, wantH).catch(() => '');
+  if (f4) return f4;
+  return crossMissavLines(code, wantH).catch(() => '');
+}
+// 中转 HLS 深探：主单→变体→首分片 TS 同步（+密钥 200），全通才算中转可播
+async function probeRelayHls(relayUrl) {
+  try {
+    const r = await req.get(relayUrl, { headers: { 'User-Agent': UA }, timeout: 12000, responseType: 'text', validateStatus: () => true });
+    const t = String((r && r.data) || '');
+    if (!r || r.status !== 200 || t.indexOf('#EXTM3U') < 0) return false;
+    let vurl = relayUrl, vtext = t;
+    if (t.indexOf('#EXT-X-STREAM-INF') >= 0) {
+      const vline = t.split('\n').map((x) => x.trim()).filter((x) => x && x.charAt(0) !== '#')[0];
+      if (!vline) return false;
+      vurl = new URL(vline, relayUrl).href;
+      const vr = await req.get(vurl, { headers: { 'User-Agent': UA }, timeout: 12000, responseType: 'text', validateStatus: () => true });
+      vtext = String((vr && vr.data) || '');
+      if (!vr || vr.status !== 200 || vtext.indexOf('#EXTM3U') < 0) return false;
+    }
+    const segLine = vtext.split('\n').map((x) => x.trim()).filter((x) => x && x.charAt(0) !== '#')[0];
+    if (!segLine) return false;
+    const sr = await req.get(new URL(segLine, vurl).href, { headers: { 'User-Agent': UA, 'Range': 'bytes=0-1023' }, timeout: 12000, responseType: 'arraybuffer', validateStatus: () => true });
+    const sbuf = sr && sr.data ? Buffer.from(sr.data) : null;
+    if (!sr || (sr.status !== 200 && sr.status !== 206) || !sbuf || !sbuf.length) return false;
+    let tsOk = sbuf[0] === 0x47;
+    if (!tsOk) { for (let off = 0; off + 376 < sbuf.length; off++) { if (sbuf[off] === 0x47 && sbuf[off + 188] === 0x47) { tsOk = true; break; } } }
+    if (!tsOk) return false;
+    const keyM = vtext.match(/URI="([^"]+)"/);
+    if (keyM) {
+      const kr = await req.get(new URL(keyM[1], vurl).href, { headers: { 'User-Agent': UA }, timeout: 8000, responseType: 'arraybuffer', validateStatus: () => true });
+      if (!kr || kr.status !== 200) return false;
+    }
+    return true;
+  } catch (e) { return false; }
+}
+
 async function play(reqIn) {
   const body = (reqIn && reqIn.body) || {};
   const id = String(body.id || '');
@@ -797,16 +961,22 @@ async function play(reqIn) {
       if (info && info.ok) kind = info.kind || '';
     } catch (e) { kind = ''; }
     if (kind) {
-      // HLS 也先探中转：部分标题 vdcdn master 中转可取（sdnm-560 实测整链 200），
-      // 取不到（paioh-001 502）再落手机现铸深探
+      // HLS 中转深探（主单+变体+分片+密钥全通才用中转；旧版只看主单，
+      // 分片被拦时播放器照样转圈）。MP4 中转看 ftyp/状态即可。
       try {
-        const rp = await req.get(relayUrl, { headers: { 'User-Agent': UA, 'Range': 'bytes=0-1023' }, timeout: 10000, responseType: 'arraybuffer', validateStatus: () => true });
-        const rbuf = rp && rp.data ? Buffer.from(rp.data) : null;
-        const rtxt = rbuf ? rbuf.toString('utf8') : '';
-        const rct = String((rp && rp.headers && (rp.headers['content-type'] || rp.headers['Content-Type'])) || '');
-        if (rp && rp.status >= 200 && rp.status < 300 && rbuf && rbuf.length > 0 && (rtxt.indexOf('#EXTM3U') >= 0 || /video\/mp4|video\/mp2t|application\/octet-stream/i.test(rct) || rbuf.slice(4, 8).toString('latin1') === 'ftyp')) {
-          const res = { parse: 0, url: relayUrl, header: { 'User-Agent': UA } };
-          return subAttach(res, subsP);
+        if (kind === 'hls') {
+          if (await probeRelayHls(relayUrl)) {
+            const res = { parse: 0, url: relayUrl, header: { 'User-Agent': UA } };
+            return subAttach(res, subsP);
+          }
+        } else {
+          const rp = await req.get(relayUrl, { headers: { 'User-Agent': UA, 'Range': 'bytes=0-1023' }, timeout: 10000, responseType: 'arraybuffer', validateStatus: () => true });
+          const rbuf = rp && rp.data ? Buffer.from(rp.data) : null;
+          const rct = String((rp && rp.headers && (rp.headers['content-type'] || rp.headers['Content-Type'])) || '');
+          if (rp && rp.status >= 200 && rp.status < 300 && rbuf && rbuf.length > 0 && (/video\/mp4|video\/mp2t|application\/octet-stream/i.test(rct) || rbuf.slice(4, 8).toString('latin1') === 'ftyp')) {
+            const res = { parse: 0, url: relayUrl, header: { 'User-Agent': UA } };
+            return subAttach(res, subsP);
+          }
         }
       } catch (e) { /* 落手机现铸 */ }
     }
@@ -814,8 +984,14 @@ async function play(reqIn) {
     if (mnt && mnt.isHls) {
       let vurl = '';
       if (mnt.final) vurl = await probeHlsVariant(mnt, wantH);
-      // 深探不过（vdcdn 拦当前出口）落站内播放，不回中转 502 转圈
-      url = vurl ? ('HREF:' + mnt.purl + '\x00' + vurl) : ('PURL:' + mnt.purlS);
+      if (vurl) {
+        url = 'HREF:' + mnt.purl + '\x00' + vurl;
+      } else {
+        // vdcdn 拦当前出口：跨源现解真实档位线（F4/MissAV），探活通直接播；
+        // 跨源也无才落站内播放兜底
+        const cu = await crossLines(slug, wantH).catch(() => '');
+        url = cu || ('PURL:' + mnt.purlS);
+      }
     } else if (mnt && mnt.final) {
       try {
         const pr = await req.get(mnt.final, { headers: { 'User-Agent': UA, 'Referer': 'https://streamtape.com/', 'Range': 'bytes=0-1023' }, timeout: 8000, responseType: 'arraybuffer', validateStatus: () => true });
