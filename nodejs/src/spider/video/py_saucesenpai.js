@@ -154,6 +154,14 @@ function respBytes(r) {
   if (typeof d === 'string') return new Uint8Array(Buffer.from(d, 'binary'));
   return new Uint8Array(0);
 }
+async function fetchBytesT(url, referer, end, timeoutMs) {
+  try {
+    const r = await req.get(url, { headers: { 'User-Agent': UA, Referer: referer || SITE + '/', Range: 'bytes=0-' + (end || 1023) }, timeout: timeoutMs || 55000, responseType: 'arraybuffer', validateStatus: () => true });
+    if (!r || (r.status !== 200 && r.status !== 206)) return null;
+    const bytes = respBytes(r);
+    return bytes.length ? { bytes, status: r.status } : null;
+  } catch (e) { return null; }
+}
 async function fetchBytes(url, referer, end) {
   try {
     const r = await req.get(url, { headers: { 'User-Agent': UA, Referer: referer || SITE + '/', Range: 'bytes=0-' + (end || 262143) }, timeout: 12000, responseType: 'arraybuffer', validateStatus: () => true });
@@ -471,7 +479,11 @@ async function resolveDood(embedUrl, durl) {
     const w = dims ? dims.w : 0; const h = dims ? dims.h : 0;
     return [{ label: h ? 'Dood ' + tierLabel(w, h) : 'Dood', url: finalUrl, referer: origin + '/', source: 'Dood', w, h, kbps: 0 }];
   }
-  return [];
+  // 2026-12-08: Dood 全线加了真人验证，普通请求拿不到 pass_md5；
+  // 落中转真浏览器现解流（doodplay），详情时先热身铸造，点播探活触发/命中缓存。
+  const playUrl = 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?mode=doodplay&u=' + encodeURIComponent(embedUrl) + '&r=' + encodeURIComponent(durl || SITE + '/');
+  try { req.get('https://f4-sess-acme-a76e1.vercel.app/api/dfetch?mode=dood2&u=' + encodeURIComponent(embedUrl) + '&r=' + encodeURIComponent(durl || SITE + '/'), { headers: { 'User-Agent': UA }, timeout: 55000, responseType: 'text', validateStatus: () => true }).catch(() => {}); } catch (e) {}
+  return [{ label: 'Dood', url: playUrl, referer: 'https://f4-sess-acme-a76e1.vercel.app/', source: 'Dood', w: 0, h: 0, kbps: 0 }];
 }
 function unpackEval(html) {
   const m = html.match(/eval\(function\(p,a,c,k,e,d\)\{[\s\S]*?\}\('([\s\S]*?)',(\d+),(\d+),'([^']*)'\.split\('\|'\)/);
@@ -634,7 +646,9 @@ export default function createSpider() {
           let info = await resolveDetail(durl);
           let line = info && info.lines ? (info.lines.find((l) => l.label === label) || info.lines[0]) : null;
           if (line) {
-            const got = await fetchBytes(line.url, line.referer, 1023);
+            const got = line.url.indexOf('mode=doodplay') >= 0
+              ? await fetchBytesT(line.url, line.referer, 1023, 55000)
+              : await fetchBytes(line.url, line.referer, 1023);
             if (!got) {
               mintCache.delete(durl);
               info = await resolveDetail(durl);
