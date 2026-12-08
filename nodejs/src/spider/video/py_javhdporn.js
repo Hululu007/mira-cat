@@ -62,8 +62,10 @@ function parseCards(html) {
     if (seen[id]) continue;
     // 封面：img src 是 data: 占位图，真图在 data-wpsrc(wp.com DMM 代理)/data-lazy-src；
     // video-with-thumbs 卡只有 data-thumbs（DMM 剧照，换 pl.jpg 封面）；再兜底按番号拼 DMM 封面
-    let pic = (blk.match(/data-wpsrc="([^"]+)"/i) || [])[1] || '';
-    if (!pic) pic = (blk.match(/data-lazy-src="([^"]+)"/i) || [])[1] || '';
+    let pic = (blk.match(/data-lazy-src="([^"]+)"/i) || [])[1] || '';
+    if (!pic) pic = (blk.match(/data-wpsrc="([^"]+)"/i) || [])[1] || '';
+    // wp.com 代理 pixhost 图实测 403，改走 pornfhd 镜像（KIDM-698 白封面根因）
+    pic = pic.replace(/https?:\/\/i\d\.wp\.com\/img(\d+)\.pixhost\.to\//i, 'https://pics.pornfhd.com/s/img$1/');
     if (!pic) {
       const th = (blk.match(/data-thumbs='([^']+)'/i) || [])[1] || '';
       if (th) pic = th.split(',')[0].replace(/jp-\d+\.jpg/i, 'pl.jpg');
@@ -310,7 +312,7 @@ function subAttachLines(lines, durl, title) {
   subRegister([durl], vod);
   return lines;
 }
-const firstIdCache = new Map();
+const seenPages = new Map();
 const TAG_CATS = [
   ['huge-butt', '巨尻'], ['butt', '大屁股'], ['big-tits', '巨乳'],
   ['creampie', '中出'], ['mature-woman', '熟女'], ['married-woman', '人妻'],
@@ -413,8 +415,14 @@ export default function createSpider() {
           list = await fetchParsed(listUrl(id, page, filters, nav), parseCards);
         }
         const gk = id + '|' + t(filters.star) + '|' + t(filters.studio) + '|' + t(filters.sub);
-        if (list && list.length && page === 1) firstIdCache.set(gk, list[0].vod_id);
-        if (list && list.length && page > 1 && firstIdCache.get(gk) === list[0].vod_id) return { page, pagecount: page, limit: 30, total: 0, list: [] };
+        // 首页最新是 4 个固定分区，站方翻页时分区内容轮换重复（实测 p1∩p3 重 11 条），跨页去重
+        if (page === 1) seenPages.set(gk, new Set());
+        const seenSet = seenPages.get(gk) || new Set();
+        if (list && list.length) {
+          list = list.filter(it => !seenSet.has(it.vod_id));
+          list.forEach(it => seenSet.add(it.vod_id));
+          seenPages.set(gk, seenSet);
+        }
         return { page, pagecount: list && list.length ? page + 1 : page, limit: 30, total: 30, list: list || [] };
       });
       fastify.post('/detail', async (reqIn) => {
