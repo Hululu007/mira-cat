@@ -217,20 +217,12 @@ function tierLabelWH(w, h) {
 
 async function fetchMasterVars(master, referer) {
   let mt = '';
-  let mbase = master;
-  // 直连两式（带 Origin / 不带）各试，504/500 常见于 CDN 节点瞬时故障，重试一轮再落中转
-  const refOrigin = (() => { try { return new URL(referer || '').origin; } catch (e) { return ''; } })();
-  const legs = [
-    { u: master, h: { 'User-Agent': UA, Referer: referer || '', Origin: refOrigin } },
-    { u: master, h: { 'User-Agent': UA, Referer: referer || '' } },
-    { u: master, h: { 'User-Agent': UA, Referer: referer || '', Origin: refOrigin } },
-    { u: DFETCH + encodeURIComponent(master), h: { 'User-Agent': UA, Referer: referer || '' } },
-  ];
-  for (const leg of legs) {
+  const legs = [master, DFETCH + encodeURIComponent(master)];
+  for (const mu of legs) {
     try {
-      const mr = await req.get(leg.u, { headers: leg.h, timeout: 12000, responseType: 'text', validateStatus: () => true });
+      const mr = await req.get(mu, { headers: { 'User-Agent': UA, Referer: referer || '' }, timeout: 12000, responseType: 'text', validateStatus: () => true });
       const tx = String((mr && mr.data) || '');
-      if (mr && mr.status === 200 && tx.indexOf('#EXTM3U') >= 0) { mt = tx; mbase = leg.u.indexOf('dfetch') >= 0 ? master : (mr.request && mr.request.res && mr.request.res.responseUrl) || master; break; }
+      if (mr && mr.status === 200 && tx.indexOf('#EXTM3U') >= 0) { mt = tx; break; }
     } catch (e) { /* 下一腿 */ }
   }
   if (!mt) return null;
@@ -243,7 +235,7 @@ async function fetchMasterVars(master, referer) {
     let uri = '';
     for (let j = i + 1; j < ml.length; j++) { const u = (ml[j] || '').trim(); if (u && u.charAt(0) !== '#') { uri = u; break; } }
     if (!uri) continue;
-    vars.push({ w: rm ? parseInt(rm[1], 10) : 0, h: rm ? parseInt(rm[2], 10) : 0, url: new URL(uri, mbase).href });
+    vars.push({ w: rm ? parseInt(rm[1], 10) : 0, h: rm ? parseInt(rm[2], 10) : 0, url: new URL(uri, master).href });
   }
   return vars.length ? { master, vars } : null;
 }
@@ -255,17 +247,8 @@ function pickTiers(vars) {
 }
 
 // recordplay（StreamHG/xupload）：嵌页打包脚本解包 → links 主单（hls4 优先，现铸同链取主单）
-// 主单令牌绑铸造出口 ASN：Vercel/CF/VM 出口取主单全灭（403/504/500 实测），只能手机同链铸+取。
 async function resolveRecordplay(embedUrl) {
-  let html = await fetchParsed(embedUrl, (h) => (h.indexOf("split('|')") >= 0 ? h : null));
-  if (!html) {
-    // 桌面 UA 直连补一腿（个别出口 iPhone UA 被 CF 挑战）
-    try {
-      const r = await req.get(embedUrl, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', Referer: SITE + '/' }, timeout: 15000, responseType: 'text', validateStatus: () => true });
-      const tx = String((r && r.data) || '');
-      if (tx.indexOf("split('|')") >= 0) html = tx;
-    } catch (e) { /* 落空 */ }
-  }
+  const html = await fetchParsed(embedUrl, (h) => (h.indexOf("split('|')") >= 0 ? h : null));
   if (!html) return null;
   const un = unpackPacker(html);
   const lm = un.match(/var links=(\{[\s\S]*?\});/);
@@ -278,54 +261,27 @@ async function resolveRecordplay(embedUrl) {
     if (!raw) continue;
     const master = raw.indexOf('http') === 0 ? raw : 'https://recordplay.biz' + raw;
     const got = await fetchMasterVars(master, embedUrl);
-    if (!got) continue;
-    // 深探：主单能取不等于能播，分片 TS 同步通才算这条主单可用
-    const vars = got.vars.slice().sort((a, b) => b.h - a.h);
-    let segOk = false;
-    for (const v of vars.slice(0, 2)) {
-      try {
-        const vr = await req.get(v.url, { headers: { 'User-Agent': UA, Referer: embedUrl, Origin: 'https://recordplay.biz' }, timeout: 10000, responseType: 'text', validateStatus: () => true });
-        const vt = String((vr && vr.data) || '');
-        if (!vr || vr.status !== 200 || vt.indexOf('#EXTM3U') < 0) continue;
-        const segLine = vt.split('\n').map((x) => x.trim()).find((x) => x && x.charAt(0) !== '#');
-        if (!segLine) continue;
-        const sr = await req.get(new URL(segLine, v.url).href, { headers: { 'User-Agent': UA, Referer: embedUrl, Origin: 'https://recordplay.biz', Range: 'bytes=0-1023' }, timeout: 10000, responseType: 'arraybuffer', validateStatus: () => true });
-        const sbuf = sr && sr.data ? Buffer.from(sr.data) : null;
-        if (sr && (sr.status === 200 || sr.status === 206) && sbuf && sbuf.length && sbuf[0] === 0x47) { segOk = true; break; }
-      } catch (e) { /* 下一档 */ }
-    }
-    if (segOk) return { family: 'recordplay', embedUrl, master: got.master, vars: got.vars };
+    if (got) return { family: 'recordplay', embedUrl, master: got.master, vars: got.vars };
   }
   return null;
 }
 
-// playerrecord：2026-12-09 站方改版，旧 embedorigin /app/v1/play API 已 404。
-// 新流程（浏览器实测+VM 复现）：GET 嵌页取 #so-play JSON 的 ad 令牌 →
-// GET 嵌页?ref=<本站详情URL>&ad=<令牌> 再取 #so-play JSON 得 hls 主单
-// （ref 必须与嵌页所属帖子 URL 完全一致，换帖子/首页 ref 回 "link has expired"）。
-// 主单带独立音频轨，播放交主单。
-function parseSoPlay(html) {
-  const m = String(html || '').match(/id="so-play"[^>]*>([\s\S]*?)<\/script>/);
-  if (!m) return null;
-  try {
-    const j = JSON.parse(m[1]);
-    return (j && j.data) || null;
-  } catch (e) { return null; }
-}
-async function resolvePlayerrecord(embedUrl, durl) {
+// playerrecord：embedorigin API 取主单（主单带独立音频轨，播放交主单）
+async function resolvePlayerrecord(embedUrl) {
   const code = (embedUrl.match(/playerrecord\.cfd\/e\/([A-Za-z0-9]+)/i) || [])[1] || '';
   if (!code) return null;
   let info = null;
-  const html = await fetchParsed(embedUrl, (h) => (h.indexOf('so-play') >= 0 ? h : null));
-  const d0 = parseSoPlay(html);
-  if (d0 && (d0.hls || d0.mp4)) info = d0;
-  if (!info && d0 && d0.ad) {
-    const playUrl = embedUrl + '?ref=' + encodeURIComponent(durl || SITE + '/') + '&ad=' + encodeURIComponent(d0.ad);
+  const playUrl = 'https://embedorigin.cc/app/v1/play/' + code + '?embed=1&ref=' + encodeURIComponent(PLAYER_ORIGIN + '/e/' + code);
+  const apiLegs = [
+    () => req.get(DFETCH + encodeURIComponent(playUrl), { headers: { 'User-Agent': UA }, timeout: 20000, responseType: 'text' }),
+    () => req.get(playUrl, { headers: { 'User-Agent': UA, Referer: PLAYER_ORIGIN + '/', Origin: PLAYER_ORIGIN }, timeout: 20000, responseType: 'text' }),
+  ];
+  for (const leg of apiLegs) {
     try {
-      const r = await req.get(playUrl, { headers: { 'User-Agent': UA, Referer: embedUrl }, timeout: 20000, responseType: 'text', validateStatus: () => true });
-      const d1 = parseSoPlay(typeof r === 'string' ? r : String((r && r.data) || ''));
-      if (d1 && (d1.hls || d1.mp4)) info = d1;
-    } catch (e) { /* 落空 */ }
+      const r = await leg();
+      const parsed = JSON.parse(typeof r === 'string' ? r : String((r && r.data) || ''));
+      if (parsed && (parsed.hls || parsed.mp4)) { info = parsed; break; }
+    } catch (e) { /* 下一腿 */ }
   }
   if (!info) return null;
   if (info.mp4 && !info.hls) return { family: 'playerrecord', embedUrl, master: info.mp4, vars: [{ w: 0, h: 0, url: info.mp4 }], mp4: true };
@@ -416,18 +372,17 @@ async function resolveWishfast(embedUrl) {
   return null;
 }
 
-async function resolveEmbed(emb, durl) {
+async function resolveEmbed(emb) {
   if (emb.family === 'recordplay') return resolveRecordplay(emb.url);
-  if (emb.family === 'playerrecord') return resolvePlayerrecord(emb.url, durl);
+  if (emb.family === 'playerrecord') return resolvePlayerrecord(emb.url);
   if (emb.family === 'playrecord') return resolvePlayrecord(emb.url);
   if (emb.family === 'wishfast') return resolveWishfast(emb.url);
   return null;
 }
 
-// 集 id 壳：PA:<family>|<embedUrl>|<height>|<durl>，播放时现铸选档（令牌会过期；
-// playerrecord 现铸需要本站详情 URL 作 ref 白名单）
-function shellId(family, embedUrl, h, durl) {
-  return 'PA:' + family + '|' + embedUrl + '|' + (h || 0) + '|' + (durl || '');
+// 集 id 壳：PA:<family>|<embedUrl>|<height>，播放时现铸选档（令牌会过期）
+function shellId(family, embedUrl, h) {
+  return 'PA:' + family + '|' + embedUrl + '|' + (h || 0);
 }
 
 async function resolveDetail(durl) {
@@ -441,10 +396,10 @@ async function resolveDetail(durl) {
   const embeds = collectEmbeds(html);
   for (const emb of embeds) {
     let res = null;
-    try { res = await resolveEmbed(emb, durl); } catch (e) { res = null; }
+    try { res = await resolveEmbed(emb); } catch (e) { res = null; }
     if (!res) continue;
     const tiers = pickTiers(res.vars);
-    for (const v of tiers) lines.push([tierLabelWH(v.w, v.h), shellId(res.family, res.embedUrl, v.h, durl)]);
+    for (const v of tiers) lines.push([tierLabelWH(v.w, v.h), shellId(res.family, res.embedUrl, v.h)]);
     if (lines.length) break;
   }
   const out = { title, pic, lines };
@@ -485,13 +440,6 @@ export default function createSpider() {
               { name: 'FC2 PPV', value: 'fc2' },
               { name: 'MyFans', value: 'myfans' },
               { name: '中国', value: 'chinese' },
-              { name: '韩国', value: 'korean' },
-              { name: 'Fansly', value: 'fansly' },
-              { name: 'Fantrie', value: 'fantrie' },
-              { name: 'Faphouse', value: 'faphouse' },
-              { name: 'PD-ing', value: 'pd-ing' },
-              { name: 'Freeze', value: 'freeze' },
-              { name: 'MIB', value: 'mib' },
             ] }],
             actors: [{ key: 'actor', name: '演员', value: actors.length ? actors : [{ name: 'retsu_dao', value: 'retsu_dao' }] }],
           },
@@ -502,21 +450,7 @@ export default function createSpider() {
         const id = String(body.id || 'latest');
         const page = Math.max(1, parseInt(body.page, 10) || 1);
         const filters = body.filters || body.extend || {};
-        let list;
-        const TYPO = { chinese: 'cninese', myfans: 'myfnas' };
-        const catSlug = id === 'cats' ? t(filters.cat) : '';
-        if (TYPO[catSlug]) {
-          const typoUrl = SITE + '/category/' + TYPO[catSlug] + '/' + (page > 1 ? 'page/' + page + '/' : '');
-          const pair = await Promise.all([fetchParsed(listUrl(id, page, filters), parseCards), fetchParsed(typoUrl, parseCards)]);
-          const seen = {}; list = [];
-          const A = pair[0] || [], B = pair[1] || [];
-          for (let i = 0; i < Math.max(A.length, B.length); i++) {
-            if (A[i] && !seen[A[i].vod_id]) { seen[A[i].vod_id] = 1; list.push(A[i]); }
-            if (B[i] && !seen[B[i].vod_id]) { seen[B[i].vod_id] = 1; list.push(B[i]); }
-          }
-        } else {
-          list = await fetchParsed(listUrl(id, page, filters), parseCards);
-        }
+        const list = await fetchParsed(listUrl(id, page, filters), parseCards);
         return { page, pagecount: list && list.length ? page + 1 : page, limit: 30, total: 30, list: list || [] };
       });
       fastify.post('/detail', async (reqIn) => {
@@ -545,10 +479,9 @@ export default function createSpider() {
           const family = parts[0] || '';
           const embedUrl = parts[1] || '';
           const wantH = parseInt(parts[2], 10) || 0;
-          const durl = parts[3] || '';
           const subsP = subSearchAll(id).catch(() => []);
           let res = null;
-          try { res = await resolveEmbed({ family, url: embedUrl }, durl); } catch (e) { res = null; }
+          try { res = await resolveEmbed({ family, url: embedUrl }); } catch (e) { res = null; }
           if (res) {
             const header = { 'User-Agent': UA, Referer: family === 'playerrecord' ? PLAYER_ORIGIN + '/' : family === 'playrecord' ? 'https://vidhigh-play.com/' : embedUrl };
             // playerrecord/playrecord 主单带独立音频轨，交主单；recordplay/wishfast 档位已混流，交档位地址
