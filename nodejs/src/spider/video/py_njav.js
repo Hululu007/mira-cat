@@ -83,6 +83,35 @@ function bigCover(u) {
   return String(u || '').replace('/resize/', '/images/');
 }
 
+// 封面兜底：站方最新上传的封面生成滞后（static.javcdn 404，只影响最新更新/新片发布），
+// 探活 404 时按番号换 DMM 官方封面（探活通才用）
+function codeOfSlug(slug) {
+  let s = String(slug || '').toLowerCase();
+  s = s.replace(/-(sub|uncensored-leak|english-subbed|chinese-subbed|subbed|leaked)$/, '');
+  s = s.replace(/-(sub|uncensored-leak|english-subbed|chinese-subbed|subbed|leaked)$/, '');
+  return s.replace(/-/g, '');
+}
+async function probeImg(u) {
+  try {
+    const r = await req.get(u, { headers: { 'User-Agent': UA, 'Range': 'bytes=0-1023' }, timeout: 5000, responseType: 'arraybuffer', validateStatus: () => true });
+    return r && (r.status === 200 || r.status === 206);
+  } catch (e) { return false; }
+}
+async function fixCovers(list) {
+  await Promise.all((list || []).map(async (it) => {
+    try {
+      if (!it || !it.vod_pic) return;
+      if (await probeImg(it.vod_pic)) return;
+      const slug = String(it.vod_id || '').replace(/^njav:/, '');
+      const code = codeOfSlug(slug);
+      if (!code || !/^[a-z0-9]+$/.test(code)) return;
+      const dmm = 'https://pics.dmm.co.jp/digital/video/' + code + '/' + code + 'pl.jpg';
+      if (await probeImg(dmm)) it.vod_pic = dmm;
+    } catch (e) { /* 兜底失败保留原封面 */ }
+  }));
+  return list;
+}
+
 function unescapeCfg(s) {
   return String(s || '')
     .replace(/\\u([0-9a-fA-F]{4})/g, (m, h) => String.fromCharCode(parseInt(h, 16)))
@@ -382,7 +411,7 @@ async function category(reqIn) {
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   const flt = body.filters || body.extend || {};
   const html = await getHtml(listUrlFor(id, page, flt));
-  const list = parseCards(html);
+  const list = await fixCovers(parseCards(html));
   // 上游每页 12 条：满页说明可能还有下一页，短页即末页。
   const pagecount = list.length >= PAGE_SIZE ? page + 1 : page;
   return { page, pagecount, limit: PAGE_SIZE, total: list.length, list };
@@ -398,7 +427,7 @@ async function search(reqIn) {
   let url = EN + '/search?q=' + encodeURIComponent(wd.toLowerCase());
   if (page > 1) url += '&page=' + page;
   const html = await getHtml(url);
-  const list = parseCards(html);
+  const list = await fixCovers(parseCards(html));
   const pagecount = list.length >= PAGE_SIZE ? page + 1 : page;
   return { page, pagecount, limit: PAGE_SIZE, total: list.length, list };
 }
@@ -414,7 +443,14 @@ async function detail(reqIn) {
   const h1M = /<h1>([^<]+)<\/h1>/.exec(html);
   const title = h1M ? decodeHtml(h1M[1]).trim() : slug.toUpperCase();
   const postM = /data-poster="([^"]+)"/.exec(html);
-  const cover = postM ? bigCover(postM[1]) : ('https://static.javcdn.vip/images/' + slug + '/thumb_h.webp');
+  let cover = postM ? bigCover(postM[1]) : ('https://static.javcdn.vip/images/' + slug + '/thumb_h.webp');
+  if (!(await probeImg(cover))) {
+    const code = codeOfSlug(slug);
+    if (code && /^[a-z0-9]+$/.test(code)) {
+      const dmm = 'https://pics.dmm.co.jp/digital/video/' + code + '/' + code + 'pl.jpg';
+      if (await probeImg(dmm)) cover = dmm;
+    }
+  }
   const lenM = /data-len="([^"]+)"/.exec(html);
   const dur = lenM ? lenM[1] : '';
   const dateM = /"uploadDate"\s*:\s*"(\d{4}-\d{2}-\d{2})/.exec(html);
