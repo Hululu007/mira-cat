@@ -502,7 +502,21 @@ export default function createSpider() {
         const id = String(body.id || 'latest');
         const page = Math.max(1, parseInt(body.page, 10) || 1);
         const filters = body.filters || body.extend || {};
-        const list = await fetchParsed(listUrl(id, page, filters), parseCards);
+        let list;
+        const TYPO = { chinese: 'cninese', myfans: 'myfnas' };
+        const catSlug = id === 'cats' ? t(filters.cat) : '';
+        if (TYPO[catSlug]) {
+          const typoUrl = SITE + '/category/' + TYPO[catSlug] + '/' + (page > 1 ? 'page/' + page + '/' : '');
+          const pair = await Promise.all([fetchParsed(listUrl(id, page, filters), parseCards), fetchParsed(typoUrl, parseCards)]);
+          const seen = {}; list = [];
+          const A = pair[0] || [], B = pair[1] || [];
+          for (let i = 0; i < Math.max(A.length, B.length); i++) {
+            if (A[i] && !seen[A[i].vod_id]) { seen[A[i].vod_id] = 1; list.push(A[i]); }
+            if (B[i] && !seen[B[i].vod_id]) { seen[B[i].vod_id] = 1; list.push(B[i]); }
+          }
+        } else {
+          list = await fetchParsed(listUrl(id, page, filters), parseCards);
+        }
         return { page, pagecount: list && list.length ? page + 1 : page, limit: 30, total: 30, list: list || [] };
       });
       fastify.post('/detail', async (reqIn) => {
