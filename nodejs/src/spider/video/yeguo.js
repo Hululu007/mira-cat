@@ -53,7 +53,7 @@ async function apiPostOnce(base, path, body) {
       'Referer': SITE + '/',
       'Origin': SITE,
     },
-    timeout: 20000,
+    timeout: 12000,
   });
   let d = data;
   if (typeof d === 'string') { try { d = JSON.parse(d); } catch (e) {} }
@@ -63,23 +63,21 @@ async function apiPostOnce(base, path, body) {
   }
   return d;
 }
+const DFETCH = 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=';
+function firstOk(fns) {
+  return new Promise((res, rej) => {
+    let n = fns.length; let last = null; let done = false;
+    fns.forEach((f) => { f().then((v) => { if (!done) { done = true; res(v); } }).catch((e) => { last = e; if (--n === 0 && !done) rej(last); }); });
+  });
+}
 async function apiPost(path, body) {
-  // 顺序回落（2026-11-26 根因修正）：直连优先，Worker 垫底。
-  // yeguo-fetch Worker 已死：站方拦 Cloudflare 出口，POST 一律 403
-  // "Request forbidden by administrative rules"；直连 POST 到
-  // yeguodj.com/api.php 实测 200 且 AES 解密有效。www 301 跳非 www，
-  // API_BASE 已改非 www  canonical 域。
-  const bases = [API_BASE, YG_FETCH];
-  let lastErr = null;
-  for (const base of bases) {
-    try {
-      return await apiPostOnce(base, path, body);
-    } catch (e) {
-      lastErr = e;
-      if (e && /解密失败/.test(String(e.message || ''))) throw e;
-    }
-  }
-  throw lastErr || new Error('请求失败: ' + path);
+  // 2026-12-08：手机侧直连 API 加载不出内容（VM 直连正常），改直连与
+  // dfetch 中转（Vercel 出口，实测 POST 200 且 AES 解密有效）并行竞速，
+  // 先拿到可解密响应者胜。yeguo-fetch Worker 已死（站方拦 CF 出口），弃用。
+  return firstOk([
+    () => apiPostOnce(API_BASE, path, body),
+    () => apiPostOnce(DFETCH + encodeURIComponent(API_BASE + path), '', body),
+  ]);
 }
 
 function unwrap(d) {
@@ -254,7 +252,7 @@ async function detail(reqIn) {
 // 实测 oolrvd 分片/密钥直连可通, 故中转只改写非直连 host 的分片/密钥 (省额度), 其余直连。
 // detail 给双集 (中转集 + 直连集), play 对两者原样返回 (包壳已移到 detail 的中转集里, 不再双重包壳)。
 // 只用免费额度、绝不付费升级; 中转集失效时手动切直连集保底。
-const RELAY_M3U8 = 'https://javsb-relay.li768435813.workers.dev/m3u8?u=';
+const RELAY_M3U8 = 'https://f4-sess-acme-a76e1.vercel.app/api/hls?u=';
 
 async function play(reqIn) {
   const body = reqIn?.body || {};
@@ -278,13 +276,22 @@ async function play(reqIn) {
   let directOk = false;
   try {
     const r = await req.get(url, {
-      headers: { ...header, Range: 'bytes=0-1023' },
+      headers: { ...header, Range: 'bytes=0-4095' },
       timeout: 5000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true,
     });
     const text = typeof r.data === 'string' ? r.data : '';
-    directOk = (r.status === 200 || r.status === 206) && text.includes('#EXTM3U');
+    if ((r.status === 200 || r.status === 206) && text.includes('#EXTM3U')) {
+      // 清单通不算通：再探首分片（分片域可能单独被拦）
+      const segLine = text.split('\n').map((x) => x.trim()).find((x) => x && x[0] !== '#');
+      if (segLine) {
+        const segUrl = /^https?:\/\//i.test(segLine) ? segLine : new URL(segLine, url).href;
+        const sr = await req.get(segUrl, { headers: { ...header, Range: 'bytes=0-1023' }, timeout: 5000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+        directOk = sr.status === 200 || sr.status === 206;
+      } else directOk = true;
+    }
   } catch (e) { directOk = false; }
-  return { parse: 0, url: directOk ? url : RELAY_M3U8 + encodeURIComponent(url), header };
+  // 中转改 f4 /api/hls（2026-12-08 实测主单/密钥/分片全通；javsb-relay 对该域连接被关）
+  return { parse: 0, url: directOk ? url : RELAY_M3U8 + encodeURIComponent(url) + '&r=' + encodeURIComponent(SITE + '/'), header };
 }
 
 export default function spider() {
