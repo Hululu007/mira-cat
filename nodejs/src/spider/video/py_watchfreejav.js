@@ -1,8 +1,9 @@
 import req from '../../util/req.js';
 
 // WatchFreeJAV (py_watchfreejav) — s29.watchfreejavonline.co（WordPress JAV/Korean 站）
-// 2026-12-08 新增：分类现取导航；播放链：详情藏 Abyss 嵌页（1465544.xyz），
-// 有番号标题走 SexTB 跨源现解（javct/javplayer/pubjav F4 线）出真实档位，嵌页作站内播放兜底；字幕聚合已挂。
+// 2026-12-08 新增：分类现取导航；播放链：详情 fp-embed 藏 Abyss 嵌页（主机轮换，/?v=slug），
+// Abyss 已破解（datas 解密出真实档位，分片拼接+头 65536 字节解密走 dfetch mode=abyss 中转）；
+// 有番号标题另加 SexTB 跨源现解线（javct/javplayer/pubjav F4）；字幕聚合已挂。不出原页/站内播放线。
 
 const SITE = 'https://s29.watchfreejavonline.co';
 const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
@@ -133,19 +134,39 @@ async function crossLines(code, durl) {
   }
   return lines;
 }
+async function abyssLines(playerUrl) {
+  try {
+    const r = await req.get('https://f4-sess-acme-a76e1.vercel.app/api/dfetch?mode=abyssinfo&u=' + encodeURIComponent(playerUrl), {
+      headers: { 'User-Agent': UA, 'Accept': 'application/json' }, timeout: 20000, responseType: 'text', validateStatus: () => true,
+    });
+    const j = JSON.parse(typeof r === 'string' ? r : String((r && r.data) || ''));
+    if (!j || !j.ok || !Array.isArray(j.sources) || !j.sources.length) return [];
+    const tiers = j.sources.slice().sort((a, b) => (b.res_id || 0) - (a.res_id || 0));
+    const hi = tiers.filter((s) => parseInt(s.label, 10) >= 720);
+    const use = hi.length ? hi : tiers.slice(0, 1);
+    return use.map((s) => [s.label, 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?mode=abyss&res=' + encodeURIComponent(s.label) + '&u=' + encodeURIComponent(playerUrl)]);
+  } catch (e) { return []; }
+}
 const mintCache = new Map();
 async function resolveDetail(durl) {
   const hit = mintCache.get(durl);
   if (hit && Date.now() - hit.ts < 120000) return hit.out;
-  const html = await fetchParsed(durl, (h) => (h.indexOf('og:title') >= 0 || h.indexOf('1465544') >= 0 ? h : null));
+  const html = await fetchParsed(durl, (h) => (h.indexOf('og:title') >= 0 || h.indexOf('fp-embed') >= 0 ? h : null));
   if (!html) return null;
   const title = clean((html.match(/og:title" content="([^"]+)"/i) || [])[1] || (html.match(/<title>([^<]+)/i) || [])[1] || 'WatchFreeJAV');
   const pic = absUrl((html.match(/og:image" content="([^"]+)"/i) || [])[1] || '');
-  const embed = (html.replace(/\\u0022/g, '"').match(/https:\/\/1465544\.xyz\/\?v=[A-Za-z0-9]+/) || [])[0] || '';
+  const unesc = html.replace(/\\u0022/g, '"').replace(/\\u003c/gi, '<').replace(/\\u003e/gi, '>');
+  const embed = (unesc.match(/<iframe[^>]+src="(https:\/\/[^"]+\/\?v=[A-Za-z0-9_-]+)"/i) || [])[1]
+    || (unesc.match(/https:\/\/[a-z0-9.-]+\/\?v=[A-Za-z0-9_-]+/i) || [])[0] || '';
   const codeM = (title + ' ' + decodeURIComponent(durl)).match(/([A-Za-z]{2,6})[-_ ]?(\d{2,5})/);
   const code = codeM ? (codeM[1] + '-' + codeM[2]).toLowerCase() : '';
-  let lines = code ? await crossLines(code, durl) : [];
-  if (!lines.length && embed) lines.push(['站内播放', embed]);
+  const [abyss, cross] = await Promise.all([
+    embed ? abyssLines(embed) : Promise.resolve([]),
+    code ? crossLines(code, durl) : Promise.resolve([]),
+  ]);
+  const lines = abyss.slice();
+  const usedLabels = new Set(lines.map((l) => l[0]));
+  for (const l of cross) lines.push([usedLabels.has(l[0]) ? '跨源' + l[0] : l[0], l[1]]);
   const out = { title, pic, lines, embed };
   mintCache.set(durl, { ts: Date.now(), out });
   return out;
@@ -180,9 +201,9 @@ export default function createSpider() {
         const durl = String(body.id || '');
         const info = await resolveDetail(durl);
         if (!info) {
-          return { list: [{ vod_id: durl, vod_name: 'WatchFreeJAV', vod_play_from: '原页', vod_play_url: '原页$' + durl }] };
+          return { list: [{ vod_id: durl, vod_name: 'WatchFreeJAV', vod_play_from: '', vod_play_url: '' }] };
         }
-        const lines = info.lines.length ? subAttachLines(info.lines, durl, info.title) : [['原页', durl]];
+        const lines = info.lines.length ? subAttachLines(info.lines, durl, info.title) : [];
         return {
           list: [{
             vod_id: durl,
@@ -197,7 +218,7 @@ export default function createSpider() {
         const body = (reqIn && reqIn.body) || {};
         const id = String(body.id || '');
         const header = { 'User-Agent': UA, Referer: SITE + '/' };
-        if (/\.m3u8|\.mp4|sextb-hls/.test(id)) {
+        if (/\.m3u8|\.mp4|sextb-hls|mode=abyss/.test(id)) {
           const subsP = subSearchAll(id).catch(() => []);
           return subAttach({ parse: 0, url: id, header }, subsP);
         }
