@@ -33,30 +33,38 @@ async function fetchOnce(url, referer, jinaHtml) {
   return typeof r === 'string' ? r : String((r && r.data) || '');
 }
 async function fetchParsed(url, parser) {
-  const legs = [
-    () => fetchOnce(url, SITE + '/'),
-    () => fetchOnce(DFETCH + encodeURIComponent(url), ''),
-    () => fetchOnce('https://r.jina.ai/' + url, '', true),
-  ];
-  let last = null;
-  for (const leg of legs) {
+  const tryLeg = async (fn) => {
     let html = '';
-    try { html = await leg(); } catch (e) { html = ''; }
-    if (!html) continue;
-    let parsed = null;
-    try { parsed = parser(html); } catch (e) { parsed = null; }
-    last = parsed;
-    const ok = Array.isArray(parsed) ? parsed.length > 0 : !!parsed;
-    if (ok) return parsed;
-  }
-  return last;
+    try { html = await fn(); } catch (e) { html = ''; }
+    if (!html) return null;
+    try { return parser(html); } catch (e) { return null; }
+  };
+  const okOf = (p) => (Array.isArray(p) ? p.length > 0 : !!p);
+  const p1 = tryLeg(() => fetchOnce(url, SITE + '/'));
+  const p2 = tryLeg(() => fetchOnce(DFETCH + encodeURIComponent(url), ''));
+  const first = await Promise.race([p1, p2]);
+  if (okOf(first)) return first;
+  const second = await Promise.all([p1, p2]).then((rs) => rs.find(okOf) || rs[0] || rs[1]);
+  if (okOf(second)) return second;
+  const third = await tryLeg(() => fetchOnce('https://r.jina.ai/' + url, '', true));
+  return okOf(third) ? third : (second || third);
+}
+let baseCache = null;
+async function resolveBase() {
+  if (baseCache && Date.now() - baseCache.ts < 600000) return baseCache.base;
+  const base = await fetchParsed(SITE + '/', (h) => {
+    const m = h.match(/href="(https:\/\/[a-z0-9]+\.watchfreejavonline\.co)\//i);
+    return m ? m[1] : null;
+  });
+  baseCache = { ts: Date.now(), base: base || SITE };
+  return baseCache.base;
 }
 function parseCards(html) {
   const list = [];
   const seen = {};
   const blocks = html.split(/<article[^>]*>/i).slice(1);
   for (const b of blocks) {
-    const um = b.match(/href="(https:\/\/s29\.watchfreejavonline\.co\/[a-z0-9%][^"]*\/)"/i);
+    const um = b.match(/href="(https:\/\/[a-z0-9]+\.watchfreejavonline\.co\/[a-z0-9%][^"]*\/)"/i);
     if (!um) continue;
     const id = um[1];
     if (/category|page\/|feed|wp-|tag\/|author/.test(id)) continue;
@@ -72,7 +80,7 @@ function parseCards(html) {
 function parseCats(html) {
   const out = [];
   const seen = {};
-  const re = /href="(https:\/\/s29\.watchfreejavonline\.co\/category\/[^"]+)"[^>]*>([^<]{1,40})</gi;
+  const re = /href="(https:\/\/[a-z0-9]+\.watchfreejavonline\.co\/category\/[^"]+)"[^>]*>([^<]{1,40})</gi;
   let m;
   while ((m = re.exec(html)) !== null) {
     if (seen[m[1]]) continue;
@@ -182,17 +190,27 @@ export default function createSpider() {
     meta: { key: 'py_watchfreejav', name: 'WatchFreeJAV', type: 3 },
     api: async (fastify) => {
       fastify.post('/init', async () => ({}));
+const FILTERS = { tags: [{ key: 'tag', name: '标签', value: [{"n": "独演", "v": "solowork"}, {"n": "中出", "v": "creampie"}, {"n": "巨乳", "v": "big-tits"}, {"n": "数码马赛克", "v": "digital-mosaic"}, {"n": "人妻", "v": "married-woman"}, {"n": "美少女", "v": "beautiful-girl"}, {"n": "淫乱", "v": "slut"}, {"n": "熟女", "v": "mature-woman"}, {"n": "口交", "v": "blow"}, {"n": "寝取", "v": "cuckold"}, {"n": "苗条", "v": "slender"}, {"n": "三人行", "v": "3p-4p"}, {"n": "乳交", "v": "titty-fuck"}, {"n": "潮吹", "v": "squirting"}, {"n": "剧情", "v": "drama"}, {"n": "重口味", "v": "nasty-hardcore"}, {"n": "4小时+", "v": "4hr"}, {"n": "女生", "v": "school-girls"}, {"n": "颜射", "v": "facials"}, {"n": "姐姐", "v": "older-sister"}, {"n": "素人", "v": "amateur"}, {"n": "美乳", "v": "breasts"}, {"n": "骑乘", "v": "cowgirl"}, {"n": "出道作", "v": "debut-production"}, {"n": "主观视角", "v": "pov"}, {"n": "巨尻", "v": "huge-butt"}, {"n": "出轨", "v": "affair"}, {"n": "接吻", "v": "kiss"}, {"n": "办公室女郎", "v": "ol"}, {"n": "纪录片", "v": "documentary"}, {"n": "制服", "v": "uniform"}, {"n": "Risky Mosaic", "v": "risky-mosaic"}, {"n": "Best, Omnibus", "v": "best-omnibus"}, {"n": "乱伦", "v": "incest"}, {"n": "Dirty Words", "v": "dirty-words"}, {"n": "Deep Throating", "v": "deep-throating"}, {"n": "Butt", "v": "butt"}, {"n": "Sweat", "v": "sweat"}, {"n": "Entertainer", "v": "entertainer"}, {"n": "Humiliation", "v": "humiliation"}, {"n": "Abuse", "v": "abuse"}, {"n": "手交", "v": "handjob"}, {"n": "Subjectivity", "v": "subjectivity"}, {"n": "Prostitutes", "v": "prostitutes"}, {"n": "Beauty Shop", "v": "beauty-shop"}, {"n": "自慰", "v": "masturbation"}, {"n": "Gal", "v": "gal"}, {"n": "Hot Spring", "v": "hot-spring"}, {"n": "角色扮演", "v": "cosplay"}, {"n": "Huge Cock", "v": "huge-cock"}, {"n": "姐妹", "v": "sister"}, {"n": "Female Teacher", "v": "female-teacher"}, {"n": "Female College Student", "v": "female-college-student"}, {"n": "Submissive Men", "v": "submissive-men"}, {"n": "Restraint", "v": "restraint"}, {"n": "Pantyhose", "v": "pantyhose"}, {"n": "Image Video", "v": "image-video"}, {"n": "Tits", "v": "tits"}, {"n": "Shaved", "v": "shaved"}, {"n": "偷窥", "v": "voyeur"}, {"n": "Other Fetish", "v": "other-fetish"}, {"n": "Busty Fetish", "v": "busty-fetish"}, {"n": "Promiscuity", "v": "promiscuity"}, {"n": "Various Professions", "v": "various-professions"}, {"n": "Tanaka Nene", "v": "tanaka-nene"}, {"n": "肛交", "v": "anal"}, {"n": "Toy", "v": "toy"}, {"n": "Urination", "v": "urination"}, {"n": "Tall", "v": "tall"}, {"n": "按摩", "v": "massage"}, {"n": "Lotion", "v": "lotion"}, {"n": "Planning", "v": "planning"}, {"n": "Fukada Eimi", "v": "fukada-eimi"}, {"n": "BBW", "v": "bbw"}, {"n": "Bukkake", "v": "bukkake"}, {"n": "Nampa", "v": "nampa"}, {"n": "Virgin Man", "v": "virgin-man"}, {"n": "Hanazawa Himari", "v": "hanazawa-himari"}, {"n": "内衣", "v": "lingerie"}, {"n": "Girl", "v": "girl"}, {"n": "Tsujii Honoka", "v": "tsujii-honoka"}, {"n": "Bride, Young Wife", "v": "bride-young-wife"}, {"n": "Outdoors", "v": "outdoors"}, {"n": "女同", "v": "lesbian"}, {"n": "SM", "v": "sm"}, {"n": "Underwear", "v": "underwear"}, {"n": "Shinoda Yuu", "v": "shinoda-yuu"}, {"n": "Restraints", "v": "restraints"}, {"n": "Cunnilingus", "v": "cunnilingus"}, {"n": "Electric Massager", "v": "electric-massager"}, {"n": "Mitani Akari", "v": "mitani-akari"}, {"n": "Fan Appreciation", "v": "fan-appreciation"}, {"n": "Yamamoto Shuri", "v": "yamamoto-shuri"}, {"n": "Hoshina Ai", "v": "hoshina-ai"}, {"n": "School Swimsuit", "v": "school-swimsuit"}, {"n": "Leg Fetish", "v": "leg-fetish"}, {"n": "Original Collaboration", "v": "original-collaboration"}, {"n": "Aimi Rika", "v": "aimi-rika"}, {"n": "护士", "v": "nurse"}, {"n": "School Uniform", "v": "school-uniform"}] }] };
       fastify.post('/home', async () => {
         const cats = await loadCats();
-        return { class: [{ type_id: 'latest', type_name: '最新' }].concat(cats), filters: {} };
+        return { class: [{ type_id: 'latest', type_name: '最新' }].concat(cats).concat([{ type_id: 'tags', type_name: '标签' }]), filters: FILTERS };
       });
       fastify.post('/category', async (reqIn) => {
         const body = (reqIn && reqIn.body) || {};
         const id = String(body.id || 'latest');
         const page = Math.max(1, parseInt(body.page, 10) || 1);
-        const url = id === 'latest'
-          ? SITE + '/' + (page > 1 ? 'page/' + page + '/' : '')
-          : id + (page > 1 ? 'page/' + page + '/' : '');
+        const extend = body.filters || body.extend || {};
+        let url;
+        if (id === 'latest') {
+          const base = await resolveBase();
+          url = base + '/' + (page > 1 ? 'page/' + page + '/' : '');
+        } else if (id === 'tags') {
+          const base = await resolveBase();
+          const slug = t(extend.tag || 'big-tits');
+          url = base + '/tag/' + slug + '/' + (page > 1 ? 'page/' + page + '/' : '');
+        } else {
+          url = id + (page > 1 ? 'page/' + page + '/' : '');
+        }
         const list = await fetchParsed(url, parseCards);
         return { page, pagecount: list && list.length ? page + 1 : page, limit: 40, total: 40, list: list || [] };
       });
@@ -229,7 +247,8 @@ export default function createSpider() {
         const wd = t(body.wd || '');
         const page = Math.max(1, parseInt(body.page, 10) || 1);
         if (!wd) return { page, pagecount: 1, limit: 40, total: 0, list: [] };
-        const url = SITE + '/' + (page > 1 ? 'page/' + page + '/' : '') + '?s=' + encodeURIComponent(wd);
+        const base = await resolveBase();
+        const url = base + '/' + (page > 1 ? 'page/' + page + '/' : '') + '?s=' + encodeURIComponent(wd);
         const list = await fetchParsed(url, parseCards);
         return { page, pagecount: list && list.length ? page + 1 : page, limit: 40, total: 40, list: list || [] };
       });
