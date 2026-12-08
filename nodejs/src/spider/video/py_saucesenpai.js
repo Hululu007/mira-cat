@@ -655,7 +655,16 @@ export default function createSpider() {
               line = info && info.lines ? (info.lines.find((l) => l.label === label) || info.lines[0]) : null;
             }
           }
-          if (line) return { parse: 0, url: line.url, header: { 'User-Agent': UA, Referer: line.referer || SITE + '/' } };
+          if (line) {
+            if (line.url.indexOf('mode=doodplay') >= 0) {
+              const got2 = await fetchBytesT(line.url, line.referer, 1023, 20000);
+              if (!got2) {
+                const emb = decodeURIComponent((line.url.match(/[?&]u=([^&]+)/) || [])[1] || '');
+                if (emb) return { parse: 1, url: emb, header: { 'User-Agent': UA, Referer: SITE + '/' } };
+              }
+            }
+            return { parse: 0, url: line.url, header: { 'User-Agent': UA, Referer: line.referer || SITE + '/' } };
+          }
           return { parse: 0, url: '', header: { 'User-Agent': UA, Referer: SITE + '/' } };
         }
         if (id.indexOf('VOE:') === 0) return { parse: 0, url: id.slice(4), header: { 'User-Agent': UA, Referer: 'https://sauceplayer.co/' } };
