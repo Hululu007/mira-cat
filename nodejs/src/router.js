@@ -142,6 +142,7 @@ import viralxxxporn from './spider/video/py_viralxxxporn.js';
 import thothd from './spider/video/py_thothd.js';
 import camgirlfap from './spider/video/py_camgirlfap.js';
 import x1hub from './spider/video/py_x1hub.js';
+import py_xhamster from './spider/video/py_xhamster.js';
 
 const spiders = [
     missav,
@@ -278,6 +279,7 @@ const spiders = [
     uu_video,
     viralxxxporn,
     x1hub,
+    py_xhamster,
     xingmengasmr,
     xnxx,
     py_watchfreejav,
