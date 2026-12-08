@@ -460,13 +460,11 @@ function parseCards(html) {
 async function home() {
   const classes = FIXED.map((f) => ({ type_id: f.id, type_name: f.name }));
   classes.push({ type_id: 'genre', type_name: '题材分类' });
-  const filters = {};
-  const langGroup = { key: 'lang', name: '语言', value: LANGS.map((l) => ({ n: l.n, v: l.v })) };
-  for (const c of classes) {
-    const groups = [langGroup];
-    if (c.type_id === 'genre') groups.push({ key: 'sub', name: '题材', value: GENRES.map((g) => ({ n: g.n, v: g.v })) });
-    filters[c.type_id] = groups;
-  }
+  // 2026-12-08 用户令：删掉每个分类下的「语言」子分类；只有真有子分类的题材分类挂筛选卡，
+  // 其余榜单不挂任何筛选。语言内部固定 zh-CN（category 里 lang 默认 zh-CN）。
+  const filters = {
+    genre: [{ key: 'sub', name: '题材', value: GENRES.map((g) => ({ n: g.n, v: g.v })) }],
+  };
   let list = [];
   try { list = parseCards(await getHtml('/asian/zh-CN')).slice(0, 20); } catch (e) { list = []; }
   return { class: classes, filters, list };
