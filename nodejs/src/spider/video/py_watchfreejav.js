@@ -13,8 +13,11 @@ const F4_WORKER = 'https://sextb-hls.li768435813.workers.dev';
 
 function t(v) { return String(v == null ? '' : v).trim(); }
 function clean(s) {
-  return t(s).replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&')
-    .replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+  return t(s).replace(/<[^>]+>/g, ' ')
+    .replace(/&#(\d+);/g, (m, n) => { try { return String.fromCodePoint(parseInt(n, 10)); } catch (e) { return ' '; } })
+    .replace(/&#x([0-9a-fA-F]+);/g, (m, n) => { try { return String.fromCodePoint(parseInt(n, 16)); } catch (e) { return ' '; } })
+    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>')
     .replace(/\s+/g, ' ');
 }
 function absUrl(u) {
@@ -155,6 +158,50 @@ async function abyssLines(playerUrl) {
     return use.map((s) => [s.label, 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?mode=abyss&res=' + encodeURIComponent(s.label) + '&u=' + encodeURIComponent(playerUrl)]);
   } catch (e) { return []; }
 }
+
+function unpackPacker(html) {
+  const m = html.match(/eval\(function\(p,a,c,k,e,d\)\{[\s\S]*?\}\('([\s\S]*?)',(\d+),(\d+),'([^']*)'\.split\('\|'\)/);
+  if (!m) return '';
+  let p = m[1]; const a = parseInt(m[2], 10); const c = parseInt(m[3], 10); const k = m[4].split('|');
+  const e = (n) => (n < a ? '' : e(parseInt(n / a, 10))) + ((n % a) > 35 ? String.fromCharCode((n % a) + 29) : (n % a).toString(36));
+  for (let i = c - 1; i >= 0; i--) { if (k[i]) p = p.replace(new RegExp('\\b' + e(i) + '\\b', 'g'), k[i]); }
+  return p;
+}
+async function hlsTierLines(master, referer) {
+  let mt = '';
+  try { mt = await fetchOnce(master, referer); } catch (e) { mt = ''; }
+  if (!mt || mt.indexOf('#EXTM3U') < 0) {
+    try { mt = await fetchOnce(DFETCH + encodeURIComponent(master), ''); } catch (e) { mt = ''; }
+  }
+  if (!mt || mt.indexOf('#EXTM3U') < 0) return [];
+  const ml = mt.split('\n');
+  const vars = [];
+  for (let i = 0; i < ml.length; i++) {
+    const mm = ml[i].match(/RESOLUTION=(\d+)x(\d+)/i);
+    const nl = (ml[i + 1] || '').trim();
+    if (nl && nl.charAt(0) !== '#') vars.push({ w: mm ? parseInt(mm[1], 10) : 0, h: mm ? parseInt(mm[2], 10) : 0, url: new URL(nl, master).href });
+  }
+  if (!vars.length) return [['HLS', master]];
+  vars.sort((a, b) => b.h - a.h);
+  const hi = vars.filter((v) => v.h >= 720);
+  const use = hi.length ? hi : vars.slice(0, 1);
+  return use.map((v) => [v.w && v.w < v.h ? v.w + 'x' + v.h + '竖屏' : v.h + 'p', v.url]);
+}
+async function genericEmbedLines(embedUrl, durl) {
+  const origin = (embedUrl.match(/^(https?:\/\/[^/]+)/) || [])[1] || SITE;
+  const html = await fetchParsed(embedUrl, (h) => (h.indexOf('.m3u8') >= 0 || h.indexOf('eval(function(p,a,c,k,e,d)') >= 0 || h.indexOf('.mp4') >= 0 ? h : null));
+  if (!html) return [];
+  let master = (html.match(/file\s*:\s*["'](https?:\/\/[^"']+\.m3u8[^"']*)["']/) || [])[1] || '';
+  if (!master) {
+    const un = unpackPacker(html);
+    if (un) master = (un.match(/file\s*:\s*["'](https?:\/\/[^"']+\.m3u8[^"']*)["']/) || un.match(/(https?:\/\/[^\s"'<>\\]+\.m3u8[^\s"'<>\\]*)/) || [])[1] || '';
+  }
+  if (!master) master = (html.match(/(https?:\/\/[^\s"'<>\\]+\.m3u8[^\s"'<>\\]*)/) || [])[1] || '';
+  if (master) return hlsTierLines(master, origin + '/');
+  const mp4 = (html.match(/file\s*:\s*["'](https?:\/\/[^"']+\.mp4[^"']*)["']/) || html.match(/(https?:\/\/[^\s"'<>\\]+\.mp4[^\s"'<>\\]*)/) || [])[1] || '';
+  if (mp4) return [['MP4', mp4]];
+  return [];
+}
 const mintCache = new Map();
 async function resolveDetail(durl) {
   const hit = mintCache.get(durl);
@@ -164,12 +211,19 @@ async function resolveDetail(durl) {
   const title = clean((html.match(/og:title" content="([^"]+)"/i) || [])[1] || (html.match(/<title>([^<]+)/i) || [])[1] || 'WatchFreeJAV');
   const pic = absUrl((html.match(/og:image" content="([^"]+)"/i) || [])[1] || '');
   const unesc = html.replace(/\\u0022/g, '"').replace(/\\u003c/gi, '<').replace(/\\u003e/gi, '>');
-  const embed = (unesc.match(/<iframe[^>]+src="(https:\/\/[^"]+\/\?v=[A-Za-z0-9_-]+)"/i) || [])[1]
+  const fpM = unesc.match(/class="fp-embed">([\s\S]*?)<\/script>/i);
+  let embed = '';
+  if (fpM) {
+    const fm = fpM[1].match(/src="(https?:\/\/[^"]+)"/i);
+    if (fm) embed = fm[1];
+  }
+  if (!embed) embed = (unesc.match(/<iframe[^>]+src="(https:\/\/[^"]+\/\?v=[A-Za-z0-9_-]+)"/i) || [])[1]
     || (unesc.match(/https:\/\/[a-z0-9.-]+\/\?v=[A-Za-z0-9_-]+/i) || [])[0] || '';
+  const isAbyss = /[?&]v=[A-Za-z0-9_-]+/.test(embed);
   const codeM = (title + ' ' + decodeURIComponent(durl)).match(/([A-Za-z]{2,6})[-_ ]?(\d{2,5})/);
   const code = codeM ? (codeM[1] + '-' + codeM[2]).toLowerCase() : '';
   const [abyss, cross] = await Promise.all([
-    embed ? abyssLines(embed) : Promise.resolve([]),
+    embed ? (isAbyss ? abyssLines(embed) : genericEmbedLines(embed, durl)) : Promise.resolve([]),
     code ? crossLines(code, durl) : Promise.resolve([]),
   ]);
   const lines = abyss.slice();
