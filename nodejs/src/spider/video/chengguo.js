@@ -52,15 +52,23 @@ function b64UrlEncode(str) {
     .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
 
+// 封面（2026-12-08）：pic.*.cn 是 AES 加密图床，站方 /_img/ 能解但回大 PNG
+// （数百 KB/张），一屏多张手机加载不全（有的出有的不出）。改走 51chigua
+// 解密 + weserv 缩 400px（野果同款，实测回真 PNG 缩图）。
+function shrinkCover(u) {
+  if (!u) return '';
+  return 'https://images.weserv.nl/?url=' + encodeURIComponent(u) + '&w=400&q=75&output=jpg';
+}
 function proxyImg(raw) {
   raw = absUrl(raw);
   if (!raw) return '';
-  if (raw.indexOf(SITE + '/_img/') === 0) return raw;
-  try {
-    return SITE + '/_img/' + b64UrlEncode(raw);
-  } catch (e) {
-    return raw;
+  if (raw.indexOf(SITE + '/_img/') === 0) {
+    try { raw = Buffer.from(raw.slice((SITE + '/_img/').length), 'base64').toString('utf8'); } catch (e) {}
   }
+  if (/pic\.[a-z0-9-]+\.cn/i.test(raw)) {
+    return shrinkCover('https://51chigua.li768435813.workers.dev/img?url=' + encodeURIComponent(raw));
+  }
+  return shrinkCover(raw);
 }
 
 function apiDecrypt(b64) {
@@ -74,6 +82,13 @@ function apiDecrypt(b64) {
   }
 }
 
+const DFETCH = 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=';
+function firstOk(fns) {
+  return new Promise((res, rej) => {
+    let n = fns.length; let last = null; let done = false;
+    fns.forEach((f) => { f().then((v) => { if (!done) { done = true; res(v); } }).catch((e) => { last = e; if (--n === 0 && !done) rej(last); }); });
+  });
+}
 async function apiPost(path) {
   const h = {
     'User-Agent': UA,
@@ -81,24 +96,18 @@ async function apiPost(path) {
     'Content-Type': 'application/json',
     'Referer': SITE + '/',
   };
-  let j = null;
+  const leg = async (u) => {
+    const r = await req.post(u, '{}', { headers: h, timeout: 12000 });
+    if (!r || r.status !== 200) throw new Error('api ' + (r && r.status));
+    const j = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
+    if (!j || j.errcode !== 0 || typeof j.data !== 'string') throw new Error('api bad');
+    const inner = apiDecrypt(j.data);
+    if (!inner || inner.success !== true) throw new Error('api decrypt');
+    return inner.data || null;
+  };
   try {
-    const r = await req.post(API2 + path, '{}', { headers: h, timeout: 15000 });
-    if (r && r.status === 200) j = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
-  } catch (e) {}
-  if (!j) {
-    try {
-      const ctl = new AbortController();
-      const t = setTimeout(() => ctl.abort(), 15000);
-      const r = await fetch(API2 + path, { method: 'POST', headers: h, body: '{}', signal: ctl.signal });
-      clearTimeout(t);
-      if (r.ok) j = await r.json();
-    } catch (e) {}
-  }
-  if (!j || j.errcode !== 0 || typeof j.data !== 'string') return null;
-  const inner = apiDecrypt(j.data);
-  if (!inner || inner.success !== true) return null;
-  return inner.data || null;
+    return await firstOk([() => leg(API2 + path), () => leg(DFETCH + encodeURIComponent(API2 + path))]);
+  } catch (e) { return null; }
 }
 
 function apiItemsToList(items) {
@@ -133,18 +142,15 @@ async function fetchHtml(url) {
     'Accept-Language': 'zh-CN,zh;q=0.9',
     'Referer': SITE + '/',
   };
+  const leg = async (u) => {
+    const { data, status } = await req.get(u, { headers: h, timeout: 12000 });
+    const text = data == null ? '' : String(data);
+    if (status === 200 && text.length > 1000) return text;
+    throw new Error('html ' + status);
+  };
   try {
-    const { data } = await req.get(url, { headers: h, timeout: 20000 });
-    if (data !== undefined && data !== null && data !== '') return String(data);
-  } catch (e) {}
-  try {
-    const ctl = new AbortController();
-    const t = setTimeout(() => ctl.abort(), 20000);
-    const r = await fetch(url, { headers: h, signal: ctl.signal });
-    clearTimeout(t);
-    if (r.ok) return await r.text();
-  } catch (e) {}
-  return '';
+    return await firstOk([() => leg(url), () => leg(DFETCH + encodeURIComponent(url))]);
+  } catch (e) { return ''; }
 }
 
 function parseNuxtArr(html) {
@@ -366,17 +372,26 @@ async function detail(reqIn) {
 // 用户点开仍“直接视频加载失败”——疑似该 host 在用户网络侧被拦（与黄果旧注记的
 // CDN 地区拦同类）。播放走 javsb-relay V2（/m3u8?u=，已实测回改写版清单）
 // 中转版，验 #EXTM3U 后才用；中转不可用回落直连。
-const RELAY = 'https://javsb-relay.li768435813.workers.dev/';
+// 2026-12-08：javsb-relay 对 hls.ohjzmm.cn 连接被关（主单都取不到），
+// 中转改 f4 /api/hls（实测主单/密钥/分片全通）。先探直连（主单+首分片），
+// 通走直连，不通走中转。
+const RELAY = 'https://f4-sess-acme-a76e1.vercel.app/api/hls?u=';
+async function probeDirect(m3u8Url) {
+  try {
+    const header = { 'User-Agent': UA, 'Referer': SITE + '/' };
+    const r = await req.get(m3u8Url, { headers: { ...header, Range: 'bytes=0-4095' }, timeout: 5000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+    const text = typeof r.data === 'string' ? r.data : '';
+    if (!((r.status === 200 || r.status === 206) && text.includes('#EXTM3U'))) return false;
+    const segLine = text.split('\n').map((x) => x.trim()).find((x) => x && x[0] !== '#');
+    if (!segLine) return true;
+    const segUrl = /^https?:\/\//i.test(segLine) ? segLine : new URL(segLine, m3u8Url).href;
+    const sr = await req.get(segUrl, { headers: { ...header, Range: 'bytes=0-1023' }, timeout: 5000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+    return sr.status === 200 || sr.status === 206;
+  } catch (e) { return false; }
+}
 async function relayM3u8(m3u8Url) {
   if (!/\.m3u8/i.test(m3u8Url)) return '';
-  try {
-    const relayUrl = RELAY + 'm3u8?u=' + encodeURIComponent(m3u8Url);
-    const res = await req.get(relayUrl, { headers: { 'User-Agent': UA }, timeout: 15000 });
-    const d = res && res.data;
-    const text = typeof d === 'string' ? d : (d == null ? '' : String(d));
-    if (text.indexOf('#EXTM3U') >= 0) return relayUrl;
-  } catch (e) {}
-  return '';
+  return RELAY + encodeURIComponent(m3u8Url) + '&r=' + encodeURIComponent(SITE + '/');
 }
 
 async function play(reqIn) {
@@ -394,10 +409,10 @@ async function play(reqIn) {
   if (!payload || !payload.path) return { parse: 0, url: '' };
   const url = await resolvePlay(payload.path);
   if (!url) return { parse: 0, url: '' };
-  const relay = await relayM3u8(url);
+  const directOk = await probeDirect(url);
   return {
     parse: 0,
-    url: relay || url,
+    url: directOk ? url : await relayM3u8(url),
     header: { 'User-Agent': UA, 'Referer': SITE + '/' },
   };
 }
