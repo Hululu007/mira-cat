@@ -297,15 +297,21 @@ function subAttachLines(lines, durl, title) {
   subRegister([durl], vod);
   return lines;
 }
+const TAG_CATS = [
+  ['huge-ass', '巨尻'], ['big-ass', '大屁股'], ['big-tits', '巨乳'],
+  ['creampie', '中出'], ['mature-woman', '熟女'], ['married-woman', '人妻'],
+  ['beautiful-breasts', '美乳'],
+];
 function listUrl(id, page, filters, nav) {
   const p = page > 1 ? 'page/' + page + '/' : '';
+  if (id.indexOf('tag:') === 0) return ZH + '/tag/' + id.slice(4) + '/' + p;
   if (id.indexOf('cat:') === 0) {
     const base = id.slice(4);
     const sub = t(filters.sub);
     return (sub || base) + p;
   }
-  if (id === 'pornstars') return t(filters.star) + p;
-  if (id === 'studios') return t(filters.studio) + p;
+  if (id === 'pornstars') return (t(filters.star) || t(filters._defStar)) + p;
+  if (id === 'studios') return (t(filters.studio) || t(filters._defStudio)) + p;
   if (id === 'mostviewed') {
     const first = (nav.cats[0] || {}).url || ZH + '/';
     return first + 'filter/most-viewed/' + p;
@@ -325,23 +331,34 @@ export default function createSpider() {
         const classes = [{ type_id: 'latest', type_name: '最新' }];
         const filters = {};
         const top = nav.cats.filter((c) => c.path.indexOf('/') < 0);
-        for (const c of top) {
+        // 顺序：最新 → 无码破解 → 巨尻/大屁股/巨乳 → 女优/片商 → 其余题材 → 其余导航分类 → 最多观看
+        const dec = top.filter((c) => c.path === 'decensored');
+        const rest = top.filter((c) => c.path !== 'decensored');
+        const ordered = dec.concat(rest);
+        let midInserted = false;
+        const pushMid = () => {
+          for (const tg of TAG_CATS.slice(0, 3)) classes.push({ type_id: 'tag:' + tg[0], type_name: tg[1] });
+          if (stars.length) {
+            classes.push({ type_id: 'pornstars', type_name: '女优' });
+            filters.pornstars = [{ key: 'star', name: '女优', value: stars }];
+          }
+          if (studios.length) {
+            classes.push({ type_id: 'studios', type_name: '片商' });
+            filters.studios = [{ key: 'studio', name: '片商', value: studios }];
+          }
+          for (const tg of TAG_CATS.slice(3)) classes.push({ type_id: 'tag:' + tg[0], type_name: tg[1] });
+        };
+        for (const c of ordered) {
           const tid = 'cat:' + c.url;
           classes.push({ type_id: tid, type_name: c.name });
           const subs = nav.cats.filter((x) => x.path.indexOf(c.path + '/') === 0);
           if (subs.length) {
             filters[tid] = [{ key: 'sub', name: c.name, value: [{ name: '全部', value: '' }].concat(subs.map((x) => ({ name: x.name, value: x.url }))) }];
           }
+          if (c.path === 'decensored' && !midInserted) { midInserted = true; pushMid(); }
         }
+        if (!midInserted) pushMid();
         classes.push({ type_id: 'mostviewed', type_name: '最多观看' });
-        if (stars.length) {
-          classes.push({ type_id: 'pornstars', type_name: '女优' });
-          filters.pornstars = [{ key: 'star', name: '女优', value: stars }];
-        }
-        if (studios.length) {
-          classes.push({ type_id: 'studios', type_name: '片商' });
-          filters.studios = [{ key: 'studio', name: '片商', value: studios }];
-        }
         return { class: classes, filters };
       });
       fastify.post('/category', async (reqIn) => {
@@ -350,6 +367,15 @@ export default function createSpider() {
         const page = Math.max(1, parseInt(body.page, 10) || 1);
         const filters = body.filters || body.extend || {};
         const nav = await loadNav();
+        // 女优/片商未选卡时默认第一张卡的列表（此前空 URL 导致暂无数据）
+        if (id === 'pornstars' && !t(filters.star)) {
+          const terms = await loadTerms('pornstar', '/pornstars/');
+          if (terms.length) filters._defStar = terms[0].value;
+        }
+        if (id === 'studios' && !t(filters.studio)) {
+          const terms = await loadTerms('studio', '/studios/');
+          if (terms.length) filters._defStudio = terms[0].value;
+        }
         const list = await fetchParsed(listUrl(id, page, filters, nav), parseCards);
         return { page, pagecount: list && list.length ? page + 1 : page, limit: 30, total: 30, list: list || [] };
       });
