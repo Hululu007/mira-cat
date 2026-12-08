@@ -485,6 +485,7 @@ export default function createSpider() {
               { name: 'FC2 PPV', value: 'fc2' },
               { name: 'MyFans', value: 'myfans' },
               { name: '中国', value: 'chinese' },
+              { name: '韩国', value: 'korean' },
             ] }],
             actors: [{ key: 'actor', name: '演员', value: actors.length ? actors : [{ name: 'retsu_dao', value: 'retsu_dao' }] }],
           },
