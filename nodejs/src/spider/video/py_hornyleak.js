@@ -81,7 +81,11 @@ function parseCards(html) {
     const win = html.slice(m.index, m.index + 2600);
     const title = clean((m[0].match(/title="([^"]+)"/i) || [])[1] || (win.match(/<img[^>]+alt="([^"]+)"/i) || [])[1] || '');
     if (!title) continue;
-    const pic = (win.match(/data-(?:original|src|lazy)="([^"]+)"/i) || win.match(/<img[^>]+src="(https:[^"]+)"/i) || [])[1] || '';
+    // 封面只认卡片第一张 img（视频预览图）；窗口里第二张是模特头像
+    // （data-original=/contents/models/...），旧写法全窗先找 data-original 会把头像当封面、全员同图。
+    const imgTag = (win.match(/<img[^>]+>/i) || [])[0] || '';
+    let pic = (imgTag.match(/src="(https:[^"]+)"/i) || imgTag.match(/data-webp="([^"]+)"/i) || imgTag.match(/data-original="([^"]+)"/i) || [])[1] || '';
+    if (/\/contents\/models\//i.test(pic)) pic = '';
     seen[id] = true;
     list.push({ vod_id: id, vod_name: title, vod_pic: absUrl(pic), vod_remarks: '' });
   }
