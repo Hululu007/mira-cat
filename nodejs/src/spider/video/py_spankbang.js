@@ -5,7 +5,11 @@ import req from '../../util/req.js';
 // 详情 stream_data / stream_url_* 解析真实档位 MP4 与 m3u8；有番号标题挂字幕聚合。
 // 取数：手机直连优先（住宅出口过 CF 概率高）→ dfetch 中转 → jina HTML，按解析结果验收。
 
-const HOSTS = ['https://spankbang.party', 'https://spankbang.com'];
+// 2026-12-08 二修（真机仍空）：旧版 5 腿×2 域名串行、每腿 25 秒，最坏 250 秒超 App 时限；
+// 改全腿并行竞速（照 WatchFreeJAV 修法），加镜像 .porn/.name 与桌面 UA 直连腿；
+// 全腿失败时回一条诊断项（各腿状态/长度/卡数），截图即可定位手机侧卡在哪一腿。
+const HOSTS = ['https://spankbang.party', 'https://spankbang.com', 'https://spankbang.porn', 'https://spankbang.name'];
+const UA_DESKTOP = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
 const DFETCH = 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=';
 const SBFETCH = 'https://sb-fetch-v6jdir8f.edgeone.dev/api/fetch?u=';
@@ -41,36 +45,43 @@ function clean(s) {
     .replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>')
     .replace(/\s+/g, ' ');
 }
-async function fetchOnce(url, referer, jinaHtml) {
-  const headers = { 'User-Agent': UA, 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'zh-CN,zh;q=0.9' };
+async function fetchOnce(url, referer, jinaHtml, ua) {
+  const headers = { 'User-Agent': ua || UA, 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'zh-CN,zh;q=0.9', 'Sec-Fetch-Dest': 'document', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Site': 'none', 'Upgrade-Insecure-Requests': '1' };
   if (referer) headers.Referer = referer;
   if (jinaHtml) headers['x-respond-with'] = 'html';
-  const r = await req.get(url, { headers, timeout: 25000, responseType: 'text' });
-  return typeof r === 'string' ? r : String((r && r.data) || '');
+  const r = await req.get(url, { headers, timeout: 12000, responseType: 'text', validateStatus: () => true });
+  const data = typeof r === 'string' ? r : String((r && r.data) || '');
+  return { status: (r && r.status) || 0, html: data };
 }
+let lastDiag = '';
 async function fetchParsed(path, parser) {
-  let last = null;
+  const jobs = [];
   for (const host of HOSTS) {
     const url = host + path;
-    const legs = [
-      () => fetchOnce(url, host + '/'),
-      () => fetchOnce(SBFETCH + encodeURIComponent(url), ''),
-      () => fetchOnce(SITEFETCH + encodeURIComponent(url), ''),
-      () => fetchOnce(DFETCH + encodeURIComponent(url), ''),
-      () => fetchOnce('https://r.jina.ai/' + url, '', true),
-    ];
-    for (const leg of legs) {
-      let html = '';
-      try { html = await leg(); } catch (e) { html = ''; }
-      if (!html || /Just a moment|Your request was blocked/.test(html.slice(0, 2000))) continue;
-      let parsed = null;
-      try { parsed = parser(html, host); } catch (e) { parsed = null; }
-      last = parsed;
-      const ok = Array.isArray(parsed) ? parsed.length > 0 : !!parsed;
-      if (ok) return parsed;
-    }
+    jobs.push(['直连' + host.replace('https://spankbang.', '.'), host, () => fetchOnce(url, host + '/')]);
+    jobs.push(['桌UA' + host.replace('https://spankbang.', '.'), host, () => fetchOnce(url, host + '/', false, UA_DESKTOP)]);
   }
-  return last;
+  const h0 = HOSTS[0] + path;
+  jobs.push(['EdgeOne', HOSTS[0], () => fetchOnce(SBFETCH + encodeURIComponent(h0), '')]);
+  jobs.push(['Worker', HOSTS[0], () => fetchOnce(SITEFETCH + encodeURIComponent(h0), '')]);
+  jobs.push(['Vercel', HOSTS[0], () => fetchOnce(DFETCH + encodeURIComponent(h0), '')]);
+  jobs.push(['jina', HOSTS[0], () => fetchOnce('https://r.jina.ai/' + h0, '', true)]);
+  const results = await Promise.all(jobs.map(async ([name, host, fn]) => {
+    try {
+      const { status, html } = await fn();
+      const cf = /Just a moment|Your request was blocked|Attention Required/.test(html.slice(0, 4000));
+      let parsed = null;
+      if (html && !cf) { try { parsed = parser(html, host); } catch (e) { parsed = null; } }
+      const n = Array.isArray(parsed) ? parsed.length : (parsed ? 1 : 0);
+      return { name, status, len: html.length, cf, parsed, n };
+    } catch (e) {
+      return { name, status: 0, len: 0, cf: false, parsed: null, n: 0, err: String((e && e.message) || e).slice(0, 24) };
+    }
+  }));
+  const hit = results.find((r) => r.n > 0);
+  lastDiag = results.map((r) => r.name + ':' + (r.err ? 'ERR' : r.status) + '/' + r.len + (r.cf ? 'CF' : '') + '/' + r.n).join(' ');
+  if (hit) return hit.parsed;
+  return null;
 }
 function parseCards(html, host) {
   const list = [];
@@ -259,7 +270,10 @@ export default function createSpider() {
         const id = String(body.id || 'latest');
         const page = Math.max(1, parseInt(body.page, 10) || 1);
         const list = await fetchParsed(listPath(id, page, filters), parseCards);
-        return { page, pagecount: list && list.length ? page + 1 : page, limit: 40, total: 40, list: list || [] };
+        if (!list || !list.length) {
+          return { page, pagecount: page, limit: 40, total: 1, list: [{ vod_id: 'diag', vod_name: '诊断（全腿失败，截图发我）', vod_pic: '', vod_remarks: lastDiag }] };
+        }
+        return { page, pagecount: page + 1, limit: 40, total: 40, list };
       });
       fastify.post('/detail', async (reqIn) => {
         const body = (reqIn && reqIn.body) || {};
