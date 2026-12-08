@@ -47,6 +47,15 @@ function clean(s) {
     .replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>')
     .replace(/\s+/g, ' ');
 }
+// 封面地址归一化：快照里常是 // 或 / 开头的相对地址，App 图床认不出会白卡
+function absPic(p, host) {
+  p = t(p);
+  if (!p) return '';
+  if (/^https?:\/\//i.test(p)) return p;
+  if (p.indexOf('//') === 0) return 'https:' + p;
+  if (p.charAt(0) === '/') return (host || 'https://spankbang.com') + p;
+  return p;
+}
 async function fetchOnce(url, referer, jinaHtml, ua) {
   const headers = { 'User-Agent': ua || UA, 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'zh-CN,zh;q=0.9', 'Sec-Fetch-Dest': 'document', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Site': 'none', 'Upgrade-Insecure-Requests': '1' };
   if (referer) headers.Referer = referer;
@@ -107,7 +116,8 @@ function parseCards(html, host) {
     const win = html.slice(m.index, m.index + 4200);
     const title = clean((m[0].match(/title="([^"]+)"/i) || [])[1] || (win.match(/<img[^>]+alt="([^"]+)"/i) || [])[1] || '');
     if (!title) continue;
-    const pic = (win.match(/data-(?:original|src|lazy)="([^"]+)"/i) || win.match(/<img[^>]+src="(https:[^"]+)"/i) || [])[1] || '';
+    let pic = (win.match(/data-(?:original|src|lazy)="([^"]+)"/i) || win.match(/<img[^>]+src="(https:[^"]+)"/i) || [])[1] || '';
+    if (pic) pic = absPic(pic, host);
     const remarks = clean((win.match(/data-testid="video-item-length"[^>]*>([^<]+)</i) || win.match(/class="[^"]*(?:duration|time)[^"]*"[^>]*>([^<]+)</i) || [])[1] || '');
     seen[id] = true;
     list.push({ vod_id: id, vod_name: title, vod_pic: pic, vod_remarks: remarks });
@@ -231,7 +241,7 @@ async function resolveDetail(durl) {
   const html = await fetchParsed(path, (h) => (h.indexOf('stream_data') >= 0 || h.indexOf('stream_url_') >= 0 || h.indexOf('data-streamkey') >= 0 ? h : null));
   if (!html) return null;
   const title = clean((html.match(/<h1[^>]*>([^<]+)</i) || [])[1] || (html.match(/og:title" content="([^"]+)"/i) || [])[1] || 'SpankBang');
-  const pic = (html.match(/og:image" content="([^"]+)"/i) || [])[1] || '';
+  const pic = absPic((html.match(/og:image" content="([^"]+)"/i) || [])[1] || '', 'https://spankbang.com');
   // 快照里的 stream_data 签名已过期，必须先用 streamkey 现铸新鲜地址；
   // 快照 stream_data 只作兜底且逐条探活（探不过丢弃，不回死线）
   let lines = [];
@@ -257,7 +267,7 @@ async function resolveDetail(durl) {
       if (ehtml) lines = await parseStreamData(ehtml, durl);
     }
   }
-  if (!lines.length && key) lines.push(['播放', 'SBKEY:' + key]);
+  // 无真实线路时不回假“播放”线：它只是把已失败的现铸再跑一遍，点了一定播不了
   const out = { title, pic, lines };
   if (lines.length && lines[0][1].indexOf('SBKEY:') !== 0) mintCache.set(durl, { ts: Date.now(), out });
   return out;
