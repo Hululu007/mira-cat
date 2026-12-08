@@ -53,27 +53,40 @@ async function fetchParsed(url, parser) {
 function parseCards(html) {
   const list = [];
   const seen = {};
-  const re = new RegExp('<a[^>]+href="(https://www\.bestjavporn\.com/zh/video/[^"]+)"[^>]*title="([^"]*)"', 'gi');
-  let m;
-  while ((m = re.exec(html)) !== null) {
-    const id = m[1];
+  const blocks = String(html || '').split('<article');
+  for (let i = 1; i < blocks.length; i++) {
+    const blk = blocks[i].slice(0, 6000);
+    const hm = blk.match(/href="(https:\/\/www\.bestjavporn\.com\/zh\/video\/[^"]+)"[^>]*title="([^"]*)"/i);
+    if (!hm) continue;
+    const id = hm[1];
     if (seen[id]) continue;
-    const win = html.slice(Math.max(0, m.index - 400), m.index + 1400);
-    let pic = (win.match(/data-main-thumb="([^"]+)"/i) || [])[1] || '';
+    // 封面：img src 是 data: 占位图，真图在 data-wpsrc(wp.com DMM 代理)/data-lazy-src；
+    // video-with-thumbs 卡只有 data-thumbs（DMM 剧照，换 pl.jpg 封面）；再兜底按番号拼 DMM 封面
+    let pic = (blk.match(/data-wpsrc="([^"]+)"/i) || [])[1] || '';
+    if (!pic) pic = (blk.match(/data-lazy-src="([^"]+)"/i) || [])[1] || '';
     if (!pic) {
-      const im = win.match(/<img[^>]+>/i);
-      if (im) pic = (im[0].match(/data-(?:original|src|lazy-src)="([^"]+)"/i) || im[0].match(/\ssrc="(https:[^"]+)"/i) || [])[1] || '';
+      const th = (blk.match(/data-thumbs='([^']+)'/i) || [])[1] || '';
+      if (th) pic = th.split(',')[0].replace(/jp-\d+\.jpg/i, 'pl.jpg');
     }
-    const dur = (win.match(/class="duration"[^>]*>([^<]+)</i) || [])[1] || '';
+    if (!pic) {
+      const im = blk.match(/<img[^>]+src="(https:[^"]+)"/i);
+      if (im) pic = im[1];
+    }
+    if (!pic) {
+      const slug = (id.match(/\/video\/([a-z0-9\-]+)/i) || [])[1] || '';
+      const code = slug.replace(/-(sub|decensored|indo|uncensored-leak|leaked|english-subbed|chinese-subbed)$/i, '').replace(/-/g, '');
+      if (/^[a-z]+\d+$/i.test(code)) pic = 'https://pics.dmm.co.jp/digital/video/' + code.toLowerCase() + '/' + code.toLowerCase() + 'pl.jpg';
+    }
+    const dur = (blk.match(/class="duration"[^>]*>(?:<i[^>]*><\/i>)?\s*([^<]+)</i) || [])[1] || '';
     seen[id] = true;
-    list.push({ vod_id: id, vod_name: clean(m[2]), vod_pic: absUrl(pic), vod_remarks: clean(dur) });
+    list.push({ vod_id: id, vod_name: clean(hm[2]), vod_pic: absUrl(pic), vod_remarks: clean(dur) });
   }
   return list;
 }
 function parseNav(html) {
   const cats = [];
   const seen = {};
-  const re = new RegExp('href="(https://www\\.bestjavporn\\.com/zh/(?:v\\d+/)?category/[^"]+)"[^>]*>([^<]{1,24})<', 'gi');
+  const re = new RegExp('href="(https://www\\.bestjavporn\.com/zh/(?:v\\d+/)?category/[^"]+)"[^>]*>([^<]{1,24})<', 'gi');
   let m;
   while ((m = re.exec(html)) !== null) {
     const url = m[1];
@@ -297,10 +310,11 @@ function subAttachLines(lines, durl, title) {
   subRegister([durl], vod);
   return lines;
 }
+const firstIdCache = new Map();
 const TAG_CATS = [
-  ['huge-ass', '巨尻'], ['big-ass', '大屁股'], ['huge-tits', '巨乳'],
+  ['huge-butt', '巨尻'], ['butt', '大屁股'], ['huge-tits', '巨乳'],
   ['creampie', '中出'], ['mature-woman', '熟女'], ['married-woman', '人妻'],
-  ['beautiful-breasts', '美乳'],
+  ['beautiful-tits', '美乳'],
 ];
 function listUrl(id, page, filters, nav) {
   const p = page > 1 ? 'page/' + page + '/' : '';
@@ -341,7 +355,7 @@ export default function createSpider() {
           classes.push({ type_id: tid, type_name: c.name });
           const subs = nav.cats.filter((x) => x.path.indexOf(c.path + '/') === 0);
           if (subs.length) {
-            filters[tid] = [{ key: 'sub', name: c.name, value: [{ name: '全部', value: '' }].concat(subs.map((x) => ({ name: x.name, value: x.url }))) }];
+            filters[tid] = [{ key: 'sub', name: c.name, value: [{ n: '全部', v: '' }].concat(subs.map((x) => ({ n: x.name, v: x.url }))) }];
           }
           if (c.path === 'decensored' && !tagInserted) {
             tagInserted = true;
@@ -352,11 +366,11 @@ export default function createSpider() {
         classes.push({ type_id: 'mostviewed', type_name: '最多观看' });
         if (stars.length) {
           classes.push({ type_id: 'pornstars', type_name: '女优' });
-          filters.pornstars = [{ key: 'star', name: '女优', value: stars }];
+          filters.pornstars = [{ key: 'star', name: '女优', value: stars.map((x) => ({ n: x.name, v: x.value })) }];
         }
         if (studios.length) {
           classes.push({ type_id: 'studios', type_name: '片商' });
-          filters.studios = [{ key: 'studio', name: '片商', value: studios }];
+          filters.studios = [{ key: 'studio', name: '片商', value: studios.map((x) => ({ n: x.name, v: x.value })) }];
         }
         return { class: classes, filters };
       });
@@ -365,6 +379,7 @@ export default function createSpider() {
         const id = String(body.id || 'latest');
         const page = Math.max(1, parseInt(body.page, 10) || 1);
         const filters = body.filters || body.extend || {};
+        for (const fk of ['star', 'studio', 'sub']) { const fv = filters[fk]; if (fv && typeof fv === 'object') filters[fk] = fv.v || fv.value || ''; }
         const nav = await loadNav();
         // 女优/片商未选卡时默认第一张卡的列表（此前空 URL 导致暂无数据）
         if (id === 'pornstars' && !t(filters.star)) {
@@ -375,7 +390,30 @@ export default function createSpider() {
           const terms = await loadTerms('studio', '/studios/');
           if (terms.length) filters._defStudio = terms[0].value;
         }
-        const list = await fetchParsed(listUrl(id, page, filters, nav), parseCards);
+        let list;
+        // 大屁股/美乳：站方 FC2 标签（big-ass/beautiful-breasts）只有 FC2 内容，
+        // 番号标签（butt/beautiful-tits）才有番号内容；两边合并交错，FC2 保留、番号补上
+        if (id === 'tag:butt' || id === 'tag:beautiful-tits') {
+          const pair = id === 'tag:butt' ? ['butt', 'big-ass'] : ['beautiful-tits', 'beautiful-breasts'];
+          const pp = page > 1 ? 'page/' + page + '/' : '';
+          const both = await Promise.all([
+            fetchParsed(ZH + '/tag/' + pair[0] + '/' + pp, parseCards),
+            fetchParsed(ZH + '/tag/' + pair[1] + '/' + pp, parseCards),
+          ]);
+          const seenM = new Set();
+          list = [];
+          const la = both[0] || [], lb = both[1] || [];
+          for (let i = 0; i < Math.max(la.length, lb.length); i++) {
+            for (const it of [la[i], lb[i]]) {
+              if (it && !seenM.has(it.vod_id)) { seenM.add(it.vod_id); list.push(it); }
+            }
+          }
+        } else {
+          list = await fetchParsed(listUrl(id, page, filters, nav), parseCards);
+        }
+        const gk = id + '|' + t(filters.star) + '|' + t(filters.studio) + '|' + t(filters.sub);
+        if (list && list.length && page === 1) firstIdCache.set(gk, list[0].vod_id);
+        if (list && list.length && page > 1 && firstIdCache.get(gk) === list[0].vod_id) return { page, pagecount: page, limit: 30, total: 0, list: [] };
         return { page, pagecount: list && list.length ? page + 1 : page, limit: 30, total: 30, list: list || [] };
       });
       fastify.post('/detail', async (reqIn) => {
