@@ -310,8 +310,8 @@ function listUrl(id, page, filters, nav) {
     const sub = t(filters.sub);
     return (sub || base) + p;
   }
-  if (id === 'pornstars') return t(filters.star) + p;
-  if (id === 'studios') return t(filters.studio) + p;
+  if (id === 'pornstars') return (t(filters.star) || t(filters._defStar)) + p;
+  if (id === 'studios') return (t(filters.studio) || t(filters._defStudio)) + p;
   if (id === 'mostviewed') {
     const first = (nav.cats[0] || {}).url || ZH + '/';
     return first + 'filter/most-viewed/' + p;
@@ -366,6 +366,15 @@ export default function createSpider() {
         const page = Math.max(1, parseInt(body.page, 10) || 1);
         const filters = body.filters || body.extend || {};
         const nav = await loadNav();
+        // 女优/片商未选卡时默认第一张卡的列表（此前空 URL 导致暂无数据）
+        if (id === 'pornstars' && !t(filters.star)) {
+          const terms = await loadTerms('pornstar', '/pornstars/');
+          if (terms.length) filters._defStar = terms[0].value;
+        }
+        if (id === 'studios' && !t(filters.studio)) {
+          const terms = await loadTerms('studio', '/studios/');
+          if (terms.length) filters._defStudio = terms[0].value;
+        }
         const list = await fetchParsed(listUrl(id, page, filters, nav), parseCards);
         return { page, pagecount: list && list.length ? page + 1 : page, limit: 30, total: 30, list: list || [] };
       });
