@@ -27,11 +27,11 @@ const GENRE_CLASSES = {
 const CLASSES = [
   { type_id: 'latest', type_name: '最新' },
   { type_id: 'rm', type_name: '减码' },
+  { type_id: 'leak', type_name: '无码流出' },
+  { type_id: 'dec', type_name: '无码破解' },
   { type_id: 'juyao', type_name: '巨尻' },
   { type_id: 'dpg', type_name: '大屁股' },
   { type_id: 'juru', type_name: '巨乳' },
-  { type_id: 'leak', type_name: '无码流出' },
-  { type_id: 'dec', type_name: '无码破解' },
   { type_id: 'nakadashi', type_name: '中出' },
   { type_id: 'jukujo', type_name: '熟女' },
   { type_id: 'hitoduma', type_name: '人妻' },
