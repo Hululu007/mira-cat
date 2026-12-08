@@ -36,33 +36,55 @@ const DL_FALLBACK_TIMEOUT = 8000;
 // 下载页的档位号（format 参数）：只认这三个；站内没有的档位不硬编。
 const DL_FMTS = [1080, 720, 480];
 
+// 2026-12-08 二修（用户令多加分类）：新增 今日/本周/本月热门（sort_by 周期排序）、模特（站方 /models/ 前 48 位快照）、
+// 标签（站方 /tags/ 按作品数前 60）、频道（站方 4 个频道），均为站方真子分类筛选卡。
+const MODELS = [{"n":"Alice Judge","v":"alice-judge-9ewqqy"},{"n":"Babi Star","v":"babi-star-9ewqqy"},{"n":"Selena Ivy","v":"selena-ivy-9ewqqy"},{"n":"Erica Lauren","v":"erica-lauren-9ewqqy"},{"n":"Conor Coxxx","v":"conor-coxxx-9ewqqy"},{"n":"Sky Pierce","v":"sky-pierce-9ewqqy"},{"n":"Black Bull","v":"black-bull-9ewqqy"},{"n":"Breyana Moore","v":"breyana-moore-9ewqqy"},{"n":"Jazlyn Ray","v":"jazlyn-ray-9ewqqy"},{"n":"Victoria Webb","v":"victoria-webb-9ewqqy"},{"n":"Payton Simmons","v":"payton-simmons-9ewqqy"},{"n":"Natalia Nix","v":"natalia-nix-9ewqqy"},{"n":"Addie Andrews","v":"addie-andrews-9ewqqy"},{"n":"Nikki Capone","v":"nikki-capone-9ewqqy"},{"n":"Simon Kitty","v":"simon-kitty-9ewqqy"},{"n":"Rachel Rivers","v":"rachel-rivers-9ewqqy"},{"n":"Liza Rowe","v":"liza-rowe-9ewqqy"},{"n":"Carmen Rae","v":"carmen-rae-9ewqqy"},{"n":"J Mac","v":"j-mac-9ewqqy"},{"n":"Alex Blake","v":"alex-blake-9ewqqy"},{"n":"Alex Jett","v":"alex-jett-9ewqqy"},{"n":"Ms London","v":"ms-london-9ewqqy"},{"n":"Indica Monroe","v":"indica-monroe-9ewqqy"},{"n":"Emily Right","v":"emily-right-9ewqqy"},{"n":"Michelle Anderson","v":"michelle-anderson-9ewqqy"},{"n":"Gabriella Paltrova","v":"gabriella-paltrova-9ewqqy"},{"n":"Sophia Sultry","v":"sophia-sultry-9ewqqy"},{"n":"Connor Kennedy","v":"connor-kennedy-9ewqqy"},{"n":"Harmony Wonder","v":"harmony-wonder-9ewqqy"},{"n":"Marc Rose","v":"marc-rose-9ewqqy"},{"n":"Tegan James","v":"tegan-james-9ewqqy"},{"n":"ANTONIO BLACK","v":"antonio-black-9ewqqy"},{"n":"LOUIE SMALLS","v":"louie-smalls-9ewqqy"},{"n":"Chloe Foster","v":"chloe-foster-9ewqqy"},{"n":"Lily Rader","v":"lily-rader-9ewqqy"},{"n":"Lily Love","v":"lily-love-9ewqqy"},{"n":"Sevyan Harden","v":"sevyan-harden-9ewqqy"},{"n":"Angel Smalls","v":"angel-smalls-9ewqqy"},{"n":"Dahlia Sky","v":"dahlia-sky-9ewqqy"},{"n":"Tara Ashley","v":"tara-ashley-9ewqqy"},{"n":"Priya Price","v":"priya-price-9ewqqy"},{"n":"Ada Sanchez","v":"ada-sanchez-9ewqqy"},{"n":"Trisha Parks","v":"trisha-parks-9ewqqy"},{"n":"Tyler Faith","v":"tyler-faith-9ewqqy"},{"n":"Nicole Bexley","v":"nicole-bexley-9ewqqy"},{"n":"Elizabeth Romanova","v":"elizabeth-romanova-9ewqqy"},{"n":"Savana Styles","v":"savana-styles-9ewqqy"},{"n":"Desiree Deluca","v":"desiree-deluca-9ewqqy"}];
+const TAGS = [{"n":"ddca(3954)","v":"ddca-8ylk4i"},{"n":"big tits(3844)","v":"big-tits-8ylk4i"},{"n":"blowjob(3322)","v":"blowjob-8ylk4i"},{"n":"cowgirl(2671)","v":"cowgirl-8ylk4i"},{"n":"doggystyle(2664)","v":"doggystyle-8ylk4i"},{"n":"big dick(2561)","v":"big-dick-8ylk4i"},{"n":"missionary(2466)","v":"missionary-8ylk4i"},{"n":"sex(2383)","v":"sex-8ylk4i"},{"n":"tattoo(2310)","v":"tattoo-8ylk4i"},{"n":"reverse cowgirl(2304)","v":"reverse-cowgirl-8ylk4i"},{"n":"deep throat(2244)","v":"deep-throat-8ylk4i"},{"n":"indoors(2243)","v":"indoors-8ylk4i"},{"n":"brunette(2196)","v":"brunette-8ylk4i"},{"n":"facial(2085)","v":"facial-8ylk4i"},{"n":"innie pussy(1845)","v":"innie-pussy-8ylk4i"},{"n":"pussy licking(1831)","v":"pussy-licking-8ylk4i"},{"n":"blonde(1762)","v":"blonde-8ylk4i"},{"n":"athletic(1755)","v":"athletic-8ylk4i"},{"n":"cum shot(1722)","v":"cum-shot-8ylk4i"},{"n":"big ass(1719)","v":"big-ass-8ylk4i"},{"n":"short hair(1635)","v":"short-hair-8ylk4i"},{"n":"natural tits(1617)","v":"natural-tits-8ylk4i"},{"n":"side fuck(1581)","v":"side-fuck-8ylk4i"},{"n":"bald pussy(1536)","v":"bald-pussy-8ylk4i"},{"n":"face fuck(1521)","v":"face-fuck-8ylk4i"},{"n":"bubble butt(1495)","v":"bubble-butt-8ylk4i"},{"n":"caucasian(1489)","v":"caucasian-8ylk4i"},{"n":"piercing(1464)","v":"piercing-8ylk4i"},{"n":"spanking(1442)","v":"spanking-8ylk4i"},{"n":"enhanced(1414)","v":"enhanced-8ylk4i"},{"n":"anal(1410)","v":"anal-8ylk4i"},{"n":"milf(1376)","v":"milf-8ylk4i"},{"n":"doggystyle - standing(1375)","v":"doggystyle-standing-8ylk4i"},{"n":"black hair(1342)","v":"black-hair-8ylk4i"},{"n":"handjob(1303)","v":"handjob-8ylk4i"},{"n":"big tits worship(1285)","v":"big-tits-worship-8ylk4i"},{"n":"gagging(1222)","v":"gagging-8ylk4i"},{"n":"trimmed pussy(1218)","v":"trimmed-pussy-8ylk4i"},{"n":"threesome(1174)","v":"threesome-8ylk4i"},{"n":"interracial(1172)","v":"interracial-8ylk4i"},{"n":"pussy fingering(1154)","v":"pussy-fingering-8ylk4i"},{"n":"blowjob - pov(1115)","v":"blowjob-pov-8ylk4i"},{"n":"cumshot clean-up(1114)","v":"cumshot-clean-up-8ylk4i"},{"n":"european(1105)","v":"european-8ylk4i"},{"n":"high heels(1001)","v":"high-heels-8ylk4i"},{"n":"titty fuck(990)","v":"titty-fuck-8ylk4i"},{"n":"couples fantasies(975)","v":"couples-fantasies-8ylk4i"},{"n":"4k(944)","v":"4k-8ylk4i"},{"n":"cheating(941)","v":"cheating-8ylk4i"},{"n":"american man(890)","v":"american-man-8ylk4i"},{"n":"latina(883)","v":"latina-8ylk4i"},{"n":"small ass(862)","v":"small-ass-8ylk4i"},{"n":"amateur(858)","v":"amateur-8ylk4i"},{"n":"average male body(854)","v":"average-male-body-8ylk4i"},{"n":"outie pussy(846)","v":"outie-pussy-8ylk4i"},{"n":"muscular man(837)","v":"muscular-man-8ylk4i"},{"n":"brown hair(787)","v":"brown-hair-8ylk4i"},{"n":"kissing(764)","v":"kissing-8ylk4i"},{"n":"pov(749)","v":"pov-8ylk4i"},{"n":"small tits(748)","v":"small-tits-8ylk4i"}];
+const CHANNELS = [{"n":"Reality Kings","v":"realitykings-sl1rz5"},{"n":"Bangbros","v":"bangbros-sl1rz5"},{"n":"Mofos","v":"mofos-sl1rz5"},{"n":"pureTaboo","v":"puretaboo-sl1rz5"}];
 const CLASSES = [
   { type_id: 'latest', type_name: '最新' },
+  { type_id: 'hot_today', type_name: '今日热门' },
+  { type_id: 'hot_week', type_name: '本周热门' },
+  { type_id: 'hot_month', type_name: '本月热门' },
   { type_id: 'popular', type_name: '最热' },
   { type_id: 'top', type_name: '评分最高' },
   { type_id: 'categories', type_name: '全部类别' },
+  { type_id: 'models', type_name: '模特' },
+  { type_id: 'tags', type_name: '标签' },
+  { type_id: 'channels', type_name: '频道' },
 ];
 
 // 58 个真实分类：/categories/ 1-3 页全量抓取（2026-11-13），站方原文名，不编造。
 const SUBS = [{"n":"GILF","v":"gilf"},{"n":"Doctor","v":"doctor"},{"n":"BBW","v":"bbw"},{"n":"Fetish","v":"fetish"},{"n":"Cheating","v":"cheating"},{"n":"Striptease","v":"striptease"},{"n":"Big Ass","v":"big-ass"},{"n":"Sex","v":"sex"},{"n":"Mature","v":"mature"},{"n":"MILF","v":"milf"},{"n":"Stepmom","v":"stepmom"},{"n":"Anal","v":"anal"},{"n":"Latina","v":"latina"},{"n":"Big Dick","v":"big-dick"},{"n":"Facial","v":"facial"},{"n":"Step Daughter","v":"step-daughter"},{"n":"Step sister","v":"step-sister"},{"n":"Uncategorized","v":"uncategorized"},{"n":"Big tits","v":"big-tits"},{"n":"Family","v":"family"},{"n":"Blowjob","v":"blowjob"},{"n":"Deep Throat","v":"deep-throat"},{"n":"Ebony","v":"ebony"},{"n":"Tattoo","v":"tattoo"},{"n":"Massage","v":"massage"},{"n":"Curvy","v":"curvy"},{"n":"Creampie","v":"creampie"},{"n":"Japanese","v":"japanese"},{"n":"shaved pussy","v":"shaved-pussy"},{"n":"Brunette","v":"brunette"},{"n":"Car","v":"car"},{"n":"Interracial","v":"interracial"},{"n":"Blonde","v":"blonde"},{"n":"Cuckold","v":"cuckold"},{"n":"Hardcore","v":"hardcore"},{"n":"Hairy Pussy","v":"hairy-pussy"},{"n":"Sex Toys","v":"sex-toys"},{"n":"POV","v":"pov"},{"n":"Voyeur","v":"voyeur"},{"n":"Threesome","v":"threesome"},{"n":"Skinny","v":"skinny"},{"n":"Orgasm","v":"orgasm"},{"n":"Asian","v":"asian"},{"n":"Big Boobs","v":"big-boobs"},{"n":"BBC","v":"bbc"},{"n":"Lingerie","v":"lingerie"},{"n":"Public","v":"public"},{"n":"DP","v":"dp"},{"n":"Outdoor","v":"outdoor"},{"n":"Cosplay","v":"cosplay"},{"n":"Small tits","v":"small-tits"},{"n":"Teen","v":"teen"},{"n":"Gangbang","v":"gangbang"},{"n":"Lesbians","v":"lesbian"},{"n":"Swingers","v":"swingers"},{"n":"BDSM","v":"bdsm"},{"n":"Feet","v":"feet"},{"n":"Orgy","v":"orgy"}];
 const FILTERS = {
   categories: [{ key: 'sub', name: '类别', value: SUBS }],
+  models: [{ key: 'sub', name: '模特', value: MODELS }],
+  tags: [{ key: 'sub', name: '标签', value: TAGS }],
+  channels: [{ key: 'sub', name: '频道', value: CHANNELS }],
 };
 
+function fv(x) { if (x && typeof x === 'object') return String(x.v || x.value || ''); return String(x || ''); }
 function effCat(tid, sub) {
+  sub = fv(sub);
   if (tid === 'categories') {
-    if (sub && SUBS.some((s) => s.v === sub)) return sub;
-    return SUBS[0].v;
+    if (sub && SUBS.some((s) => s.v === sub)) return 'categories/' + sub;
+    return 'categories/' + SUBS[0].v;
   }
+  if (tid === 'models') return 'models/' + (MODELS.some((s) => s.v === sub) ? sub : MODELS[0].v);
+  if (tid === 'tags') return 'tags/' + (TAGS.some((s) => s.v === sub) ? sub : TAGS[0].v);
+  if (tid === 'channels') return 'channels/' + (CHANNELS.some((s) => s.v === sub) ? sub : CHANNELS[0].v);
   return tid;
 }
 
 function listUrl(eff, page) {
   let base;
   if (eff === 'latest') base = HOST + '/latest-updates/';
+  else if (eff === 'hot_today') return HOST + '/most-popular/' + (page > 1 ? page + '/' : '') + '?sort_by=video_viewed_today';
+  else if (eff === 'hot_week') return HOST + '/most-popular/' + (page > 1 ? page + '/' : '') + '?sort_by=video_viewed_week';
+  else if (eff === 'hot_month') return HOST + '/most-popular/' + (page > 1 ? page + '/' : '') + '?sort_by=video_viewed_month';
   else if (eff === 'popular') base = HOST + '/most-popular/';
   else if (eff === 'top') base = HOST + '/top-rated/';
-  else base = HOST + '/categories/' + eff + '/';
+  else base = HOST + '/' + eff + '/';
   return page > 1 ? base + page + '/' : base;
 }
 
@@ -312,7 +334,7 @@ async function category(reqIn) {
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   const tid = String(body.id || body.tid || CLASSES[0].type_id);
   const extend = body.filters || body.extend || {};
-  const eff = effCat(tid, String(extend.sub || ''));
+  const eff = effCat(tid, extend.sub);
   const html = await getHtml(listUrl(eff, page));
   const list = parseList(html);
   return { page, pagecount: pagecountFromHtml(html, page, list, PAGE_SIZE), list };
