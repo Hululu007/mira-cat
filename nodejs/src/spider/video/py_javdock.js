@@ -509,6 +509,7 @@ async function detail(reqIn) {
         }
       } catch (e) { /* 重试 */ }
     }
+    if (kind === 'hls') crossCached(slug, 0); // 详情时后台预热跨源现解，点播直接用缓存
     if (kind === 'hls' && !vars.length) {
       const mnt = await mintPhone(slug, 1).catch(() => null);
       if (mnt && mnt.vars && mnt.vars.length) vars = mnt.vars.map((v) => ({ h: v.h }));
@@ -761,6 +762,17 @@ async function probeHlsVariant(m, wantH) {
     let ok = await probeSeg(Object.assign({}, pheaders, { 'Range': 'bytes=0-1023' }));
     if (!ok) ok = await probeSeg(pheaders);
     if (!ok) return '';
+    // 中段分片也探：vdcdn 有时只放行首分片，播放器播到中段被拦同样转圈
+    const segLines = pl.text.split('\n').map((x) => x.trim()).filter((x) => x && x.charAt(0) !== '#');
+    if (segLines.length > 4) {
+      const midUrl = new URL(segLines[Math.floor(segLines.length / 2)], vurl).href;
+      const mr2 = await req.get(midUrl, { headers: Object.assign({}, pheaders, { 'Range': 'bytes=0-1023' }), timeout: 8000, responseType: 'arraybuffer', validateStatus: () => true });
+      const mbuf = mr2 && mr2.data ? Buffer.from(mr2.data) : null;
+      if (!mr2 || (mr2.status !== 200 && mr2.status !== 206) || !mbuf || !mbuf.length) return '';
+      let mOk = mbuf[0] === 0x47;
+      if (!mOk) { for (let off = 0; off + 376 < mbuf.length; off++) { if (mbuf[off] === 0x47 && mbuf[off + 188] === 0x47) { mOk = true; break; } } }
+      if (!mOk) return '';
+    }
     const keyM = pl.text.match(/URI="([^"]+)"/);
     if (keyM) {
       const kr = await req.get(new URL(keyM[1], vurl).href, { headers: pheaders, timeout: 8000, responseType: 'arraybuffer', validateStatus: () => true });
@@ -812,7 +824,7 @@ async function probeVariantSeg(variantUrl, referer) {
 }
 async function crossF4Lines(code, wantH) {
   const variants = jdCodeVariants(code);
-  if (!variants.length) return '';
+  if (!variants.length) return null;
   const details = [];
   for (const v of variants) details.push('https://javct.net/v/' + v);
   for (const v of variants) details.push('https://javplayer.org/v/' + v);
@@ -835,10 +847,10 @@ async function crossF4Lines(code, wantH) {
       if (!vars.length) continue;
       vars.sort((a, b) => b.h - a.h);
       const pick = (wantH && vars.find((v) => v.h === wantH)) || (wantH && vars.filter((v) => v.h < wantH)[0]) || vars[0];
-      if (await probeVariantSeg(pick.url, wu)) return pick.url;
+      if (await probeVariantSeg(pick.url, wu)) return { url: pick.url, referer: wu, h: pick.h || 0 };
     } catch (e) { /* 下一嵌页 */ }
   }
-  return '';
+  return null;
 }
 function unpackPackedJd(src) {
   const m = String(src || '').match(/eval\s*\(\s*function\s*\(\s*p\s*,\s*a\s*,\s*c\s*,\s*k\s*,\s*e\s*,\s*d\s*\)[\s\S]+?\}\s*\(\s*'([\s\S]+?)'\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*'([\s\S]+?)'[\s\S]+?\)/);
@@ -864,7 +876,7 @@ function missavPlayUrlFor(url) {
 }
 async function crossMissavLines(code, wantH) {
   const c = String(code || '').toLowerCase();
-  if (!/^[a-z]{2,6}-\d{2,5}$/.test(c)) return '';
+  if (!/^[a-z]{2,6}-\d{2,5}$/.test(c)) return null;
   const paths = ['/cn/' + c + '-uncensored-leak', '/cn/' + c];
   const sizeMap = { '1920x1080': 1080, '1280x720': 720, '842x480': 480, '640x360': 360, '3840x2160': 2160, '1080p': 1080, '720p': 720, '480p': 480, '360p': 360, '2160p': 2160 };
   for (const p of paths) {
@@ -893,14 +905,29 @@ async function crossMissavLines(code, wantH) {
     if (!tracks.length) continue;
     tracks.sort((a, b) => b.h - a.h);
     const pick = (wantH && tracks.find((v) => v.h === wantH)) || (wantH && tracks.filter((v) => v.h < wantH)[0]) || tracks[0];
-    if (await probeVariantSeg(pick.url, 'https://missav.fans/')) return pick.url;
+    if (await probeVariantSeg(pick.url, 'https://missav.fans/')) return { url: pick.url, referer: 'https://missav.fans/', h: pick.h || 0 };
   }
-  return '';
+  return null;
 }
 async function crossLines(code, wantH) {
-  const f4 = await crossF4Lines(code, wantH).catch(() => '');
-  if (f4) return f4;
-  return crossMissavLines(code, wantH).catch(() => '');
+  // F4 与 MissAV 并行现解（旧版串行，手机点播易超时转圈）；两腿分片都走中转代理，
+  // 播放器直取无出口绑定问题。取档位高者，同档取 MissAV。
+  const both = await Promise.all([
+    crossF4Lines(code, wantH).catch(() => null),
+    crossMissavLines(code, wantH).catch(() => null),
+  ]);
+  const f4 = both[0], mv = both[1];
+  if (f4 && mv) return (mv.h >= f4.h ? mv : f4);
+  return mv || f4 || null;
+}
+const crossCache = new Map();
+function crossCached(code, wantH) {
+  const key = String(code || '').toLowerCase() + '@@' + (wantH || 0);
+  const hit = crossCache.get(key);
+  if (hit && Date.now() - hit.ts < 180000) return hit.p;
+  const pr = crossLines(code, wantH).catch(() => null);
+  crossCache.set(key, { ts: Date.now(), p: pr });
+  return pr;
 }
 // 中转 HLS 深探：主单→变体→首分片 TS 同步（+密钥 200），全通才算中转可播
 async function probeRelayHls(relayUrl) {
@@ -960,16 +987,37 @@ async function play(reqIn) {
       const info = JSON.parse(typeof ir === 'string' ? ir : String((ir && ir.data) || ''));
       if (info && info.ok) kind = info.kind || '';
     } catch (e) { kind = ''; }
+    if (kind === 'hls') {
+      // HLS 点播（2026-12-09 五修）：跨源现解（详情已预热）与中转深探并行，
+      // 跨源优先——其分片走中转代理，播放器直取无出口绑定；本站 vdcdn 直链
+      // 探活在蜘蛛侧通、播放器侧仍可能被拦，只作最后兜底且须首+中分片+密钥全通。
+      const race = await Promise.all([
+        crossCached(slug, wantH),
+        probeRelayHls(relayUrl).catch(() => false),
+      ]);
+      const cross = race[0];
+      if (cross && cross.url) {
+        const res = { parse: 0, url: cross.url, header: { 'User-Agent': UA, 'Referer': cross.referer || '' } };
+        return subAttach(res, subsP);
+      }
+      if (race[1]) {
+        const res = { parse: 0, url: relayUrl, header: { 'User-Agent': UA } };
+        return subAttach(res, subsP);
+      }
+      const mntH = await mintPhone(slug, ep).catch(() => null);
+      if (mntH && mntH.isHls && mntH.final) {
+        const vurlH = await probeHlsVariant(mntH, wantH);
+        if (vurlH) {
+          const res = { parse: 0, url: vurlH, header: { 'User-Agent': UA, 'Referer': mntH.purl, 'Origin': 'https://video.javdock.com' } };
+          return subAttach(res, subsP);
+        }
+      }
+      // 三路全灭：回空地址让播放器报失败，不再落站内播放/未探中转（播不了只会转圈）
+      return subAttach({ parse: 0, url: '', header: { 'User-Agent': UA } }, subsP);
+    }
     if (kind) {
-      // HLS 中转深探（主单+变体+分片+密钥全通才用中转；旧版只看主单，
-      // 分片被拦时播放器照样转圈）。MP4 中转看 ftyp/状态即可。
       try {
-        if (kind === 'hls') {
-          if (await probeRelayHls(relayUrl)) {
-            const res = { parse: 0, url: relayUrl, header: { 'User-Agent': UA } };
-            return subAttach(res, subsP);
-          }
-        } else {
+        {
           const rp = await req.get(relayUrl, { headers: { 'User-Agent': UA, 'Range': 'bytes=0-1023' }, timeout: 10000, responseType: 'arraybuffer', validateStatus: () => true });
           const rbuf = rp && rp.data ? Buffer.from(rp.data) : null;
           const rct = String((rp && rp.headers && (rp.headers['content-type'] || rp.headers['Content-Type'])) || '');
@@ -982,25 +1030,19 @@ async function play(reqIn) {
     }
     const mnt = await mintPhone(slug, ep);
     if (mnt && mnt.isHls) {
-      let vurl = '';
-      if (mnt.final) vurl = await probeHlsVariant(mnt, wantH);
-      if (vurl) {
-        url = 'HREF:' + mnt.purl + '\x00' + vurl;
-      } else {
-        // vdcdn 拦当前出口：跨源现解真实档位线（F4/MissAV），探活通直接播；
-        // 跨源也无才落站内播放兜底
-        const cu = await crossLines(slug, wantH).catch(() => '');
-        url = cu || ('PURL:' + mnt.purlS);
+      // 跨源优先（分片走中转代理）；本站 vdcdn 直链深探全通才兜底
+      const cu = await crossCached(slug, wantH);
+      if (cu && cu.url) {
+        url = cu.url; headers.Referer = cu.referer || headers.Referer;
+      } else if (mnt.final) {
+        const vurl = await probeHlsVariant(mnt, wantH);
+        if (vurl) url = 'HREF:' + mnt.purl + '\x00' + vurl;
       }
     } else if (mnt && mnt.final) {
       try {
         const pr = await req.get(mnt.final, { headers: { 'User-Agent': UA, 'Referer': 'https://streamtape.com/', 'Range': 'bytes=0-1023' }, timeout: 8000, responseType: 'arraybuffer', validateStatus: () => true });
         if (pr && (pr.status === 200 || pr.status === 206)) url = mnt.final;
       } catch (e) { /* 落中转 */ }
-    }
-    if (url && url.indexOf('PURL:') === 0) {
-      const res = { parse: 1, url: url.slice(5), header: headers };
-      return subAttach(res, subsP);
     }
     if (url && url.indexOf('HREF:') === 0) {
       const parts2 = url.slice(5).split('\x00');
