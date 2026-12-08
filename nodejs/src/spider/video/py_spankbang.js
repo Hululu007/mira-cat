@@ -1,9 +1,11 @@
 import req from '../../util/req.js';
 
-// SpankBang (py_spankbang) — spankbang.party（.com 机房出口硬封，镜像 .party 为主、.com 备用）
-// 2026-12-08 新增：最新/热门/趋势 + 分类筛选卡（/s/<tag>/）+ 日本无码；
-// 详情 stream_data / stream_url_* 解析真实档位 MP4 与 m3u8；有番号标题挂字幕聚合。
-// 取数：手机直连优先（住宅出口过 CF 概率高）→ dfetch 中转 → jina HTML，按解析结果验收。
+// SpankBang (py_spankbang) — 2026-12-09 三修：站方 CF 挑战拦全部机房出口与手机普通请求
+// （VM/Vercel 五区真浏览器/CF Worker/EdgeOne/jina 全灭，镜像域名停放或不存在），
+// 列表/详情改走 Wayback 存档快照（archive.org 抓取出口曾通过 CF，快照为真实页面）；
+// 播放用详情快照里的 streamkey 现铸：手机直连 POST /api/videos/stream → dfetch sbstream 中转。
+// 内容新鲜度以存档快照时间为准；无快照时触发 archive.org 存档抓取。
+// 最新/热门/趋势 + 分类筛选卡（/s/<tag>/）+ 日本无码；有番号标题挂字幕聚合。
 
 // 2026-12-08 二修（真机仍空）：旧版 5 腿×2 域名串行、每腿 25 秒，最坏 250 秒超 App 时限；
 // 改全腿并行竞速（照 WatchFreeJAV 修法），加镜像 .porn/.name 与桌面 UA 直连腿；
@@ -18,12 +20,12 @@ const SITEFETCH = 'https://site-fetch.li768435813.workers.dev/?u=';
 const TAGS = [
   ['日本无码', 'japanese+uncensored'], ['JAV无码', 'jav+uncensored'], ['无码', 'uncensored'], ['JAV', 'jav'],
   ['日本', 'japanese'], ['中文', 'chinese'], ['亚洲', 'asian'], ['韩国', 'korean'], ['韩国BJ', 'korean+bj'],
-  ['FC2', 'fc2'], ['FC2PPV', 'fc2ppv'], ['官方', 'official'], ['4K', '4k'], ['OnlyFans', 'onlyfans'],
+  ['FC2', 'fc2'], ['FC2PPV', 'fc2ppv'], ['4K', '4k'], ['OnlyFans', 'onlyfans'],
   ['泄漏', 'leaked'], ['大屁股', 'big+ass'], ['巨乳', 'big+tits'], ['大屌', 'big+dick'], ['PAWG', 'pawg'],
   ['肛交', 'anal'], ['口交', 'blowjob'], ['深喉', 'deep+throat'], ['中出', 'creampie'], ['射精', 'cumshot'],
   ['手淫', 'masturbation'], ['舔', 'licking'], ['足交', 'footjob'], ['恋足', 'feet'], ['足崇拜', 'foot+worship'],
   ['女同', 'lesbian'], ['三人行', 'threesome'], ['群交', 'groupsex'], ['双插', 'dp'], ['轮奸', 'gangbang'],
-  ['业余', 'amateur'], ['自拍', 'homemade'], ['POV', 'pov'], ['直播', 'cam'], ['偷窥', 'voyeur'], ['公共', 'public'],
+  ['业余', 'amateur'], ['自拍', 'homemade'], ['POV', 'pov'], ['偷窥', 'voyeur'], ['公共', 'public'],
   ['MILF', 'milf'], ['熟女', 'mature'], ['妈妈', 'mom'], ['人妻', 'wife'], ['女友', 'girlfriend'],
   ['BBW', 'bbw'], ['丰满', 'curvy'], ['娇小', 'petite'], ['金发', 'blonde'], ['红发', 'redhead'], ['黑发', 'brunette'],
   ['黑人', 'ebony'], ['BBC', 'bbc'], ['Blacked', 'blacked'], ['跨种族', 'interracial'], ['拉丁', 'latina'],
@@ -54,34 +56,45 @@ async function fetchOnce(url, referer, jinaHtml, ua) {
   return { status: (r && r.status) || 0, html: data };
 }
 let lastDiag = '';
+// 2026-12-09 三修：站方 CF 挑战拦全部机房出口（VM/Vercel 五区真浏览器/CF Worker/
+// EdgeOne/jina 全灭，镜像域名停放或不存在），唯一真实页面来源是 Wayback 存档快照。
+// 取数改走存档：availability API 取最近 200 快照 → id_ 原始 HTML → 原 parser 解析。
+// 无快照时触发 archive.org 存档抓取（SPN），下次打开可能有。
+const snapCache = new Map();
+async function wbSnap(path) {
+  const target = 'https://spankbang.com' + path;
+  const hit = snapCache.get(target);
+  if (hit && Date.now() - hit.ts < 600000) return hit;
+  let snapTs = '';
+  try {
+    const av = await fetchOnce('https://archive.org/wayback/available?url=' + encodeURIComponent('spankbang.com' + path), '');
+    const j = JSON.parse(av.html);
+    const c = j && j.archived_snapshots && j.archived_snapshots.closest;
+    if (c && c.available && c.timestamp) snapTs = c.timestamp;
+  } catch (e) { /* 落空 */ }
+  if (!snapTs) return null;
+  let html = '';
+  try {
+    const r = await fetchOnce('http://web.archive.org/web/' + snapTs + 'id_/' + target, '');
+    if (r.status === 200) html = r.html;
+  } catch (e) { /* 落空 */ }
+  if (!html || html.length < 2000) return null;
+  const out = { ts: Date.now(), html, snapTs };
+  snapCache.set(target, out);
+  return out;
+}
 async function fetchParsed(path, parser) {
-  const jobs = [];
-  for (const host of HOSTS) {
-    const url = host + path;
-    jobs.push(['直连' + host.replace('https://spankbang.', '.'), host, () => fetchOnce(url, host + '/')]);
-    jobs.push(['桌UA' + host.replace('https://spankbang.', '.'), host, () => fetchOnce(url, host + '/', false, UA_DESKTOP)]);
+  const snap = await wbSnap(path);
+  if (!snap) {
+    lastDiag = 'WB无快照 ' + path;
+    try { fetchOnce('https://web.archive.org/save/https://spankbang.com' + path, '').catch(() => {}); } catch (e) {}
+    return null;
   }
-  const h0 = HOSTS[0] + path;
-  jobs.push(['EdgeOne', HOSTS[0], () => fetchOnce(SBFETCH + encodeURIComponent(h0), '')]);
-  jobs.push(['Worker', HOSTS[0], () => fetchOnce(SITEFETCH + encodeURIComponent(h0), '')]);
-  jobs.push(['Vercel', HOSTS[0], () => fetchOnce(DFETCH + encodeURIComponent(h0), '')]);
-  jobs.push(['jina', HOSTS[0], () => fetchOnce('https://r.jina.ai/' + h0, '', true)]);
-  const results = await Promise.all(jobs.map(async ([name, host, fn]) => {
-    try {
-      const { status, html } = await fn();
-      const cf = /Just a moment|Your request was blocked|Attention Required/.test(html.slice(0, 4000));
-      let parsed = null;
-      if (html && !cf) { try { parsed = parser(html, host); } catch (e) { parsed = null; } }
-      const n = Array.isArray(parsed) ? parsed.length : (parsed ? 1 : 0);
-      return { name, status, len: html.length, cf, parsed, n };
-    } catch (e) {
-      return { name, status: 0, len: 0, cf: false, parsed: null, n: 0, err: String((e && e.message) || e).slice(0, 24) };
-    }
-  }));
-  const hit = results.find((r) => r.n > 0);
-  lastDiag = results.map((r) => r.name + ':' + (r.err ? 'ERR' : r.status) + '/' + r.len + (r.cf ? 'CF' : '') + '/' + r.n).join(' ');
-  if (hit) return hit.parsed;
-  return null;
+  lastDiag = 'WB快照' + snap.snapTs.slice(0, 8);
+  let parsed = null;
+  try { parsed = parser(snap.html, 'https://spankbang.com'); } catch (e) { parsed = null; }
+  const n = Array.isArray(parsed) ? parsed.length : (parsed ? 1 : 0);
+  return n > 0 ? parsed : null;
 }
 function parseCards(html, host) {
   const list = [];
@@ -91,27 +104,15 @@ function parseCards(html, host) {
   while ((m = re.exec(html)) !== null) {
     const id = host + m[1];
     if (seen[id]) continue;
-    const win = html.slice(m.index, m.index + 2600);
+    const win = html.slice(m.index, m.index + 4200);
     const title = clean((m[0].match(/title="([^"]+)"/i) || [])[1] || (win.match(/<img[^>]+alt="([^"]+)"/i) || [])[1] || '');
     if (!title) continue;
     const pic = (win.match(/data-(?:original|src|lazy)="([^"]+)"/i) || win.match(/<img[^>]+src="(https:[^"]+)"/i) || [])[1] || '';
-    const remarks = clean((win.match(/class="[^"]*(?:duration|time)[^"]*"[^>]*>([^<]+)</i) || [])[1] || '');
+    const remarks = clean((win.match(/data-testid="video-item-length"[^>]*>([^<]+)</i) || win.match(/class="[^"]*(?:duration|time)[^"]*"[^>]*>([^<]+)</i) || [])[1] || '');
     seen[id] = true;
     list.push({ vod_id: id, vod_name: title, vod_pic: pic, vod_remarks: remarks });
   }
   return list;
-}
-// 2026-12-08 实测：列表 HTML 路由全出口被拦（手机直连 403、真浏览器 "Your request was blocked"、
-// 四中转 CF 挑战），但 .party 的 /<code>/embed/ 路由可达；无效代码的 embed 页渲染 46 条相关列表，
-// 用它作默认列表的并行兜底（与真实列表同跑，真实列表优先，不增加总耗时）。
-async function fetchListWithEmbed(path, allowEmbed) {
-  if (!allowEmbed) return fetchParsed(path, parseCards);
-  const [real, emb] = await Promise.all([
-    fetchParsed(path, parseCards),
-    fetchParsed('/test/embed/', parseCards),
-  ]);
-  if (real && real.length) return real;
-  return emb;
 }
 function listPath(id, page, filters) {
   const p = page > 1 ? page + '/' : '';
@@ -209,9 +210,9 @@ async function streamkeyLines(key, durl) {
   const body = 'id=' + encodeURIComponent(key) + '&data=0';
   const heads = { 'User-Agent': UA, Referer: durl, 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/x-www-form-urlencoded' };
   const tries = [
-    async () => { const r = await req.post('https://spankbang.party/api/videos/stream', body, { headers: heads, timeout: 15000, responseType: 'text' }); return String((r && r.data) || ''); },
     async () => { const r = await req.post('https://spankbang.com/api/videos/stream', body, { headers: heads, timeout: 15000, responseType: 'text' }); return String((r && r.data) || ''); },
-    async () => { const r = await req.post(DFETCH + encodeURIComponent('https://spankbang.com/api/videos/stream'), body, { headers: heads, timeout: 15000, responseType: 'text' }); return String((r && r.data) || ''); },
+    async () => { const r = await req.post('https://spankbang.party/api/videos/stream', body, { headers: heads, timeout: 15000, responseType: 'text' }); return String((r && r.data) || ''); },
+    async () => { const r = await req.get('https://f4-sess-acme-a76e1.vercel.app/api/dfetch?mode=sbstream&sk=' + encodeURIComponent(key), { headers: { 'User-Agent': UA }, timeout: 20000, responseType: 'text', validateStatus: () => true }); return String((r && r.data) || ''); },
   ];
   for (const tr of tries) {
     try {
@@ -227,21 +228,26 @@ async function resolveDetail(durl) {
   const hit = mintCache.get(durl);
   if (hit && Date.now() - hit.ts < 120000) return hit.out;
   const path = durl.replace(/^https?:\/\/[^/]+/, '');
-  let html = await fetchParsed(path, (h) => (h.indexOf('stream_data') >= 0 || h.indexOf('stream_url_') >= 0 || h.indexOf('data-streamkey') >= 0 ? h : null));
-  if (!html) {
-    // 详情页属 HTML 路由、与列表同被拦；embed 路由实测可达，详情取不到时直接走 embed
-    const codeM0 = path.match(/^\/([a-z0-9]+)\/video\//i);
-    if (codeM0) {
-      html = await fetchParsed('/' + codeM0[1] + '/embed/', (h) => (h.indexOf('stream_data') >= 0 || h.indexOf('stream_url_') >= 0 || h.indexOf('data-streamkey') >= 0 || h.indexOf('Embed Player') >= 0 || h.indexOf('Video Player') >= 0 ? h : null));
-    }
-  }
+  const html = await fetchParsed(path, (h) => (h.indexOf('stream_data') >= 0 || h.indexOf('stream_url_') >= 0 || h.indexOf('data-streamkey') >= 0 ? h : null));
   if (!html) return null;
   const title = clean((html.match(/<h1[^>]*>([^<]+)</i) || [])[1] || (html.match(/og:title" content="([^"]+)"/i) || [])[1] || 'SpankBang');
   const pic = (html.match(/og:image" content="([^"]+)"/i) || [])[1] || '';
-  let lines = await parseStreamData(html, durl);
+  // 快照里的 stream_data 签名已过期，必须先用 streamkey 现铸新鲜地址；
+  // 快照 stream_data 只作兜底且逐条探活（探不过丢弃，不回死线）
+  let lines = [];
+  const key = (html.match(/data-streamkey="([^"]+)"/) || html.match(/streamkey["']?\s*[:=]\s*["']([^"']+)/i) || [])[1] || '';
+  if (key) lines = await streamkeyLines(key, durl);
   if (!lines.length) {
-    const key = (html.match(/data-streamkey="([^"]+)"/) || [])[1] || '';
-    if (key) lines = await streamkeyLines(key, durl);
+    const raw = await parseStreamData(html, durl);
+    for (const l of raw) {
+      if (/\.mp4(\?|$)/i.test(l[1])) { if (await probeTkhd(l[1], durl)) lines.push(l); }
+      else if (/\.m3u8(\?|$)/i.test(l[1])) {
+        try {
+          const r = await req.get(l[1], { headers: { 'User-Agent': UA, Referer: durl }, timeout: 10000, responseType: 'text', validateStatus: () => true });
+          if (r && r.status === 200 && String(r.data || '').indexOf('#EXTM3U') >= 0) lines.push(l);
+        } catch (e) { /* 死线丢弃 */ }
+      }
+    }
   }
   if (!lines.length) {
     // 嵌入页兜底：/{code}/embed/ 结构最简，部分出口可通
@@ -251,8 +257,9 @@ async function resolveDetail(durl) {
       if (ehtml) lines = await parseStreamData(ehtml, durl);
     }
   }
+  if (!lines.length && key) lines.push(['播放', 'SBKEY:' + key]);
   const out = { title, pic, lines };
-  mintCache.set(durl, { ts: Date.now(), out });
+  if (lines.length && lines[0][1].indexOf('SBKEY:') !== 0) mintCache.set(durl, { ts: Date.now(), out });
   return out;
 }
 function subAttachLines(lines, durl, title) {
@@ -275,7 +282,6 @@ export default function createSpider() {
           { type_id: 'javunc', type_name: 'JAV无码' },
           { type_id: 'unc', type_name: '无码' },
           { type_id: 'chinese', type_name: '中文' },
-          { type_id: 'official', type_name: '官方' },
           { type_id: 'fourk', type_name: '4K' },
           { type_id: 'cats', type_name: '分类' },
         ],
@@ -288,7 +294,7 @@ export default function createSpider() {
         const filters = body.filters || body.extend || {};
         const id = String(body.id || 'latest');
         const page = Math.max(1, parseInt(body.page, 10) || 1);
-        const list = await fetchListWithEmbed(listPath(id, page, filters), page === 1 && (id === 'latest' || id === 'popular' || id === 'trending'));
+        const list = await fetchParsed(listPath(id, page, filters), parseCards);
         if (!list || !list.length) {
           return { page, pagecount: page, limit: 40, total: 1, list: [{ vod_id: 'diag', vod_name: '诊断（全腿失败，截图发我）', vod_pic: '', vod_remarks: lastDiag }] };
         }
@@ -327,11 +333,15 @@ export default function createSpider() {
           const hit = info && (info.lines.find((l) => l[0] === want) || info.lines[0]);
           if (hit) id = hit[1];
         }
+        if (id.indexOf('SBKEY:') === 0) {
+          const lines = await streamkeyLines(id.slice(6), 'https://spankbang.com/');
+          if (lines.length) id = lines[0][1];
+        }
         if (/\.m3u8|\.mp4/.test(id)) {
           const subsP = subSearchAll(id).catch(() => []);
           return subAttach({ parse: 0, url: id, header }, subsP);
         }
-        return { parse: 1, url: id, header };
+        return { parse: 0, url: '', header };
       });
       fastify.post('/search', async (reqIn) => {
         const body = (reqIn && reqIn.body) || {};
