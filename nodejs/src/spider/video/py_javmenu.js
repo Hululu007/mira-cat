@@ -8,11 +8,37 @@ const SITE = 'https://javmenu.com';
 const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
 const DFETCH = 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=';
 
+// 2026-12-08 用户令：减码放第二位；巨尻/大屁股/巨乳紧随其后；其余按站方真 genre 增补
+// （巨尻=巨大屁股131、大屁股=屁股57、巨乳17、无码流出345、无码破解1533、中出18、素人338
+// 均为 censored genre 页；熟女619/人妻637/美乳621 为 uncensored genre 页，均已逐个验有内容）。
+const GENRE_CLASSES = {
+  rm: '/zh/censored/genre/83',
+  juyao: '/zh/censored/genre/131',
+  dpg: '/zh/censored/genre/57',
+  juru: '/zh/censored/genre/17',
+  leak: '/zh/censored/genre/345',
+  dec: '/zh/censored/genre/1533',
+  nakadashi: '/zh/censored/genre/18',
+  jukujo: '/zh/uncensored/genre/619',
+  hitoduma: '/zh/uncensored/genre/637',
+  shirouto: '/zh/censored/genre/338',
+  meiru: '/zh/uncensored/genre/621',
+};
 const CLASSES = [
   { type_id: 'latest', type_name: '最新' },
+  { type_id: 'rm', type_name: '减码' },
+  { type_id: 'juyao', type_name: '巨尻' },
+  { type_id: 'dpg', type_name: '大屁股' },
+  { type_id: 'juru', type_name: '巨乳' },
+  { type_id: 'leak', type_name: '无码流出' },
+  { type_id: 'dec', type_name: '无码破解' },
+  { type_id: 'nakadashi', type_name: '中出' },
+  { type_id: 'jukujo', type_name: '熟女' },
+  { type_id: 'hitoduma', type_name: '人妻' },
+  { type_id: 'shirouto', type_name: '素人' },
+  { type_id: 'meiru', type_name: '美乳' },
   { type_id: 'censored', type_name: '有码' },
   { type_id: 'uncensored', type_name: '无码' },
-  { type_id: 'rm', type_name: '减码' },
   { type_id: 'fc2', type_name: 'FC2' },
   { type_id: 'western', type_name: '欧美' },
   { type_id: 'hanime', type_name: '动漫' },
@@ -81,7 +107,8 @@ function parsePagecount(html) {
 async function masterLines(masterUrl, referer) {
   const out = [];
   try {
-    const mt = await fetchOnce(masterUrl, referer);
+    let mt = await fetchOnce(masterUrl, referer);
+    if (!mt || mt.indexOf('#EXTM3U') < 0) mt = await fetchOnce(DFETCH + encodeURIComponent(masterUrl), '');
     if (!mt || mt.indexOf('#EXTM3U') < 0) return out;
     const ml = mt.split('\n');
     for (let i = 0; i < ml.length; i++) {
@@ -144,7 +171,7 @@ export default function createSpider() {
         const extend = body.filters || body.extend || {};
         let url;
         if (id === 'latest') url = SITE + '/zh' + (page > 1 ? '?page=' + page : '');
-        else if (id === 'rm') url = SITE + '/zh/censored/genre/83?page=' + page;
+        else if (GENRE_CLASSES[id]) url = SITE + GENRE_CLASSES[id] + '?page=' + page;
         else {
           const gid = t(extend.genre || '');
           url = gid
