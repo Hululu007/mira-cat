@@ -1,8 +1,10 @@
 import req from '../../util/req.js';
+import crypto from 'crypto';
 
 // PornAVHD (py_pornavhd) — pornavhd.com（WordPress：OnlyFans/Twitter/FC2）
-// 2026-12-08 新增：最新/热门/最多观看/最长 + 分类（Onlyfans/Twitter/FC2）+ 演员筛选卡；
-// 详情 playerrecord 嵌页 code → embedorigin.cc /app/v1/play 取 HLS 主单，真实档位分线；
+// 2026-12-08 新增：最新/热门/最多观看/最长 + 分类（Onlyfans/Twitter/FC2/MyFans/中国）+ 演员筛选卡；
+// 详情嵌页四家族：playerrecord（embedorigin API）、recordplay（StreamHG 打包脚本解包 links 主单）、
+// playrecord、wishfast；真实档位分线，播放现铸（令牌过期）。解析不出线路回空线，不再出原页线。
 // FC2 番号条目挂字幕聚合。取数：直连→dfetch 中转→jina HTML。
 
 const SITE = 'https://pornavhd.com';
@@ -177,64 +179,234 @@ async function probeSegHeight(variantUrl) {
   } catch (e) { return 0; }
 }
 const mintCache = new Map();
+
+// ---- 嵌页收集：详情页 iframe 四家族（大小写标签都要认），广告 iframe 跳过 ----
+function collectEmbeds(html) {
+  const out = [];
+  const re = /<iframe[^>]*?\bsrc\s*=\s*"([^"]+)"/gi;
+  let m;
+  while ((m = re.exec(html)) !== null) {
+    const u = m[1];
+    if (/whitetrafsa|nettrck/i.test(u)) continue;
+    if (/playerrecord\.cfd\/e\/[A-Za-z0-9]+/i.test(u)) out.push({ family: 'playerrecord', url: u });
+    else if (/recordplay\.biz\/e\/[A-Za-z0-9]+/i.test(u)) out.push({ family: 'recordplay', url: u });
+    else if (/playrecord\.biz\/embed\/[A-Za-z0-9]+/i.test(u)) out.push({ family: 'playrecord', url: u });
+    else if (/wishfast\.top\/e\/[A-Za-z0-9]+/i.test(u)) out.push({ family: 'wishfast', url: u });
+  }
+  return out;
+}
+
+// Dean Edwards 打包脚本静态解包（只做字符串表替换，不执行解包后的代码）
+function unpackPacker(src) {
+  const m = String(src || '').match(/\}\('([\s\S]*?)',(\d+),(\d+),'([\s\S]*?)'\.split\('\|'\)/);
+  if (!m) return '';
+  let p = m[1];
+  const a = parseInt(m[2], 10);
+  let c = parseInt(m[3], 10);
+  const k = m[4].split('|');
+  const dict = {};
+  while (c--) { if (k[c]) dict[c.toString(a)] = k[c]; }
+  return p.replace(/\b\w+\b/g, (w) => (dict[w] !== undefined ? dict[w] : w));
+}
+
+function tierLabelWH(w, h) {
+  if (!h) return 'HLS';
+  if (w && w < h) return w + 'x' + h + '竖屏';
+  return h + 'p';
+}
+
+async function fetchMasterVars(master, referer) {
+  let mt = '';
+  const legs = [master, DFETCH + encodeURIComponent(master)];
+  for (const mu of legs) {
+    try {
+      const mr = await req.get(mu, { headers: { 'User-Agent': UA, Referer: referer || '' }, timeout: 12000, responseType: 'text', validateStatus: () => true });
+      const tx = String((mr && mr.data) || '');
+      if (mr && mr.status === 200 && tx.indexOf('#EXTM3U') >= 0) { mt = tx; break; }
+    } catch (e) { /* 下一腿 */ }
+  }
+  if (!mt) return null;
+  if (mt.indexOf('#EXT-X-STREAM-INF') < 0) return { master, vars: [{ w: 0, h: 0, url: master }] };
+  const vars = [];
+  const ml = mt.split('\n');
+  for (let i = 0; i < ml.length; i++) {
+    if (ml[i].indexOf('#EXT-X-STREAM-INF') !== 0) continue;
+    const rm = ml[i].match(/RESOLUTION=(\d+)x(\d+)/i);
+    let uri = '';
+    for (let j = i + 1; j < ml.length; j++) { const u = (ml[j] || '').trim(); if (u && u.charAt(0) !== '#') { uri = u; break; } }
+    if (!uri) continue;
+    vars.push({ w: rm ? parseInt(rm[1], 10) : 0, h: rm ? parseInt(rm[2], 10) : 0, url: new URL(uri, master).href });
+  }
+  return vars.length ? { master, vars } : null;
+}
+
+function pickTiers(vars) {
+  const sorted = vars.slice().sort((a, b) => b.h - a.h);
+  const hi = sorted.filter((v) => v.h >= 720);
+  return hi.length ? hi : sorted.slice(0, 1);
+}
+
+// recordplay（StreamHG/xupload）：嵌页打包脚本解包 → links 主单（hls4 优先，现铸同链取主单）
+async function resolveRecordplay(embedUrl) {
+  const html = await fetchParsed(embedUrl, (h) => (h.indexOf("split('|')") >= 0 ? h : null));
+  if (!html) return null;
+  const un = unpackPacker(html);
+  const lm = un.match(/var links=(\{[\s\S]*?\});/);
+  if (!lm) return null;
+  let links = null;
+  try { links = JSON.parse(lm[1]); } catch (e) { return null; }
+  const order = ['hls4', 'hls3', 'hls2'];
+  for (const key of order) {
+    const raw = links[key];
+    if (!raw) continue;
+    const master = raw.indexOf('http') === 0 ? raw : 'https://recordplay.biz' + raw;
+    const got = await fetchMasterVars(master, embedUrl);
+    if (got) return { family: 'recordplay', embedUrl, master: got.master, vars: got.vars };
+  }
+  return null;
+}
+
+// playerrecord：embedorigin API 取主单（主单带独立音频轨，播放交主单）
+async function resolvePlayerrecord(embedUrl) {
+  const code = (embedUrl.match(/playerrecord\.cfd\/e\/([A-Za-z0-9]+)/i) || [])[1] || '';
+  if (!code) return null;
+  let info = null;
+  const playUrl = 'https://embedorigin.cc/app/v1/play/' + code + '?embed=1&ref=' + encodeURIComponent(PLAYER_ORIGIN + '/e/' + code);
+  const apiLegs = [
+    () => req.get(DFETCH + encodeURIComponent(playUrl), { headers: { 'User-Agent': UA }, timeout: 20000, responseType: 'text' }),
+    () => req.get(playUrl, { headers: { 'User-Agent': UA, Referer: PLAYER_ORIGIN + '/', Origin: PLAYER_ORIGIN }, timeout: 20000, responseType: 'text' }),
+  ];
+  for (const leg of apiLegs) {
+    try {
+      const r = await leg();
+      const parsed = JSON.parse(typeof r === 'string' ? r : String((r && r.data) || ''));
+      if (parsed && (parsed.hls || parsed.mp4)) { info = parsed; break; }
+    } catch (e) { /* 下一腿 */ }
+  }
+  if (!info) return null;
+  if (info.mp4 && !info.hls) return { family: 'playerrecord', embedUrl, master: info.mp4, vars: [{ w: 0, h: 0, url: info.mp4 }], mp4: true };
+  const got = await fetchMasterVars(info.hls, PLAYER_ORIGIN + '/');
+  if (!got) return { family: 'playerrecord', embedUrl, master: info.hls, vars: [{ w: 0, h: 0, url: info.hls }] };
+  if (got.vars.length && !got.vars[0].h) got.vars[0].h = await probeSegHeight(got.vars[0].url);
+  return { family: 'playerrecord', embedUrl, master: got.master, vars: got.vars };
+}
+
+// playrecord：302 跳 vidhigh-play 播放页 → AES-CBC 加密 slug 调 /api/stream/tracking，
+// 密文在响应头 x-tracking，解密得 stream.hls 主单（主单带独立音频轨，播放交主单）。
+const VH_KEY_CHARS = ['\u{1D54A}', '\u{1D53C}', '\u{1D56E}', '\u{1D681}', '\u{1D53C}', '\u{1D683}', '\u{1D4DA}', '\u{1D4D4}', '\u{1D4E8}', '\u{1D7D9}', '\u{1D7DA}', '\u{1D7DB}'];
+const VH_SALT_CHARS = ['\u{1F510}', '\u{1F5DD}', '\u{1F511}', '\u{1F6AA}', '\u{1F6E1}', '\u{26A1}'];
+function vhKey() {
+  let e = '';
+  for (const o of VH_KEY_CHARS) e += o.codePointAt(0).toString(16);
+  e += Math.floor(Date.now() / 864e5).toString(16);
+  return e.slice(0, 32).padEnd(32, '0');
+}
+function vhIV(extra) {
+  let n = '';
+  for (const o of VH_SALT_CHARS) n += o.codePointAt(0).toString(16);
+  if (extra) n += Buffer.from(String(extra), 'utf8').toString('hex');
+  return n.length > 32 ? n.slice(0, 32) : n.padEnd(32, '0');
+}
+function vhEncrypt(text, extra) {
+  const c = crypto.createCipheriv('aes-128-cbc', Buffer.from(vhKey(), 'hex'), Buffer.from(vhIV(extra), 'hex'));
+  return Buffer.concat([c.update(String(text), 'utf8'), c.final()]).toString('hex');
+}
+function vhDecrypt(hex, extra) {
+  const d = crypto.createDecipheriv('aes-128-cbc', Buffer.from(vhKey(), 'hex'), Buffer.from(vhIV(extra), 'hex'));
+  return Buffer.concat([d.update(Buffer.from(String(hex).trim(), 'hex')), d.final()]).toString('utf8');
+}
+async function resolvePlayrecord(embedUrl) {
+  // 302 取 vidhigh slug（手动跟跳，dfetch 会丢 slug 故只走直连）
+  let slug = '';
+  try {
+    const r = await req.get(embedUrl, { headers: { 'User-Agent': UA, Referer: SITE + '/' }, timeout: 15000, responseType: 'text', maxRedirects: 0, validateStatus: () => true });
+    const loc = String((r && r.headers && (r.headers.location || r.headers.Location)) || '');
+    slug = (loc.match(/vidhigh-play\.com\/([A-Za-z0-9_-]+)/) || [])[1] || '';
+  } catch (e) { /* 落空 */ }
+  if (!slug) return null;
+  const host = 'vidhigh-play.com';
+  let master = '';
+  try {
+    const c = vhEncrypt(slug, host);
+    const r = await req.get('https://vidhigh-play.com/api/stream/tracking?c=' + c, {
+      headers: { 'User-Agent': UA, Referer: 'https://vidhigh-play.com/' + slug, Accept: 'application/json, text/plain, */*' },
+      timeout: 15000, responseType: 'text', validateStatus: () => true,
+    });
+    const xt = String((r && r.headers && (r.headers['x-tracking'] || r.headers['X-Tracking'])) || '');
+    if (!xt) return null;
+    const j = JSON.parse(vhDecrypt(xt, host));
+    master = t(j && j.stream && j.stream.hls);
+  } catch (e) { return null; }
+  if (!/^https?:\/\//i.test(master)) return null;
+  const got = await fetchMasterVars(master, 'https://vidhigh-play.com/' + slug);
+  if (!got) return { family: 'playrecord', embedUrl, master, vars: [{ w: 0, h: 0, url: master }] };
+  return { family: 'playrecord', embedUrl, master: got.master, vars: got.vars };
+}
+
+// wishfast：机房出口被域名级拦截，手机直连优先；页面若为 StreamHG 打包脚本同 recordplay 解包
+async function resolveWishfast(embedUrl) {
+  let html = '';
+  try { html = await fetchOnce(embedUrl, SITE + '/'); } catch (e) { html = ''; }
+  if (!html || html.indexOf('blocked') >= 0 && html.length < 600) {
+    try { html = await fetchOnce(DFETCH + encodeURIComponent(embedUrl), ''); } catch (e) { html = ''; }
+  }
+  if (!html) return null;
+  const direct = (html.match(/https?:\/\/[^\s"'<>\\]+\.m3u8[^\s"'<>\\]*/) || [])[0] || '';
+  if (direct) {
+    const got = await fetchMasterVars(direct, embedUrl);
+    if (got) return { family: 'wishfast', embedUrl, master: got.master, vars: got.vars };
+    return { family: 'wishfast', embedUrl, master: direct, vars: [{ w: 0, h: 0, url: direct }] };
+  }
+  const un = unpackPacker(html);
+  const lm = un.match(/var links=(\{[\s\S]*?\});/);
+  if (!lm) return null;
+  let links = null;
+  try { links = JSON.parse(lm[1]); } catch (e) { return null; }
+  for (const key of ['hls4', 'hls3', 'hls2']) {
+    const raw = links[key];
+    if (!raw) continue;
+    const master = raw.indexOf('http') === 0 ? raw : 'https://wishfast.top' + raw;
+    const got = await fetchMasterVars(master, embedUrl);
+    if (got) return { family: 'wishfast', embedUrl, master: got.master, vars: got.vars };
+  }
+  return null;
+}
+
+async function resolveEmbed(emb) {
+  if (emb.family === 'recordplay') return resolveRecordplay(emb.url);
+  if (emb.family === 'playerrecord') return resolvePlayerrecord(emb.url);
+  if (emb.family === 'playrecord') return resolvePlayrecord(emb.url);
+  if (emb.family === 'wishfast') return resolveWishfast(emb.url);
+  return null;
+}
+
+// 集 id 壳：PA:<family>|<embedUrl>|<height>，播放时现铸选档（令牌会过期）
+function shellId(family, embedUrl, h) {
+  return 'PA:' + family + '|' + embedUrl + '|' + (h || 0);
+}
+
 async function resolveDetail(durl) {
   const hit = mintCache.get(durl);
   if (hit && Date.now() - hit.ts < 120000) return hit.out;
-  const html = await fetchParsed(durl, (h) => (h.indexOf('playerrecord') >= 0 || h.indexOf('og:title') >= 0 ? h : null));
+  const html = await fetchParsed(durl, (h) => (h.indexOf('og:title') >= 0 ? h : null));
   if (!html) return null;
   const title = clean(((html.match(/og:title" content="([^"]+)"/i) || [])[1] || (html.match(/<title>([^<]+)/i) || [])[1] || 'PornAVHD'));
   const pic = absUrl((html.match(/og:image" content="([^"]+)"/i) || [])[1] || '');
-  const code = (html.match(/playerrecord\.cfd\/e\/([A-Za-z0-9]+)/i) || [])[1] || '';
   const lines = [];
-  if (code) {
-    let info = null;
-    const playUrl = 'https://embedorigin.cc/app/v1/play/' + code + '?embed=1&ref=' + encodeURIComponent(PLAYER_ORIGIN + '/e/' + code);
-    const apiLegs = [
-      () => req.get(DFETCH + encodeURIComponent(playUrl), { headers: { 'User-Agent': UA }, timeout: 20000, responseType: 'text' }),
-      () => req.get(playUrl, { headers: { 'User-Agent': UA, Referer: PLAYER_ORIGIN + '/', Origin: PLAYER_ORIGIN }, timeout: 20000, responseType: 'text' }),
-    ];
-    for (const leg of apiLegs) {
-      try {
-        const r = await leg();
-        const parsed = JSON.parse(typeof r === 'string' ? r : String((r && r.data) || ''));
-        if (parsed && (parsed.hls || parsed.mp4)) { info = parsed; break; }
-      } catch (e) { /* 下一腿 */ }
-    }
-    if (info && info.hls) {
-      const master = info.hls;
-      const vars = [];
-      try {
-        let mt = '';
-        for (const mu of [DFETCH + encodeURIComponent(master), master]) {
-          try {
-            const mr = await req.get(mu, { headers: { 'User-Agent': UA, Referer: PLAYER_ORIGIN + '/' }, timeout: 10000, responseType: 'text', validateStatus: () => true });
-            const tx = String((mr && mr.data) || '');
-            if (mr && mr.status === 200 && tx.indexOf('#EXTM3U') >= 0) { mt = tx; break; }
-          } catch (e) { /* 下一腿 */ }
-        }
-        if (mt) {
-          const ml = mt.split('\n');
-          for (let i = 0; i < ml.length; i++) {
-            const mm = ml[i].match(/RESOLUTION=(\d+)x(\d+)/i);
-            const nl = (ml[i + 1] || '').trim();
-            if (nl && nl.charAt(0) !== '#') vars.push({ h: mm ? parseInt(mm[2], 10) : 0, url: new URL(nl, master).href });
-          }
-          if (!vars.length) vars.push({ h: 0, url: master });
-        }
-      } catch (e) { /* vars 空 */ }
-      if (vars.length && !vars[0].h) vars[0].h = await probeSegHeight(vars[0].url);
-      const hi = vars.filter((v) => v.h >= 720);
-      const use = hi.length ? hi : vars.slice().sort((a, b) => b.h - a.h).slice(0, 1);
-      use.sort((a, b) => b.h - a.h);
-      for (const v of use) lines.push([v.h ? v.h + 'p' : 'HLS', 'PA:' + master + '\x00' + v.url]);
-    } else if (info && info.mp4) {
-      lines.push(['MP4', 'PA:' + info.mp4]);
-    }
+  const embeds = collectEmbeds(html);
+  for (const emb of embeds) {
+    let res = null;
+    try { res = await resolveEmbed(emb); } catch (e) { res = null; }
+    if (!res) continue;
+    const tiers = pickTiers(res.vars);
+    for (const v of tiers) lines.push([tierLabelWH(v.w, v.h), shellId(res.family, res.embedUrl, v.h)]);
+    if (lines.length) break;
   }
   const out = { title, pic, lines };
   mintCache.set(durl, { ts: Date.now(), out });
   return out;
 }
+
 function subAttachLines(lines, durl, title) {
   const vod = {
     vod_id: durl,
@@ -267,6 +439,7 @@ export default function createSpider() {
               { name: 'Twitter', value: 'twitter' },
               { name: 'FC2 PPV', value: 'fc2' },
               { name: 'MyFans', value: 'myfans' },
+              { name: '中国', value: 'chinese' },
             ] }],
             actors: [{ key: 'actor', name: '演员', value: actors.length ? actors : [{ name: 'retsu_dao', value: 'retsu_dao' }] }],
           },
@@ -285,9 +458,9 @@ export default function createSpider() {
         const durl = String(body.id || '');
         const info = await resolveDetail(durl);
         if (!info) {
-          return { list: [{ vod_id: durl, vod_name: 'PornAVHD', vod_play_from: '原页', vod_play_url: '原页$' + durl }] };
+          return { list: [{ vod_id: durl, vod_name: 'PornAVHD', vod_play_from: '', vod_play_url: '' }] };
         }
-        const lines = info.lines.length ? subAttachLines(info.lines, durl, info.title) : [['原页', durl]];
+        const lines = info.lines.length ? subAttachLines(info.lines, durl, info.title) : [];
         return {
           list: [{
             vod_id: durl,
@@ -301,16 +474,28 @@ export default function createSpider() {
       fastify.post('/play', async (reqIn) => {
         const body = (reqIn && reqIn.body) || {};
         const id = String(body.id || '');
-        const header = { 'User-Agent': UA, Referer: PLAYER_ORIGIN + '/' };
         if (id.indexOf('PA:') === 0) {
-          const rest = id.slice(3);
-          const sep = rest.indexOf('\x00');
-          const master = sep > 0 ? rest.slice(0, sep) : rest;
+          const parts = id.slice(3).split('|');
+          const family = parts[0] || '';
+          const embedUrl = parts[1] || '';
+          const wantH = parseInt(parts[2], 10) || 0;
           const subsP = subSearchAll(id).catch(() => []);
-          const res = { parse: 0, url: master, header };
-          return subAttach(res, subsP);
+          let res = null;
+          try { res = await resolveEmbed({ family, url: embedUrl }); } catch (e) { res = null; }
+          if (res) {
+            const header = { 'User-Agent': UA, Referer: family === 'playerrecord' ? PLAYER_ORIGIN + '/' : family === 'playrecord' ? 'https://vidhigh-play.com/' : embedUrl };
+            // playerrecord/playrecord 主单带独立音频轨，交主单；recordplay/wishfast 档位已混流，交档位地址
+            let url = res.master;
+            if (family !== 'playerrecord' && family !== 'playrecord' && !res.mp4) {
+              const vars = res.vars.slice().sort((a, b) => b.h - a.h);
+              const pick = vars.find((v) => v.h === wantH) || vars.find((v) => v.h <= wantH) || vars[0];
+              if (pick) url = pick.url;
+            }
+            return subAttach({ parse: 0, url, header }, subsP);
+          }
+          return { parse: 0, url: '', header: { 'User-Agent': UA } };
         }
-        return { parse: 1, url: id, header: { 'User-Agent': UA, Referer: SITE + '/' } };
+        return { parse: 0, url: '', header: { 'User-Agent': UA } };
       });
       fastify.post('/search', async (reqIn) => {
         const body = (reqIn && reqIn.body) || {};
