@@ -98,13 +98,13 @@ async function masterLines(master) {
     for (let i = 0; i < ml.length; i++) {
       const mm = ml[i].match(/RESOLUTION=(\d+)x(\d+)/i);
       const nl = (ml[i + 1] || '').trim();
-      if (nl && nl.charAt(0) !== '#') vars.push({ h: mm ? parseInt(mm[2], 10) : 0, url: new URL(nl, master).href });
+      if (nl && nl.charAt(0) !== '#') vars.push({ w: mm ? parseInt(mm[1], 10) : 0, h: mm ? parseInt(mm[2], 10) : 0, url: new URL(nl, master).href });
     }
     if (!vars.length) { lines.push(['HLS', master]); return lines; }
     const hi = vars.filter((v) => v.h >= 720);
     const use = hi.length ? hi : vars.slice().sort((a, b) => b.h - a.h).slice(0, 1);
     use.sort((a, b) => b.h - a.h);
-    for (const v of use) lines.push([v.h ? v.h + 'p' : 'HLS', v.url]);
+    for (const v of use) lines.push([v.w && v.h && v.w < v.h ? v.w + 'x' + v.h + '竖屏' : (v.h ? v.h + 'p' : 'HLS'), v.url]);
   } catch (e) { /* 主单探活失败 */ }
   return lines;
 }
