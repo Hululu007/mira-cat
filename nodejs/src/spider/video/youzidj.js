@@ -121,14 +121,26 @@ async function timedFetchText(url, headers, timeoutMs) {
   }
 }
 
-// 取页面 HTML: 框架 req 优先，fetch 兜底
+// 取页面 HTML: 直连与 dfetch 中转并行竞速（2026-12-08：手机直连加载不出内容，
+// VM 直连正常；中转实测 200）。先拿到合格 HTML 者胜；不用 setTimeout 竞速（真机不可靠）。
+const DFETCH = 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=';
+function firstOk(fns) {
+  return new Promise((res, rej) => {
+    let n = fns.length; let last = null; let done = false;
+    fns.forEach((f) => { f().then((v) => { if (!done) { done = true; res(v); } }).catch((e) => { last = e; if (--n === 0 && !done) rej(last); }); });
+  });
+}
 async function getHtml(url) {
   const headers = { 'User-Agent': UA, 'Referer': REFERER, 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' };
+  const leg = async (u) => {
+    const { data, status } = await req.get(u, { headers, timeout: 12000 });
+    const text = typeof data === 'string' ? data : '';
+    if (status === 200 && text.length > 1000 && text.indexOf('Just a moment') < 0) return text;
+    throw new Error('bad html ' + status);
+  };
   try {
-    const { data, status } = await req.get(url, { headers, timeout: 12000 });
-    if (status === 200 && typeof data === 'string' && data) return data;
-  } catch (e) { /* 换 fetch */ }
-  return timedFetchText(url, headers, 12000);
+    return await firstOk([() => leg(url), () => leg(DFETCH + encodeURIComponent(url))]);
+  } catch (e) { return ''; }
 }
 
 // ---------- 列表解析 ----------
@@ -329,15 +341,8 @@ async function play(reqIn) {
   // 分片代理（duanju91-fetch 同款），播放器只向 Worker 要流。
   // Worker 存活探针：根路径回版本字样才走 Worker，否则嗅探兜底
   // （Worker 未部署前行为与现在一致）。
-  let workerOk = false;
-  try {
-    const probe = await req.get(YZ_FETCH + '/', { headers: { 'User-Agent': UA }, timeout: 5000 });
-    const txt = probe && probe.data != null ? String(probe.data) : '';
-    workerOk = txt.indexOf('youzidj fetch ok') >= 0;
-  } catch (e) { workerOk = false; }
-  if (!workerOk) {
-    return { parse: 1, jx: 0, url: epUrl, header: { 'User-Agent': UA, 'Referer': REFERER } };
-  }
+  // 2026-12-08：去掉 Worker 存活探针门控（探针本身多一个失败点，
+  // 探不过就落嗅探等于播不了）；Worker 链 VM 实测主单/分片全通，直接给 Worker 地址。
   return {
     parse: 0,
     url: YZ_FETCH + '/play.m3u8?videoId=' + encodeURIComponent(videoId) + '&ep=' + encodeURIComponent(epUrl),
