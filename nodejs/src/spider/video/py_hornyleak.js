@@ -97,7 +97,7 @@ function parseTax(html, kind) {
       if (seen[m[1]]) continue;
       seen[m[1]] = true;
       const name = clean(m[2]).replace(/\s*\d+$/, '');
-      out.push({ name: name || m[1], value: m[1] });
+      out.push({ n: name || m[1], v: m[1] });
     }
     return out;
   }
@@ -106,16 +106,16 @@ function parseTax(html, kind) {
   while ((m = re.exec(html)) !== null) {
     if (seen[m[1]]) continue;
     seen[m[1]] = true;
-    out.push({ name: clean(m[2]) || m[1], value: m[1] });
+    out.push({ n: clean(m[2]) || m[1], v: m[1] });
   }
   return out;
 }
 const TAX_PAGES = { cats: 1, tags: 1, models: 12 };
 const TAX_BASE = { cats: SITE + '/categories/', tags: SITE + '/tags/', models: SITE + '/models/' };
 const TAX_SNAP = {
-  cats: SNAP_CATS.map((p) => ({ name: p[1], value: p[0] })),
-  tags: SNAP_TAGS.map((p) => ({ name: p[1], value: p[0] })),
-  models: SNAP_MODELS.map((p) => ({ name: p[1], value: p[0] })),
+  cats: SNAP_CATS.map((p) => ({ n: p[1], v: p[0] })),
+  tags: SNAP_TAGS.map((p) => ({ n: p[1], v: p[0] })),
+  models: SNAP_MODELS.map((p) => ({ n: p[1], v: p[0] })),
 };
 let taxCache = {};
 let taxRefreshing = {};
@@ -130,7 +130,7 @@ async function harvestTaxonomy(kind) {
   const seen = {};
   const results = await Promise.all(jobs);
   for (const terms of results) {
-    for (const it of terms || []) { if (seen[it.value]) continue; seen[it.value] = true; all.push(it); }
+    for (const it of terms || []) { if (seen[it.v]) continue; seen[it.v] = true; all.push(it); }
   }
   return all.slice(0, 320);
 }
@@ -146,11 +146,15 @@ function taxonomyFor(kind) {
   if (!hit || Date.now() - hit.ts > 600000) refreshTaxonomy(kind);
   return hit && hit.data && hit.data.length ? hit.data : TAX_SNAP[kind];
 }
+function fv(x) { if (x && typeof x === 'object') return t(x.v || x.value || ''); return t(x); }
 function listUrl(id, page, filters) {
   const p = page > 1 ? page + '/' : '';
-  if (id === 'cats') return t(filters.cat) ? SITE + '/categories/' + t(filters.cat) + '/' + p : SITE + '/latest-updates/' + p;
-  if (id === 'models') return t(filters.model) ? SITE + '/models/' + t(filters.model) + '/' + p : SITE + '/latest-updates/' + p;
-  if (id === 'tags') return t(filters.tag) ? SITE + '/tags/' + t(filters.tag) + '/' + p : SITE + '/latest-updates/' + p;
+  if (id === 'cats') return fv(filters.cat) ? SITE + '/categories/' + fv(filters.cat) + '/' + p : SITE + '/latest-updates/' + p;
+  if (id === 'models') return SITE + '/models/' + (fv(filters.model) || 'comatozze-porn') + '/' + p;
+  if (id === 'tags') return fv(filters.tag) ? SITE + '/tags/' + fv(filters.tag) + '/' + p : SITE + '/latest-updates/' + p;
+  if (id === 'hot_today') return SITE + '/most-popular/' + p + '?sort_by=video_viewed_today';
+  if (id === 'hot_week') return SITE + '/most-popular/' + p + '?sort_by=video_viewed_week';
+  if (id === 'hot_month') return SITE + '/most-popular/' + p + '?sort_by=video_viewed_month';
   if (id === 'popular') return SITE + '/most-popular/' + p;
   if (id === 'toprated') return SITE + '/top-rated/' + p;
   return SITE + '/latest-updates/' + p;
@@ -163,13 +167,13 @@ function parseMasterLines(mt, master) {
   for (let i = 0; i < ml.length; i++) {
     const mm = ml[i].match(/RESOLUTION=(\d+)x(\d+)/i);
     const nl = (ml[i + 1] || '').trim();
-    if (nl && nl.charAt(0) !== '#') vars.push({ h: mm ? parseInt(mm[2], 10) : 0, url: new URL(nl, master).href });
+    if (nl && nl.charAt(0) !== '#') vars.push({ w: mm ? parseInt(mm[1], 10) : 0, h: mm ? parseInt(mm[2], 10) : 0, url: new URL(nl, master).href });
   }
   if (vars.length) {
     const hi = vars.filter((v) => v.h >= 720);
     const use = hi.length ? hi : vars.slice().sort((a, b) => b.h - a.h).slice(0, 1);
     use.sort((a, b) => b.h - a.h);
-    return use.map((v) => [v.h ? v.h + 'p' : 'HLS', v.url]);
+    return use.map((v) => [v.w && v.h && v.w < v.h ? v.w + 'x' + v.h + '竖屏' : (v.h ? v.h + 'p' : 'HLS'), v.url]);
   }
   return [['HLS', master]];
 }
@@ -228,6 +232,9 @@ export default function createSpider() {
         return {
           class: [
             { type_id: 'latest', type_name: '最新' },
+            { type_id: 'hot_today', type_name: '今日热门' },
+            { type_id: 'hot_week', type_name: '本周热门' },
+            { type_id: 'hot_month', type_name: '本月热门' },
             { type_id: 'popular', type_name: '热门' },
             { type_id: 'toprated', type_name: '高分' },
             { type_id: 'cats', type_name: '分类' },
@@ -254,9 +261,9 @@ export default function createSpider() {
         const durl = String(body.id || '');
         const info = await resolveDetail(durl);
         if (!info) {
-          return { list: [{ vod_id: durl, vod_name: 'HornyLeak', vod_play_from: '站内播放', vod_play_url: '站内播放$' + durl }] };
+          return { list: [{ vod_id: durl, vod_name: 'HornyLeak', vod_play_from: '', vod_play_url: '' }] };
         }
-        const lines = info.lines.length ? info.lines : [['站内播放', info.embedUrl || durl]];
+        const lines = info.lines;
         return {
           list: [{
             vod_id: durl,
@@ -272,7 +279,11 @@ export default function createSpider() {
         const id = String(body.id || '');
         const header = { 'User-Agent': UA, Referer: 'https://hdplayer.gives/' };
         if (/\.m3u8|\.mp4|\/list\/|\/m3u\//.test(id)) return { parse: 0, url: id, header };
-        return { parse: 1, url: id, header };
+        if (/\/video\/\d+\//.test(id)) {
+          const info = await resolveDetail(id);
+          if (info && info.lines.length) return { parse: 0, url: info.lines[0][1], header };
+        }
+        return { parse: 0, url: id, header };
       });
       fastify.post('/search', async (reqIn) => {
         const body = (reqIn && reqIn.body) || {};
