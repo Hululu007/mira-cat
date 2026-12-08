@@ -103,7 +103,47 @@ function listPath(id, page, filters) {
   if (id === 'fourk') return '/s/4k/' + p;
   return '/new_videos/' + p;
 }
-function parseStreamData(html) {
+async function probeTkhd(url, referer) {
+  const scan = (b) => {
+    let best = null;
+    for (let i = 0; i + 8 < b.length; i++) {
+      if (b[i] === 0x74 && b[i + 1] === 0x6b && b[i + 2] === 0x68 && b[i + 3] === 0x64) {
+        const ver = b[i + 4];
+        const wOff = ver === 1 ? i + 4 + 88 : i + 4 + 76;
+        if (wOff + 8 <= b.length) {
+          const w = ((b[wOff] << 24) | (b[wOff + 1] << 16) | (b[wOff + 2] << 8) | b[wOff + 3]) / 65536;
+          const h = ((b[wOff + 4] << 24) | (b[wOff + 5] << 16) | (b[wOff + 6] << 8) | b[wOff + 7]) / 65536;
+          if (w > 0 && h > 0 && h < 5000 && w < 8000) { const hh = Math.round(h); if (!best || hh > best.h) best = { w: Math.round(w), h: hh }; }
+        }
+      }
+    }
+    return best;
+  };
+  try {
+    const r = await req.get(url, { headers: { 'User-Agent': UA, Referer: referer, Range: 'bytes=0-262143' }, timeout: 10000, responseType: 'arraybuffer', validateStatus: () => true });
+    if (r && (r.status === 200 || r.status === 206)) { const d = scan(new Uint8Array(r.data)); if (d) return d; }
+    const r2 = await req.get(url, { headers: { 'User-Agent': UA, Referer: referer, Range: 'bytes=0-1048575' }, timeout: 10000, responseType: 'arraybuffer', validateStatus: () => true });
+    if (r2 && (r2.status === 200 || r2.status === 206)) return scan(new Uint8Array(r2.data));
+    return null;
+  } catch (e) { return null; }
+}
+function tierLabelWH(w, h) { if (w && h && w < h) return w + 'x' + h + '竖屏'; return h ? h + 'p' : 'HLS'; }
+async function relabelTiers(use, referer) {
+  await Promise.all(use.map(async (x) => {
+    try {
+      if (/\.mp4(\?|$)/i.test(x.url)) {
+        const dims = await probeTkhd(x.url, referer);
+        if (dims) x.label = tierLabelWH(dims.w, dims.h);
+      } else if (/\.m3u8(\?|$)/i.test(x.url)) {
+        const r = await req.get(x.url, { headers: { 'User-Agent': UA, Referer: referer }, timeout: 10000, responseType: 'text', validateStatus: () => true });
+        const mt = String((r && r.data) || '');
+        const res = [...mt.matchAll(/RESOLUTION=(\d+)x(\d+)/gi)];
+        if (res.length === 1) x.label = tierLabelWH(parseInt(res[0][1], 10), parseInt(res[0][2], 10));
+      }
+    } catch (e) { /* 探不到保留站方标 */ }
+  }));
+}
+async function parseStreamData(html, referer) {
   const lines = [];
   const dm = html.match(/stream_data\s*=\s*(\{[\s\S]*?\})\s*;/);
   if (dm) {
@@ -120,9 +160,10 @@ function parseStreamData(html) {
       const hi = tiers.filter((x) => x.h >= 720);
       const use = hi.length ? hi : tiers.slice().sort((a, b) => b.h - a.h).slice(0, 1);
       use.sort((a, b) => b.h - a.h);
+      await relabelTiers(use, referer);
       for (const x of use) lines.push([x.label, x.url]);
       const hls = tiers.find((x) => x.label === 'HLS');
-      if (hls && !lines.some((l) => l[1] === hls.url)) lines.push(['HLS', hls.url]);
+      if (hls && !lines.some((l) => l[1] === hls.url)) { await relabelTiers([hls], referer); lines.push([hls.label, hls.url]); }
     } catch (e) { /* 落到 stream_url */ }
   }
   if (!lines.length) {
@@ -136,6 +177,7 @@ function parseStreamData(html) {
     const hi = tiers.filter((x) => x.h >= 720);
     const use = hi.length ? hi : tiers.slice().sort((a, b) => b.h - a.h).slice(0, 1);
     use.sort((a, b) => b.h - a.h);
+    await relabelTiers(use, referer);
     for (const x of use) lines.push([x.label, x.url]);
   }
   return lines;
@@ -151,7 +193,7 @@ async function streamkeyLines(key, durl) {
   for (const tr of tries) {
     try {
       const txt = await tr();
-      const lines = parseStreamData(txt);
+      const lines = await parseStreamData(txt, durl);
       if (lines.length) return lines;
     } catch (e) { /* 下一腿 */ }
   }
@@ -166,7 +208,7 @@ async function resolveDetail(durl) {
   if (!html) return null;
   const title = clean((html.match(/<h1[^>]*>([^<]+)</i) || [])[1] || (html.match(/og:title" content="([^"]+)"/i) || [])[1] || 'SpankBang');
   const pic = (html.match(/og:image" content="([^"]+)"/i) || [])[1] || '';
-  let lines = parseStreamData(html);
+  let lines = await parseStreamData(html, durl);
   if (!lines.length) {
     const key = (html.match(/data-streamkey="([^"]+)"/) || [])[1] || '';
     if (key) lines = await streamkeyLines(key, durl);
@@ -176,7 +218,7 @@ async function resolveDetail(durl) {
     const codeM = path.match(/^\/([a-z0-9]+)\/video\//i);
     if (codeM) {
       const ehtml = await fetchParsed('/' + codeM[1] + '/embed/', (h) => (h.indexOf('stream_data') >= 0 || h.indexOf('stream_url_') >= 0 ? h : null));
-      if (ehtml) lines = parseStreamData(ehtml);
+      if (ehtml) lines = await parseStreamData(ehtml, durl);
     }
   }
   const out = { title, pic, lines };
