@@ -365,7 +365,12 @@ async function doodLines(embedUrl) {
       if (j && j.ok && j.mp4) mp4 = j.mp4;
     } catch (e) { /* 落空 */ }
   }
-  if (!mp4) return [];
+  if (!mp4) {
+    // 2026-12-08: Dood 全线真人验证；落中转真浏览器现解流（doodplay），详情先热身。
+    const playUrl = 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?mode=doodplay&u=' + enc(embedUrl) + '&r=' + enc(ZH + '/');
+    try { req.get('https://f4-sess-acme-a76e1.vercel.app/api/dfetch?mode=dood2&u=' + enc(embedUrl) + '&r=' + enc(ZH + '/'), { headers: { 'User-Agent': UA }, timeout: 55000, responseType: 'text', validateStatus: () => true }).catch(() => {}); } catch (e) {}
+    return [{ label: 'Dood', url: playUrl, referer: 'https://f4-sess-acme-a76e1.vercel.app/', h: 0 }];
+  }
   const h = await probeTkhd(mp4, embedUrl);
   return [{ label: h ? h + 'p' : 'Dood', url: mp4, referer: embedUrl, h }];
 }
@@ -403,11 +408,8 @@ async function resolveEmbedLines(html) {
 
 
 async function probeTkhd(url, referer) {
-  try {
-    const r = await req.get(url, { headers: { 'User-Agent': UA, Referer: referer, Range: 'bytes=0-262143' }, timeout: 10000, responseType: 'arraybuffer', validateStatus: () => true });
-    if (!r || (r.status !== 200 && r.status !== 206)) return 0;
-    const b = new Uint8Array(r.data);
-    let best = 0;
+  const scan = (b) => {
+    let best = null;
     for (let i = 0; i + 8 < b.length; i++) {
       if (b[i] === 0x74 && b[i + 1] === 0x6b && b[i + 2] === 0x68 && b[i + 3] === 0x64) {
         const ver = b[i + 4];
@@ -415,12 +417,19 @@ async function probeTkhd(url, referer) {
         if (wOff + 8 <= b.length) {
           const w = ((b[wOff] << 24) | (b[wOff + 1] << 16) | (b[wOff + 2] << 8) | b[wOff + 3]) / 65536;
           const h = ((b[wOff + 4] << 24) | (b[wOff + 5] << 16) | (b[wOff + 6] << 8) | b[wOff + 7]) / 65536;
-          if (w > 0 && h > 0 && h < 5000) best = Math.max(best, Math.round(h));
+          if (w > 0 && h > 0 && h < 5000 && w < 8000) { const hh = Math.round(h); if (!best || hh > best.h) best = { w: Math.round(w), h: hh }; }
         }
       }
     }
     return best;
-  } catch (e) { return 0; }
+  };
+  try {
+    const r = await req.get(url, { headers: { 'User-Agent': UA, Referer: referer, Range: 'bytes=0-262143' }, timeout: 10000, responseType: 'arraybuffer', validateStatus: () => true });
+    if (r && (r.status === 200 || r.status === 206)) { const d = scan(new Uint8Array(r.data)); if (d) return d; }
+    const r2 = await req.get(url, { headers: { 'User-Agent': UA, Referer: referer, Range: 'bytes=0-1048575' }, timeout: 10000, responseType: 'arraybuffer', validateStatus: () => true });
+    if (r2 && (r2.status === 200 || r2.status === 206)) return scan(new Uint8Array(r2.data));
+    return null;
+  } catch (e) { return null; }
 }
 async function detail(reqIn) {
   const ids = Array.isArray(reqIn?.body?.id) ? reqIn.body.id : [reqIn?.body?.id];
@@ -463,9 +472,9 @@ async function detail(reqIn) {
         seenFile[fn] = true;
         const pm = u.match(/_(\d{3,4})p\.mp4/i);
         const fileH = pm ? parseInt(pm[1], 10) : 0;
-        const realH = await probeTkhd(u, url);
-        const h = realH || fileH;
-        const label = h ? h + 'p' : (textLabels[fn] || '原画');
+        const dims = await probeTkhd(u, url);
+        const h = dims ? dims.h : fileH;
+        const label = dims ? tierLabelWH(dims.w, dims.h) : (h ? h + 'p' : (textLabels[fn] || '原画'));
         rawLines.push([label, u, h]);
       }
       const hi = rawLines.filter((l) => l[2] >= 720);
@@ -514,9 +523,9 @@ async function resolveRawLines(url) {
     if (seenFile[fn]) continue;
     seenFile[fn] = true;
     const pm = u.match(/_(\d{3,4})p\.mp4/i);
-    const realH = await probeTkhd(u, url);
-    const h = realH || (pm ? parseInt(pm[1], 10) : 0);
-    out.push([h ? h + 'p' : '原画', u, h]);
+    const dims = await probeTkhd(u, url);
+    const h = dims ? dims.h : (pm ? parseInt(pm[1], 10) : 0);
+    out.push([dims ? tierLabelWH(dims.w, dims.h) : (h ? h + 'p' : '原画'), u, h]);
   }
   const hi = out.filter((l) => l[2] >= 720);
   const kept = hi.length ? hi : out.slice().sort((a, b) => b[2] - a[2]).slice(0, 1);
