@@ -58,14 +58,32 @@ let ageCookie = 'YES_Eighteen=IamOverEighteenYearsOld';
 
 // 7 个顶级分类（list = 列表页 slug；filter = 该分类挂的筛选卡片键）
 const SECTIONS = [
+  { type_id: 'latest', type_name: '最新', list: 'latest', filter: '' },
+  { type_id: 'reducing-mosaic', type_name: '無碼破解', list: 'reducing-mosaic', filter: '' },
+  { type_id: 'g-ju-pp', type_name: '巨尻', list: 'censored', genre: '50|巨尻', filter: '' },
+  { type_id: 'g-da-pp', type_name: '大屁股', list: 'censored', genre: '137|屁股', filter: '' },
+  { type_id: 'g-ju-ru', type_name: '巨乳', list: 'censored', genre: '127|巨乳', filter: '' },
+  { type_id: 'g-nakadashi', type_name: '中出', list: 'censored', genre: '142|中出', filter: '' },
+  { type_id: 'g-jukujo', type_name: '熟女', list: 'censored', genre: '130|熟女', filter: '' },
+  { type_id: 'g-hitozuma', type_name: '人妻', list: 'censored', genre: '72|人妻', filter: '' },
   { type_id: 'chinese', type_name: '中文字幕', list: 'chinese', filter: 'genre' },
   { type_id: 'censored', type_name: '有碼AV', list: 'censored', filter: 'genre' },
   { type_id: 'uncensored', type_name: '無碼AV', list: 'uncensored', filter: 'maker' },
   { type_id: 'amateurjav', type_name: '素人AV', list: 'amateurjav', filter: 'amgenre' },
-  { type_id: 'reducing-mosaic', type_name: '無碼破解', list: 'reducing-mosaic', filter: '' },
   { type_id: 'animation', type_name: 'H動畫', list: 'animation', filter: 'anim' },
   { type_id: 'dt', type_name: '國產自拍', list: 'dt', filter: '' },
 ];
+
+// 最新：站方每日更新页 /zh/content_news/all/<日期>.html，第 N 页 = 今天-(N-1) 天（UTC+8 日期）
+let newsBaseOffset = null;
+let newsBaseAt = 0;
+function newsUrl(page) {
+  const d = new Date(Date.now() + 8 * 3600 * 1000 - (page - 1) * 86400 * 1000);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  return '/zh/content_news/all/' + y + '-' + m + '-' + dd + '.html';
+}
 
 // H動畫 3 个子区（各有独立 _list 页；作 animation 分类的筛选卡片）
 const ANIM_FILTER = [
@@ -1454,7 +1472,7 @@ async function home(reqIn) {
     amateurjav: [{ key: 'sub', name: '題材', value: AM_GENRE_FILTER }],
     animation: [{ key: 'sub', name: '動畫', value: ANIM_FILTER }],
   };
-  const html = await getHtml(SITE + sectionListUrl('chinese', 1));
+  const html = await getHtml(SITE + newsUrl(1));
   const list = html ? parsePosts(html) : [];
   return { class: cls, filters, list };
 }
@@ -1467,6 +1485,38 @@ async function category(reqIn) {
   const sub = t(extend.sub || '');
   const sec = SECTIONS.find((s) => s.type_id === tid) || SECTIONS[0];
   let path = '';
+  if (tid === 'latest') {
+    // 先定基准日：今天有更新用今天，否则退到昨天；第 N 页 = 基准日-(N-1) 天，避免 p1 回退与 p2 撞页
+    if (newsBaseOffset === null || Date.now() - newsBaseAt > 1800000) {
+      // 站方对未来日期回落到最近一天的内容，须比对首条 id 判断基准日
+      newsBaseOffset = 0;
+      const hToday = await getHtml(SITE + newsUrl(1));
+      const lToday = hToday ? parsePosts(hToday) : [];
+      if (!lToday.length) newsBaseOffset = 1;
+      else {
+        const hY = await getHtml(SITE + newsUrl(2));
+        const lY = hY ? parsePosts(hY) : [];
+        if (lY.length && lY[0].vod_id === lToday[0].vod_id) newsBaseOffset = 1;
+      }
+      newsBaseAt = Date.now();
+    }
+    path = newsUrl(page + newsBaseOffset);
+    const url0 = SITE + path;
+    const html0 = await getHtml(url0);
+    if (!html0) return { page, pagecount: page, limit: 24, total: 0, list: [] };
+    const list0 = parsePosts(html0);
+    return { page, pagecount: Math.max(page + 1, 30), limit: list0.length || 24, total: list0.length, list: list0 };
+  }
+  if (sec.genre && !sub) {
+    const bar0 = sec.genre.indexOf('|');
+    path = genreUrl(sec.list, sec.genre.slice(0, bar0), sec.genre.slice(bar0 + 1), page);
+    const urlG = SITE + path;
+    const htmlG = await getHtml(urlG);
+    if (!htmlG) return { page, pagecount: page, limit: 24, total: 0, list: [] };
+    const listG = parsePosts(htmlG);
+    const pcG = parsePagecount(htmlG, urlG);
+    return { page, pagecount: Math.max(pcG, page), limit: listG.length || 24, total: listG.length, list: listG };
+  }
   if (tid === 'animation' && sub) {
     // 動畫子区筛选：值即列表 slug（animation / CensoredAnimation / UncensoredAnimation / tdAnimation）
     path = sectionListUrl(sub, page);
