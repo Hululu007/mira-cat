@@ -101,6 +101,18 @@ function parseCards(html, host) {
   }
   return list;
 }
+// 2026-12-08 实测：列表 HTML 路由全出口被拦（手机直连 403、真浏览器 "Your request was blocked"、
+// 四中转 CF 挑战），但 .party 的 /<code>/embed/ 路由可达；无效代码的 embed 页渲染 46 条相关列表，
+// 用它作默认列表的并行兜底（与真实列表同跑，真实列表优先，不增加总耗时）。
+async function fetchListWithEmbed(path, allowEmbed) {
+  if (!allowEmbed) return fetchParsed(path, parseCards);
+  const [real, emb] = await Promise.all([
+    fetchParsed(path, parseCards),
+    fetchParsed('/test/embed/', parseCards),
+  ]);
+  if (real && real.length) return real;
+  return emb;
+}
 function listPath(id, page, filters) {
   const p = page > 1 ? page + '/' : '';
   if (id === 'cats') return '/s/' + (t(filters.tag) || 'japanese+uncensored') + '/' + p;
@@ -197,8 +209,8 @@ async function streamkeyLines(key, durl) {
   const body = 'id=' + encodeURIComponent(key) + '&data=0';
   const heads = { 'User-Agent': UA, Referer: durl, 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/x-www-form-urlencoded' };
   const tries = [
-    async () => { const r = await req.post('https://spankbang.com/api/videos/stream', body, { headers: heads, timeout: 15000, responseType: 'text' }); return String((r && r.data) || ''); },
     async () => { const r = await req.post('https://spankbang.party/api/videos/stream', body, { headers: heads, timeout: 15000, responseType: 'text' }); return String((r && r.data) || ''); },
+    async () => { const r = await req.post('https://spankbang.com/api/videos/stream', body, { headers: heads, timeout: 15000, responseType: 'text' }); return String((r && r.data) || ''); },
     async () => { const r = await req.post(DFETCH + encodeURIComponent('https://spankbang.com/api/videos/stream'), body, { headers: heads, timeout: 15000, responseType: 'text' }); return String((r && r.data) || ''); },
   ];
   for (const tr of tries) {
@@ -215,7 +227,14 @@ async function resolveDetail(durl) {
   const hit = mintCache.get(durl);
   if (hit && Date.now() - hit.ts < 120000) return hit.out;
   const path = durl.replace(/^https?:\/\/[^/]+/, '');
-  const html = await fetchParsed(path, (h) => (h.indexOf('stream_data') >= 0 || h.indexOf('stream_url_') >= 0 || h.indexOf('data-streamkey') >= 0 ? h : null));
+  let html = await fetchParsed(path, (h) => (h.indexOf('stream_data') >= 0 || h.indexOf('stream_url_') >= 0 || h.indexOf('data-streamkey') >= 0 ? h : null));
+  if (!html) {
+    // 详情页属 HTML 路由、与列表同被拦；embed 路由实测可达，详情取不到时直接走 embed
+    const codeM0 = path.match(/^\/([a-z0-9]+)\/video\//i);
+    if (codeM0) {
+      html = await fetchParsed('/' + codeM0[1] + '/embed/', (h) => (h.indexOf('stream_data') >= 0 || h.indexOf('stream_url_') >= 0 || h.indexOf('data-streamkey') >= 0 || h.indexOf('Embed Player') >= 0 || h.indexOf('Video Player') >= 0 ? h : null));
+    }
+  }
   if (!html) return null;
   const title = clean((html.match(/<h1[^>]*>([^<]+)</i) || [])[1] || (html.match(/og:title" content="([^"]+)"/i) || [])[1] || 'SpankBang');
   const pic = (html.match(/og:image" content="([^"]+)"/i) || [])[1] || '';
@@ -269,7 +288,7 @@ export default function createSpider() {
         const filters = body.filters || body.extend || {};
         const id = String(body.id || 'latest');
         const page = Math.max(1, parseInt(body.page, 10) || 1);
-        const list = await fetchParsed(listPath(id, page, filters), parseCards);
+        const list = await fetchListWithEmbed(listPath(id, page, filters), page === 1 && (id === 'latest' || id === 'popular' || id === 'trending'));
         if (!list || !list.length) {
           return { page, pagecount: page, limit: 40, total: 1, list: [{ vod_id: 'diag', vod_name: '诊断（全腿失败，截图发我）', vod_pic: '', vod_remarks: lastDiag }] };
         }
