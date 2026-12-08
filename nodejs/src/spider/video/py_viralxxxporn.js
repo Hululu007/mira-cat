@@ -13,12 +13,26 @@ const ZH = SITE + '/zh';
 const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
 const DFETCH = 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=';
 
+// 2026-12-08 二修（用户令多加分类）：新增 今日/本周/本月热门（sort_by 周期排序）与 标签 分类
+// （下表 30 个标签逐个实测出列表；amateur/pov/sex-tape/nude 404、blowjob/stockings 无内容未收）。
+const TAG_CARDS = [
+  ['onlyfans', 'OnlyFans'], ['asian', '亚洲'], ['bbc', 'BBC'], ['blonde', '金发'], ['milf', 'MILF'],
+  ['pawg', 'PAWG'], ['anal', '肛交'], ['creampie', '中出'], ['lesbian', '女同'], ['threesome', '三人行'],
+  ['homemade', '自拍'], ['webcam', '直播'], ['latina', '拉丁'], ['ebony', '黑人'], ['petite', '娇小'],
+  ['curvy', '丰满'], ['redhead', '红发'], ['brunette', '黑发'], ['cosplay', 'Cosplay'], ['lingerie', '内衣'],
+  ['bdsm', 'BDSM'], ['squirt', '潮吹'], ['cumshot', '射精'], ['public', '公共'], ['leaked', '泄漏'],
+  ['chaturbate', 'Chaturbate'], ['bikini', '比基尼'], ['tiktok', 'TikTok'], ['viral', 'Viral'], ['voyeur', '偷窥'],
+];
 const CATS = [
   ['latest', '最新更新'],
+  ['hot_today', '今日热门'],
+  ['hot_week', '本周热门'],
+  ['hot_month', '本月热门'],
   ['popular', '热门'],
   ['toprated', '高分'],
   ['cats', '分类'],
   ['models', '模特'],
+  ['tags', '标签'],
 ];
 
 function t(v) { return String(v == null ? '' : v).trim(); }
@@ -155,21 +169,27 @@ async function home(reqIn) {
   const filters = {};
   if (f.cats.length) filters.cats = [{ key: 'cat', name: '分类', value: [{ n: '全部', v: '' }].concat(f.cats.map((c) => ({ n: c.name, v: c.value }))) }];
   if (f.models.length) filters.models = [{ key: 'model', name: '模特', value: [{ n: '全部', v: '' }].concat(f.models.map((c) => ({ n: c.name, v: c.value }))) }];
+  filters.tags = [{ key: 'tag', name: '标签', value: TAG_CARDS.map(([v, n]) => ({ n, v })) }];
   return { class: classes, filters };
 }
 
+function fv(x) { if (x && typeof x === 'object') return t(x.v || x.value || ''); return t(x); }
 function listUrl(tid, page, filters) {
   const p = page > 1 ? page + '/' : '';
+  if (tid === 'hot_today') return ZH + '/most-popular/' + p + '?sort_by=video_viewed_today';
+  if (tid === 'hot_week') return ZH + '/most-popular/' + p + '?sort_by=video_viewed_week';
+  if (tid === 'hot_month') return ZH + '/most-popular/' + p + '?sort_by=video_viewed_month';
   if (tid === 'popular') return ZH + '/most-popular/' + p;
   if (tid === 'toprated') return ZH + '/top-rated/' + p;
   if (tid === 'cats') {
-    const v = t(filters.cat);
+    const v = fv(filters.cat);
     return v ? ZH + '/categories/' + v + '/' + p : ZH + '/latest-updates/' + p;
   }
   if (tid === 'models') {
-    const v = t(filters.model);
+    const v = fv(filters.model);
     return v ? ZH + '/models/' + v + '/' + p : ZH + '/most-popular/' + p;
   }
+  if (tid === 'tags') return ZH + '/tags/' + (fv(filters.tag) || 'onlyfans') + '/' + p;
   return ZH + '/latest-updates/' + p;
 }
 
@@ -268,7 +288,7 @@ async function detail(reqIn) {
     if (!/^https?:\/\//i.test(url)) url = absUrl(url);
     const { html, parsed } = await fetchParsed(url, (h) => (h.includes('video_url') ? h : null));
     if (!html || !parsed) {
-      list.push({ vod_id: url, vod_name: 'ViralXXXPorn', vod_play_from: '原页', vod_play_url: '原页$' + url });
+      list.push({ vod_id: url, vod_name: 'ViralXXXPorn', vod_play_from: '', vod_play_url: '' });
       continue;
     }
     const name = clean(fvVal(html, 'video_title')) || clean((html.match(/<title>([^<]+)/i) || [])[1] || 'ViralXXXPorn');
@@ -298,7 +318,7 @@ async function detail(reqIn) {
     kept.sort((a, b) => b[2] - a[2]);
     lines.length = 0;
     for (const l of kept) lines.push([l[0], 'KVS:' + url + '@@' + l[0]]);
-    if (!lines.length) lines.push(['原页', url]);
+    
     list.push({
       vod_id: url,
       vod_name: name || 'ViralXXXPorn',
