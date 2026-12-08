@@ -10,7 +10,7 @@ const SITE = 'https://supjav.xxx';
 const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
 
 const CATS = [
-  ['latest', '最新', '/'],
+  ['latest', '最新', '/new-releases'],
   ['popular', '热门', '/popular'],
   ['uncensored-leaked', '无码流出', '/category/uncensored-leaked'],
   ['big-ass', '大屁股', '/category/big-ass'],
@@ -109,10 +109,14 @@ function parsePagecount(html, page, listLen) {
   return listLen >= 24 ? page + 1 : page;
 }
 
-async function buildList(url, page) {
+async function buildList(url, page, sortByDate) {
   const html = await getHtml(url);
   if (!html) return { page, pagecount: page, list: [] };
   const list = parseCards(html);
+  if (sortByDate) {
+    // 最新按封面日期由新到旧（站方 /new-releases 本身即日期序，此处稳排兜底）
+    list.sort((a, b) => String(b.vod_remarks || '').localeCompare(String(a.vod_remarks || '')));
+  }
   return { page, pagecount: parsePagecount(html, page, list.length), list };
 }
 
@@ -122,14 +126,14 @@ async function home() {
   const cls = CATS.map(c => ({ type_id: c[0], type_name: c[1] }));
   let list = [];
   try {
-    const html = await getHtml(SITE + '/');
+    const html = await getHtml(SITE + '/new-releases');
     list = parseCards(html).slice(0, 30);
   } catch (e) { list = []; }
   return { class: cls, list };
 }
 
 async function homeVod() {
-  const html = await getHtml(SITE + '/');
+  const html = await getHtml(SITE + '/new-releases');
   return { list: parseCards(html).slice(0, 30) };
 }
 
@@ -140,7 +144,7 @@ async function category(reqIn) {
   const cat = CATS.find(c => c[0] === tid) || CATS[0];
   const joiner = cat[2].includes('?') ? '&page=' : '?page=';
   const url = SITE + cat[2] + (page > 1 ? joiner + page : '');
-  return buildList(url, page);
+  return buildList(url, page, tid === 'latest');
 }
 
 async function search(reqIn) {
