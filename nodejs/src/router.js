@@ -84,7 +84,6 @@ import qimao from './spider/video/py_7mao.js';
 import mogu from './spider/video/py_mogu.js';
 import lissav from './spider/video/py_lissav.js';
 import siguaspw from './spider/video/py_siguaspw.js';
-import py_saucesenpai from './spider/video/py_saucesenpai.js';
 import py_pornavhd from './spider/video/py_pornavhd.js';
 import py_bestjavporn from './spider/video/py_bestjavporn.js';
 import py_javhdporn from './spider/video/py_javhdporn.js';
@@ -140,7 +139,6 @@ import tinyav from './spider/video/tinyav.js';
 import javxxx from './spider/video/py_javxxx.js';
 import viralxxxporn from './spider/video/py_viralxxxporn.js';
 import thothd from './spider/video/py_thothd.js';
-import camgirlfap from './spider/video/py_camgirlfap.js';
 import x1hub from './spider/video/py_x1hub.js';
 import py_xhamster from './spider/video/py_xhamster.js';
 
@@ -182,7 +180,6 @@ const spiders = [
     bigbuttshub,
     brazz,
     cableav,
-    camgirlfap,
     chaturbate,
     chengguo,
     chineseav,
@@ -264,7 +261,6 @@ const spiders = [
     px8x,
     qimao,
     rou,
-    py_saucesenpai,
     siguaspw,
     py_spankbang,
     py_ssis1,
