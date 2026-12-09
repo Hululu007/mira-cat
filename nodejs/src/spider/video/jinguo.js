@@ -145,13 +145,19 @@ const CATS = [
   { type_id: 'tag_chuanyue', type_name: '穿越' },
 ];
 
+// 2026-12-09 封面修：手机直连 jinguoduanju.app 加载不出内容（2026-11-16 已证），
+// 封面改走 jinguo-fetch Worker /img 代理（v4 新增）；只改封面地址，播放一字未动。
+function coverUrl(u) {
+  u = t(u);
+  if (!u) return '';
+  if (!/^https?:\/\//i.test(u)) u = API_BASE + (u.startsWith('/') ? u : '/' + u);
+  const m = u.match(/^https:\/\/jinguoduanju\.app(\/media\/covers\/[A-Za-z0-9_\-\.]+)$/i);
+  return m ? JG_FETCH + '/img' + m[1] : u;
+}
+
 function toVod(it) {
   if (!it || !it.id) return null;
-  let cover = it.coverUrl || it.cover || '';
-  // coverUrl 可能是相对路径（如 /media/covers/xxx.png），补全域名
-  if (cover && !/^https?:\/\//i.test(cover)) {
-    cover = API_BASE + (cover.startsWith('/') ? cover : '/' + cover);
-  }
+  let cover = coverUrl(it.coverUrl || it.cover || '');
   const ep = it.episodeCount || '';
   let remark = ep ? '全' + ep + '集' : '';
   const tags = Array.isArray(it.tags) ? it.tags.join(' · ') : '';
@@ -217,7 +223,7 @@ async function category(reqIn) {
     const PAGE_SIZE = 24;
     const p = Math.max(1, parseInt(page) || 1);
     const sliced = list.slice((p - 1) * PAGE_SIZE, p * PAGE_SIZE);
-    return { page: p, pagecount: p, list: sliced.map(toVod).filter(Boolean) };
+    return { page: p, pagecount: list.length > (p - 1) * PAGE_SIZE + PAGE_SIZE ? p + 1 : p, list: sliced.map(toVod).filter(Boolean) };
   }
   const q = CAT_QUERY[id] || { sort: 'latest' };
   return loadDramas(q, page);
@@ -231,10 +237,7 @@ async function detail(reqIn) {
   const data = await apiGet('/dramas/' + encodeURIComponent(id), {});
   const drama = (data && data.drama) || {};
   const eps = (data && data.episodes) || [];
-  let cover = drama.coverUrl || '';
-  if (cover && !/^https?:\/\//i.test(cover)) {
-    cover = API_BASE + (cover.startsWith('/') ? cover : '/' + cover);
-  }
+  let cover = coverUrl(drama.coverUrl || '');
   const tags = Array.isArray(drama.tags) ? drama.tags.join(' · ') : '';
   const playUrls = [];
   const playFrom = [];
