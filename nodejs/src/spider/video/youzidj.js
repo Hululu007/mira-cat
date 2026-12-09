@@ -106,6 +106,14 @@ function fixUrl(u) {
   return SITE + (u.startsWith('/') ? u : '/' + u);
 }
 
+// 2026-12-09 封面修：手机直连 youzidj.com 加载不出内容（2026-12-08 已证），
+// 封面改走 youzidj-fetch Worker /img 代理（v3 新增）；只改封面地址，播放一字未动。
+function coverUrl(u) {
+  u = fixUrl(u);
+  const m = u.match(/^https:\/\/youzidj\.com(\/catalogue-art\/[0-9a-f\-]+\.webp)$/i);
+  return m ? YZ_FETCH + '/img' + m[1] : u;
+}
+
 // 带超时的原生 fetch 取文本 (req 兜底通道)
 async function timedFetchText(url, headers, timeoutMs) {
   const ctl = new AbortController();
@@ -164,7 +172,7 @@ function parseCards(html) {
     }
     let pic = '';
     const pm = block.match(/(\/catalogue-art\/[0-9a-f\-]+-960\.webp)/);
-    if (pm) pic = SITE + pm[1];
+    if (pm) pic = YZ_FETCH + '/img' + pm[1];
     let remarks = '';
     const rm = block.match(/home-card-episodes-(?:long|short)">([^<]+)</);
     if (rm) remarks = clean(rm[1]);
@@ -263,7 +271,7 @@ async function detail(reqIn) {
     if (!season) continue;
     name = clean((season.partOfSeries && season.partOfSeries.name) || season.name || '');
     desc = clean(season.description || (season.partOfSeries && season.partOfSeries.description) || '');
-    pic = fixUrl(season.image || '');
+    pic = coverUrl(season.image || '');
     episodes = (season.episode || []).map(ep => ({
       n: parseInt(ep.episodeNumber, 10) || 0,
       label: clean(ep.name || ''),
@@ -290,7 +298,7 @@ async function detail(reqIn) {
   }
   if (!pic) {
     const om = html.match(/property="og:image"\s+content="([^"]+)"/);
-    if (om) pic = fixUrl(om[1]);
+    if (om) pic = coverUrl(om[1]);
   }
   if (!desc) {
     const dm = html.match(/<meta name="description" content="([^"]+)"/);
