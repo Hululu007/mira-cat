@@ -178,9 +178,9 @@ async function parseDetail(url) {
 const STREAM_CACHE = new Map();
 const STREAM_TTL = 10 * 60 * 1000;
 
-async function playlistAlive(url, referer) {
+async function playlistAlive(url, referer, extra) {
   try {
-    const raw = await getText(url, referer);
+    const raw = await getText(url, referer, extra);
     return raw.indexOf('#EXTM3U') >= 0;
   } catch (e) { return false; }
 }
@@ -192,18 +192,22 @@ async function resolveStream(url, d) {
   // 2026-12-10：播放器已换代——新腿 xs1.php 优先。播放器页内 m3u8_loader_url
   // 就是 https://<host>/player/xs1.php?data=<id>，直接回 480/720/1080 三档主单，
   // 无需 vt/castsign。旧 proto_api 的 castsign 现回 403 forbidden-vt，已死，仅作回落。
+  // 2026-12-10 晚实测：pervl5（详情 iframe 所在 host）xs1 恒 403（CF 拦）；
+  // pervm1 回三档主单（480/720/1080）、perv 回 1080 单档，变体单 200 真播单。
+  // 故 host 顺序改为 pervm1、perv 在前，pervl5/pervm2 垫底；xs1 亦带 X-XS-P: 1
+  //（与 proto_api 同款头，防手机侧 xs1 被头门控）。
   const xsHosts = [];
   const pushXs = (b) => { if (b && xsHosts.indexOf(b) < 0) xsHosts.push(b); };
-  pushXs(d.embed);
-  pushXs(XS);
   pushXs('https://pervm1.xtremestream.xyz');
+  pushXs(XS);
+  pushXs(d.embed);
   pushXs('https://pervl5.xtremestream.xyz');
   pushXs('https://pervm2.xtremestream.xyz');
   const playerReferer = url;
   for (const b of xsHosts) {
     try {
       const masterUrl = b + '/player/xs1.php?data=' + d.videoId;
-      const master = await getText(masterUrl, playerReferer);
+      const master = await getText(masterUrl, playerReferer, { 'X-XS-P': '1' });
       if (!master || master.indexOf('#EXTM3U') < 0) continue;
       const quals = [];
       const re = /#EXT-X-STREAM-INF:[^\n]*RESOLUTION=(\d+)x(\d+)[^\n]*\n(\S+)/g;
@@ -217,7 +221,7 @@ async function resolveStream(url, d) {
       quals.sort((a, b) => parseInt(b.q, 10) - parseInt(a.q, 10));
       const lines = [];
       for (const q of quals) {
-        if (!(await playlistAlive(q.url, playerReferer))) continue;
+        if (!(await playlistAlive(q.url, playerReferer, { 'X-XS-P': '1' }))) continue;
         lines.push({ name: q.label, desc: q.label, url: q.url });
       }
       if (!lines.length) continue;
@@ -253,7 +257,6 @@ async function resolveStream(url, d) {
   const ct = String(signResp || '').replace(/\s+/g, '');
   if (!ct || ct.indexOf('forbidden') === 0) throw new Error('castsign 签名失败');
   const cm = apiBase + vtParam + '&ct=' + encodeURIComponent(ct) + '&op=castmaster';
-  const autoLine = { name: '自动', desc: '自适应', url: cm };
   let master = '';
   try { master = await getText(cm, playerUrl, { 'X-XS-P': '1', 'Accept': '*/*' }); } catch (e) {}
   let quals = [];
@@ -264,6 +267,17 @@ async function resolveStream(url, d) {
     const qm = lineUrl.match(/[?&]q=(\d+)/);
     if (!qm) continue;
     quals.push({ q: qm[1], label: qm[1] + 'p', url: lineUrl });
+  }
+  // 2026-12-10：castmaster 若直接回媒体单（无 STREAM-INF 变体），它本身就是
+  // 可播的单档 HLS，探活后当一条“自适应”线回；绝不再回未探活的“自动”线
+  //（旧版 autoLine 从不探活，手机上只会一直转圈）。
+  if (!quals.length && master.indexOf('#EXTM3U') >= 0 && master.indexOf('#EXTINF') >= 0) {
+    if (await playlistAlive(cm, playerUrl, { 'X-XS-P': '1' })) {
+      const lines0 = [{ name: '自适应', desc: '自适应', url: cm }];
+      if (STREAM_CACHE.size > 100) STREAM_CACHE.delete(STREAM_CACHE.keys().next().value);
+      STREAM_CACHE.set(d.videoId, { t: Date.now(), lines: lines0 });
+      return lines0;
+    }
   }
   if (!quals.length) {
     for (const fl of ['1080', '720', '480']) {
@@ -276,7 +290,6 @@ async function resolveStream(url, d) {
     if (!(await playlistAlive(q.url, playerUrl))) continue;
     lines.push({ name: q.label, desc: q.label, url: q.url });
   }
-  lines.push(autoLine);
   if (STREAM_CACHE.size > 100) STREAM_CACHE.delete(STREAM_CACHE.keys().next().value);
   STREAM_CACHE.set(d.videoId, { t: Date.now(), lines });
   return lines;
