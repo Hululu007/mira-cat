@@ -508,6 +508,17 @@ async function category(reqIn) {
   const tid = String(body.id || 'censored-jav/');
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   const slug = tid.replace(/^\/+/, '').replace(/\/+$/, '');
+  // 2026-12-10：改 live 优先、镜像兜底。镜像自 2026-11-07 起冻结（刷新已停），
+  // 最新内容永远停在 2026.11.07；手机网络与服务端不同，手机直连可能过站方验证，
+  // live 通则内容实时更新，live 不通（挑战页/空列表）再回落镜像，不比现在差。
+  const liveSlug = CAT_PATHS[slug] || slug;
+  const liveBase = HOST + liveSlug;
+  const liveUrl = page === 1 ? (liveBase + '/') : (liveBase + '/page/' + page + '/');
+  const liveRes = await listSmart(liveUrl, HOST);
+  if (liveRes.list && liveRes.list.length) {
+    const tp = parseTotalPages(liveRes.html) || 9999;
+    return { page, pagecount: tp, limit: 24, total: tp * 24, list: liveRes.list };
+  }
   const mj = await fetchMirrorJson(slug);
   if (mj) {
     const all = mj.items.map(mirrorToVod);
@@ -534,15 +545,8 @@ async function category(reqIn) {
     }
     return { page, pagecount: totalPages, limit: 24, total: totalPages * 24, list: [] };
   }
-  const liveSlug = CAT_PATHS[slug] || slug;
-  const base = HOST + liveSlug;
-  const url = page === 1 ? (base + '/') : (base + '/page/' + page + '/');
-  const { list } = await listSmart(url, HOST);
-  return {
-    page, pagecount: 9999, limit: 90,
-    total: list.length ? 999999 : 0,
-    list,
-  };
+  // live 与镜像皆空：如实返回空页（pagecount 给大值，App 知道后面可能还有页）
+  return { page, pagecount: 9999, limit: 24, total: 0, list: [] };
 }
 
 async function detail(reqIn) {
