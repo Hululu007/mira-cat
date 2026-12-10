@@ -220,20 +220,47 @@ async function resolveStream(url, d) {
     STREAM_CACHE.set(d.videoId, { t: Date.now(), lines });
     return lines;
   };
-  // 2026-12-11 第三轮（用户真机：四条“自适应”全灭，点名要分辨率线）：
-  // 主单（自适应）交播放器播不了——播放器取主单后还得再取变体/分片，链路
-  // 一断就全灭。改法：详情时由蜘蛛（手机本机网络）经 Worker /m 取主单，
-  // 用 parseMaster 拆出 480/720/1080 三档变体地址，直接按分辨率分线回
-  // （变体地址已是 Worker /v，取变体时 Worker 补 X-XS-P；分片仍由播放
-  // 器手机直取原地址）。主单取不到/拆不出档位时才回落“自适应”线兜底。
+  // 2026-12-11 第四轮重修（用户真机：仍显示“自适应”）：
+  // 上一轮只试 Worker /m 一次（10 秒超时），手机上取不到主单就悄悄
+  // 退回自适应线，看着跟没修一样。改法：主单三路并取——① Worker /m
+  // （25 秒，重试 1 次）；② 手机直取 xs1 主单（住宅 IP 可能不被拦，
+  // 变体地址由蜘蛛自己改写成 Worker /v）；③ 只有三路全灭才回自适应
+  // 兜底。变体地址一律走 Worker /v（补 X-XS-P），分片仍由播放器
+  // 手机直取原地址。
+  const WORKER = 'https://perv-xs1.li768435813.workers.dev';
   const masterUrl = 'https://pervm1.xtremestream.xyz/player/xs1.php?data=' + d.videoId;
-  const workerMasterUrl = 'https://perv-xs1.li768435813.workers.dev/m?u=' + encodeURIComponent(masterUrl);
+  const workerMasterUrl = WORKER + '/m?u=' + encodeURIComponent(masterUrl);
+  const toWorkerV = (u) => WORKER + '/v?u=' + encodeURIComponent(u);
+  const tryMaster = async (u, referer) => {
+    try {
+      const t = await getText(u, referer || url, {}, 25000);
+      if (t && t.indexOf('#EXTM3U') >= 0) return t;
+    } catch (e) {}
+    return '';
+  };
   let masterText = '';
-  try { masterText = await getText(workerMasterUrl, url, {}, 10000); } catch (e) { masterText = ''; }
-  if (masterText && masterText.indexOf('#EXTM3U') >= 0) {
-    const quals = parseMaster(masterText, 'https://perv-xs1.li768435813.workers.dev');
+  // ① Worker /m，重试 1 次
+  masterText = await tryMaster(workerMasterUrl);
+  if (!masterText) masterText = await tryMaster(workerMasterUrl);
+  let fromWorker = !!masterText;
+  // ② 手机直取主单（每 host 各试一次）
+  if (!masterText) {
+    for (const b of xsHosts) {
+      const directUrl = b + '/player/xs1.php?data=' + d.videoId;
+      masterText = await tryMaster(directUrl);
+      if (masterText) { fromWorker = false; break; }
+    }
+  }
+  if (masterText) {
+    const quals = parseMaster(masterText, WORKER);
     if (quals.length) {
-      const lines = quals.map((q) => ({ name: q.label, desc: q.label, url: q.url }));
+      // 直取主单时变体是裸 xs 地址，改写成 Worker /v；Worker /m
+      // 回来的已是 /v 地址，不再二次改写。
+      const lines = quals.map((q) => {
+        let u = q.url;
+        if (!fromWorker && u.indexOf(WORKER + '/v?u=') !== 0) u = toWorkerV(u);
+        return { name: q.label, desc: q.label, url: u };
+      });
       return cacheLines(lines);
     }
   }
