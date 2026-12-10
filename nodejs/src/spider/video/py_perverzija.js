@@ -189,6 +189,44 @@ async function resolveStream(url, d) {
   if (!d.videoId) throw new Error('未找到播放器 id，可能影片无源');
   const cached = STREAM_CACHE.get(d.videoId);
   if (cached && Date.now() - cached.t < STREAM_TTL) return cached.lines;
+  // 2026-12-10：播放器已换代——新腿 xs1.php 优先。播放器页内 m3u8_loader_url
+  // 就是 https://<host>/player/xs1.php?data=<id>，直接回 480/720/1080 三档主单，
+  // 无需 vt/castsign。旧 proto_api 的 castsign 现回 403 forbidden-vt，已死，仅作回落。
+  const xsHosts = [];
+  const pushXs = (b) => { if (b && xsHosts.indexOf(b) < 0) xsHosts.push(b); };
+  pushXs(d.embed);
+  pushXs(XS);
+  pushXs('https://pervm1.xtremestream.xyz');
+  pushXs('https://pervl5.xtremestream.xyz');
+  pushXs('https://pervm2.xtremestream.xyz');
+  const playerReferer = url;
+  for (const b of xsHosts) {
+    try {
+      const masterUrl = b + '/player/xs1.php?data=' + d.videoId;
+      const master = await getText(masterUrl, playerReferer);
+      if (!master || master.indexOf('#EXTM3U') < 0) continue;
+      const quals = [];
+      const re = /#EXT-X-STREAM-INF:[^\n]*RESOLUTION=(\d+)x(\d+)[^\n]*\n(\S+)/g;
+      let mm;
+      while ((mm = re.exec(master))) {
+        const lineUrl = String(mm[3]).trim();
+        const abs = /^https?:\/\//i.test(lineUrl) ? lineUrl : b + lineUrl;
+        quals.push({ q: mm[2], label: mm[2] + 'p', url: abs });
+      }
+      if (!quals.length) continue;
+      quals.sort((a, b) => parseInt(b.q, 10) - parseInt(a.q, 10));
+      const lines = [];
+      for (const q of quals) {
+        if (!(await playlistAlive(q.url, playerReferer))) continue;
+        lines.push({ name: q.label, desc: q.label, url: q.url });
+      }
+      if (!lines.length) continue;
+      if (STREAM_CACHE.size > 100) STREAM_CACHE.delete(STREAM_CACHE.keys().next().value);
+      STREAM_CACHE.set(d.videoId, { t: Date.now(), lines });
+      return lines;
+    } catch (e) { /* 下一 host */ }
+  }
+  // 回落：旧 proto_api（castsign 403 已死，大概率仍失败，仅保底）
   const bases = [];
   const pushBase = (b) => { if (b && bases.indexOf(b) < 0) bases.push(b); };
   pushBase(d.embed);
@@ -196,7 +234,6 @@ async function resolveStream(url, d) {
   pushBase('https://pervm1.xtremestream.xyz');
   pushBase('https://pervl5.xtremestream.xyz');
   pushBase('https://pervm2.xtremestream.xyz');
-  const playerReferer = url;
   let base = '';
   let vt = '';
   let playerUrl = '';
