@@ -489,8 +489,8 @@ async function detail(reqIn) {
     const pic = og ? og[1] : '';
     const em = html.match(/data-embed-url="([^"]+)"/i);
     const embedUrl = em ? em[1] : '';
-    // 正片走 play 时现取现投（票据 180 秒，detail 时不预解）；网页播放为嗅探兜底
-    const playUrl = '正片$' + durl + (embedUrl ? '#网页播放$' + embedUrl : '');
+    // 正片走 play 时现取现投（票据 180 秒，detail 时不预解）；网页播放线已删（2026-12-10 用户令：不能播放，只留正片）
+    const playUrl = '正片$' + durl;
     const vod = { vod_id: raw, vod_name: title, vod_pic: pic, vod_play_from: NAME, vod_play_url: playUrl };
     try {
       subRegister([durl], vod);
