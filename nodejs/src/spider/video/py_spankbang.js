@@ -65,32 +65,55 @@ async function fetchOnce(url, referer, jinaHtml, ua) {
   return { status: (r && r.status) || 0, html: data };
 }
 let lastDiag = '';
-// 2026-12-09 三修：站方 CF 挑战拦全部机房出口（VM/Vercel 五区真浏览器/CF Worker/
-// EdgeOne/jina 全灭，镜像域名停放或不存在），唯一真实页面来源是 Wayback 存档快照。
-// 取数改走存档：availability API 取最近 200 快照 → id_ 原始 HTML → 原 parser 解析。
-// 无快照时触发 archive.org 存档抓取（SPN），下次打开可能有。
+// 2026-12-10 四修：availability API 只给“最近”快照，而最近的快照常是 CF 挑战页
+// （2026-12-10 04:26 的首页快照即挑战页），导致分类/详情全空。改走 CDX 列出最近
+// 快照（新→旧），逐条取 id_/ 原始 HTML，首个含真内容（视频卡/stream_data/streamkey）
+// 的即用；CDX 失败（503 常见）时回落 availability。快照 stream_data 已过期，只作
+// 兜底且逐条探活；新鲜地址仍靠手机现铸（streamkeyLines 直连优先）。
 const snapCache = new Map();
+async function cdxSnaps(path) {
+  try {
+    const u = 'https://web.archive.org/cdx/search/cdx?url=' + encodeURIComponent('spankbang.com' + path) + '&output=json&limit=12&from=20261101&to=20261210&filter=statuscode:200&fl=timestamp,digest&collapse=digest';
+    const r = await fetchOnce(u, '');
+    const j = JSON.parse(r.html || '[]');
+    if (!Array.isArray(j) || j.length < 2) return [];
+    const out = [];
+    for (let i = j.length - 1; i >= 1; i--) {
+      const ts = String(j[i][0] || '');
+      if (/^\d{14}$/.test(ts)) out.push(ts);
+    }
+    return out;
+  } catch (e) { return []; }
+}
 async function wbSnap(path) {
   const target = 'https://spankbang.com' + path;
   const hit = snapCache.get(target);
   if (hit && Date.now() - hit.ts < 600000) return hit;
-  let snapTs = '';
-  try {
-    const av = await fetchOnce('https://archive.org/wayback/available?url=' + encodeURIComponent('spankbang.com' + path), '');
-    const j = JSON.parse(av.html);
-    const c = j && j.archived_snapshots && j.archived_snapshots.closest;
-    if (c && c.available && c.timestamp) snapTs = c.timestamp;
-  } catch (e) { /* 落空 */ }
-  if (!snapTs) return null;
-  let html = '';
-  try {
-    const r = await fetchOnce('http://web.archive.org/web/' + snapTs + 'id_/' + target, '');
-    if (r.status === 200) html = r.html;
-  } catch (e) { /* 落空 */ }
-  if (!html || html.length < 2000) return null;
-  const out = { ts: Date.now(), html, snapTs };
-  snapCache.set(target, out);
-  return out;
+  // 候选时间戳：CDX 新→旧；无 CDX 时用 availability 的最近一条
+  let cand = await cdxSnaps(path);
+  if (!cand.length) {
+    try {
+      const av = await fetchOnce('https://archive.org/wayback/available?url=' + encodeURIComponent('spankbang.com' + path), '');
+      const j = JSON.parse(av.html);
+      const c = j && j.archived_snapshots && j.archived_snapshots.closest;
+      if (c && c.available && c.timestamp) cand = [c.timestamp];
+    } catch (e) { /* 落空 */ }
+  }
+  for (const snapTs of cand.slice(0, 6)) {
+    let html = '';
+    try {
+      const r = await fetchOnce('http://web.archive.org/web/' + snapTs + 'id_/' + target, '');
+      if (r.status === 200) html = r.html;
+    } catch (e) { /* 下一条 */ }
+    if (!html || html.length < 2000) continue;
+    // 挑战页/空壳快照不要：须含视频卡或播放数据才算真内容
+    if (html.indexOf('Just a moment') >= 0) continue;
+    if (html.indexOf('/video/') < 0 && html.indexOf('stream_data') < 0 && html.indexOf('streamkey') < 0 && html.indexOf('video-item') < 0) continue;
+    const out = { ts: Date.now(), html, snapTs };
+    snapCache.set(target, out);
+    return out;
+  }
+  return null;
 }
 async function fetchParsed(path, parser) {
   const snap = await wbSnap(path);
