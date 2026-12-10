@@ -461,27 +461,12 @@ async function category(reqIn) {
   const id = String(body.id || body.tid || 'latest');
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   const flt = body.filters || body.extend || {};
-  // 2026-12-11：用户令每页多显示内容——去封面后一页只剩约 6 条。改固定步长
-  // 并页：虚拟页 p 取源页 (2p-1, 2p)，两页去封面后的条目全数返回（通常
-  // 约 12 条）；源页按序各只消费一次，不重复不跳页、不丢条目。末源页不满
-  // 12 即末页。
-  const merged = [];
-  const seen = {};
-  let lastFull = false;
-  for (let k = 0; k < 2; k++) {
-    const sp = (page - 1) * 2 + 1 + k;
-    const html = await getHtml(listUrlFor(id, sp, flt));
-    const parsed = parseCards(html);
-    lastFull = parsed.length >= PAGE_SIZE;
-    const kept = await fixCovers(parsed, true);
-    for (const it of kept) {
-      if (!it || seen[it.vod_id]) continue;
-      seen[it.vod_id] = true;
-      merged.push(it);
-    }
-  }
-  const list = merged;
-  const pagecount = lastFull ? page + 1 : page;
+  // 2026-12-11：用户令回滚——并页（虚拟页取两源页）+ 逐条封面探活太慢，
+  // 回到分类「最新更新」没动过的那版：单源页直取、封面直接用解析结果、
+  // 不逐条探活、不并页。速度优先。
+  const html = await getHtml(listUrlFor(id, page, flt));
+  const list = parseCards(html);
+  const pagecount = list.length >= PAGE_SIZE ? page + 1 : page;
   return { page, pagecount, limit: PAGE_SIZE, total: list.length, list };
 }
 
