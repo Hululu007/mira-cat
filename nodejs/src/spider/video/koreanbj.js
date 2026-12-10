@@ -74,31 +74,37 @@ const DFETCH = 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=';
 // 改三腿按校验结果验收：直连 → dfetch 中转（白名单已补 kbjclub/voe）→ jina HTML。
 async function getText(url, referer, validator) {
   const valid = validator || ((s) => s && s.length > 500 && !/Just a moment|Attention Required|challenges\.cloudflare/i.test(s));
-  const legs = [
-    async () => {
-      const { data, status } = await req.get(url, { headers: headers(referer), timeout: 20000, responseType: 'text' });
-      const s = String(data || '');
-      return status === 200 ? s : '';
-    },
-    async () => {
-      const r = await req.get(DFETCH + encodeURIComponent(url), { headers: { 'User-Agent': UA }, timeout: 25000, responseType: 'text' });
-      return String((r && r.data) || '');
-    },
-    async () => {
-      const r = await req.get('https://r.jina.ai/' + url, { headers: { 'User-Agent': UA, 'x-respond-with': 'html' }, timeout: 30000, responseType: 'text' });
-      return String((r && r.data) || '');
-    },
-  ];
+  // 2026-12-10：直连与 dfetch 并行取（此前串行，直连挂起 20 秒才切 dfetch，
+  // 详情实测 17–19 秒致手机超时）。直连有效优先，否则用 dfetch；两腿皆无效再串行 jina。
+  const runLeg = async (leg) => { try { return await leg(); } catch (e) { return ''; } };
+  const directP = runLeg(async () => {
+    const { data, status } = await req.get(url, { headers: headers(referer), timeout: 12000, responseType: 'text' });
+    const s = String(data || '');
+    return status === 200 ? s : '';
+  });
+  const dfetchP = runLeg(async () => {
+    const r = await req.get(DFETCH + encodeURIComponent(url), { headers: { 'User-Agent': UA }, timeout: 15000, responseType: 'text' });
+    return String((r && r.data) || '');
+  });
+  const settled = await Promise.all([directP, dfetchP]);
   let last = '';
-  for (const leg of legs) {
-    let s = '';
-    try { s = await leg(); } catch (e) { s = ''; }
+  for (const s of settled) {
     if (!s) continue;
     last = s;
     let ok = false;
     try { ok = !!valid(s); } catch (e) { ok = false; }
     if (ok) return s;
   }
+  try {
+    const r = await req.get('https://r.jina.ai/' + url, { headers: { 'User-Agent': UA, 'x-respond-with': 'html' }, timeout: 20000, responseType: 'text' });
+    const s = String((r && r.data) || '');
+    if (s) {
+      let ok = false;
+      try { ok = !!valid(s); } catch (e) { ok = false; }
+      if (ok) return s;
+      last = s;
+    }
+  } catch (e) { /* ignore */ }
   return last;
 }
 
@@ -228,6 +234,18 @@ function extractEmbedUrls(html, pageUrl) {
 }
 
 async function resolveVoe(embedUrl, referer) {
+  // 2026-12-10：kbj.php 嵌页的 MP4 直链就在 url= 参数里，先解参数、不取页——
+  // 嵌页取数失败（31cek.xyz 不在 dfetch 白名单、直连亦可能被拦）时不再白白回空。
+  const qm0 = String(embedUrl || '').match(/[?&]url=(https?%3A%2F%2F[^&]+)/i)
+    || String(embedUrl || '').match(/[?&]url=(https?:\/\/[^&]+\.mp4[^&]*)/i);
+  if (qm0) {
+    let u0 = qm0[1];
+    try { u0 = decodeURIComponent(u0); } catch (e) {}
+    u0 = u0.replace(/\\\//g, '/').replace(/&amp;/g, '&');
+    if (/^https?:\/\/[^\s"'<>]+\.mp4(\?|$)/i.test(u0) && !/test-videos|bigbuckbunny|big_buck_bunny/i.test(u0)) {
+      return { m3u8: '', direct: u0 };
+    }
+  }
   const html = await getText(embedUrl, referer || HOST + '/', (s) => s && s.length > 500 && !/Just a moment|Attention Required/i.test(s));
   if (!html) return { m3u8: '', direct: '' };
   const hits = html.match(/https?:\/\/[^\s"'<>\\]+\.m3u8[^\s"'<>\\]*/g) || [];
