@@ -220,17 +220,24 @@ async function resolveStream(url, d) {
     STREAM_CACHE.set(d.videoId, { t: Date.now(), lines });
     return lines;
   };
-  // 2026-12-11 终局根因（用户真机：三条“自适应”全灭）：
-  // xs1 主单/变体不用 X-XS-P 就 403——播放器直取裸地址发不出这个头，必死；
-  // 且竞速/探活出的裸变体地址同样要这个头，播放器照样 403，探活通≠能播。
-  // 分片（xspcdn）从所有服务器出口都 404（VM/CF/真 IP/换头/新片全试过），
-  // 只剩手机本机 IP 可能过。于是拆链：播单走 perv-xs1 Worker（v2，补头），
-  // 分片直出原地址、播放器用手机网络直取。详情不再竞速探活（12 秒白烧），
-  // 直接回 Worker 线 + 裸主单兜底。
-  // Worker 线一律走 pervm1：实测 pervm1 主单经 Worker 回 200，pervl5 回 403
-  // （CF 出口按 host 拦）；裸兜底仍列三家。
+  // 2026-12-11 第三轮（用户真机：四条“自适应”全灭，点名要分辨率线）：
+  // 主单（自适应）交播放器播不了——播放器取主单后还得再取变体/分片，链路
+  // 一断就全灭。改法：详情时由蜘蛛（手机本机网络）经 Worker /m 取主单，
+  // 用 parseMaster 拆出 480/720/1080 三档变体地址，直接按分辨率分线回
+  // （变体地址已是 Worker /v，取变体时 Worker 补 X-XS-P；分片仍由播放
+  // 器手机直取原地址）。主单取不到/拆不出档位时才回落“自适应”线兜底。
   const masterUrl = 'https://pervm1.xtremestream.xyz/player/xs1.php?data=' + d.videoId;
-  const workerLine = { name: '自适应', desc: '自适应', url: 'https://perv-xs1.li768435813.workers.dev/m?u=' + encodeURIComponent(masterUrl) };
+  const workerMasterUrl = 'https://perv-xs1.li768435813.workers.dev/m?u=' + encodeURIComponent(masterUrl);
+  let masterText = '';
+  try { masterText = await getText(workerMasterUrl, url, {}, 10000); } catch (e) { masterText = ''; }
+  if (masterText && masterText.indexOf('#EXTM3U') >= 0) {
+    const quals = parseMaster(masterText, 'https://perv-xs1.li768435813.workers.dev');
+    if (quals.length) {
+      const lines = quals.map((q) => ({ name: q.label, desc: q.label, url: q.url }));
+      return cacheLines(lines);
+    }
+  }
+  const workerLine = { name: '自适应', desc: '自适应', url: workerMasterUrl };
   const masterLines = xsHosts.slice(0, 3).map((b) => ({ name: '自适应', desc: '自适应', url: b + '/player/xs1.php?data=' + d.videoId }));
   return cacheLines([workerLine].concat(masterLines));
 }
