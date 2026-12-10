@@ -362,8 +362,6 @@ async function resolveEpisodes(tsLive, tsId, epCount) {
   // 整链同出口：直连链先行，失败整链走中转
   for (const via of ['direct', 'dfetch']) {
     const eps = [];
-  let playFrom = '';
-  let playUrl = '';
     let ok = true;
     for (let ep = 1; ep <= epCount; ep++) {
       const lines = await resolveChain(tsLive, tsId, ep, via);
@@ -490,6 +488,10 @@ async function detail(reqIn) {
   const tsLive = ((html || '').match(/data-ts-live="([^"]+)"/) || [])[1] || '';
   const tsId = ((html || '').match(/data-ts-id="([^"]+)"/) || [])[1] || '';
   let eps = [];
+  // 2026-12-10：playFrom/playUrl 必须在 detail 内声明（此前错放在 resolveEpisodes 内，
+  // detail 赋值成隐式全局、严格模式下 ReferenceError，且跨请求泄漏）。
+  let playFrom = '';
+  let playUrl = '';
   if (tsLive && tsId && slug) {
     // 只探集数；集 id 用 slug|ep，播放时现铸（tapecontent 直链绑取播放页的出口 IP，
     // 详情时铸的直链到播放时可能已失效/绑错出口——2026-12-08 真机「解析出 mp4 但播不了」根因）
@@ -510,10 +512,9 @@ async function detail(reqIn) {
       } catch (e) { /* 重试 */ }
     }
     if (kind === 'hls') crossCached(slug, 0); // 详情时后台预热跨源现解，点播直接用缓存
-    if (kind === 'hls' && !vars.length) {
-      const mnt = await mintPhone(slug, 1).catch(() => null);
-      if (mnt && mnt.vars && mnt.vars.length) vars = mnt.vars.map((v) => ({ h: v.h }));
-    }
+    // 2026-12-10：jdinfo vars 为空时不再详情内阻塞等 mintPhone（现铸+取 master 极慢，
+    // paioh-001 实测详情 28 秒致手机超时转圈）；档位由点播时跨源现解给，详情只出单条 HLS 线。
+    // lineDefs 在 vars 为空时本就回单条 HLS 线。
     if (!kind) {
       const sources = fme(tsId, tsLive, true);
       let resp0 = null;
@@ -988,19 +989,17 @@ async function play(reqIn) {
       if (info && info.ok) kind = info.kind || '';
     } catch (e) { kind = ''; }
     if (kind === 'hls') {
-      // HLS 点播（2026-12-09 五修）：跨源现解（详情已预热）与中转深探并行，
-      // 跨源优先——其分片走中转代理，播放器直取无出口绑定；本站 vdcdn 直链
-      // 探活在蜘蛛侧通、播放器侧仍可能被拦，只作最后兜底且须首+中分片+密钥全通。
-      const race = await Promise.all([
-        crossCached(slug, wantH),
-        probeRelayHls(relayUrl).catch(() => false),
-      ]);
-      const cross = race[0];
+      // HLS 点播（2026-12-10 六修）：跨源现解（详情已预热）优先——其分片走中转代理，
+      // 播放器直取无出口绑定；本站 vdcdn 直链探活在蜘蛛侧通、播放器侧仍可能被拦，只作最后兜底
+      // 且须首+中分片+密钥全通。2026-12-09 的 Promise.all 并行会等最慢的中转深探
+      // （jdplay 502 时仍全程深探），改串行：跨源通即回，不通才探中转。
+      const cross = await crossCached(slug, wantH).catch(() => null);
       if (cross && cross.url) {
         const res = { parse: 0, url: cross.url, header: { 'User-Agent': UA, 'Referer': cross.referer || '' } };
         return subAttach(res, subsP);
       }
-      if (race[1]) {
+      const relayOk = await probeRelayHls(relayUrl).catch(() => false);
+      if (relayOk) {
         const res = { parse: 0, url: relayUrl, header: { 'User-Agent': UA } };
         return subAttach(res, subsP);
       }
