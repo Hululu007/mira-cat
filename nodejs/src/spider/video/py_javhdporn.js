@@ -393,6 +393,28 @@ export default function createSpider() {
           const terms = await loadTerms('studio', '/studios/');
           if (terms.length) filters._defStudio = terms[0].value;
         }
+        // 2026-12-10：最新不再用首页 /zh/page/N/（首页是 4 个固定分区，翻页只轮换同一池子，
+        // 实测 p1+p2+p4+p5 并集仅 63 条，p3 起只剩 1 条新内容）。改由 4 个真分类归档
+        // （有码/无码/素人/无码破解，各 24 条/页、跨页 0 重叠）并行取当页、轮换交错+去重，
+        // pagecount 按归档是否还有内容给真值。
+        if (id === 'latest') {
+          const archSlugs = ['censored', 'uncensored', 'amateur', 'decensored'];
+          const pp = page > 1 ? 'page/' + page + '/' : '';
+          const parts = await Promise.all(archSlugs.map((s) => fetchParsed(ZH + '/category/' + s + '/' + pp, parseCards)));
+          const arrs = parts.map((x) => x || []);
+          const seenL = new Set();
+          const merged = [];
+          const maxLen = Math.max.apply(null, arrs.map((a) => a.length).concat([0]));
+          for (let i = 0; i < maxLen && merged.length < 48; i++) {
+            for (const a of arrs) {
+              const it = a[i];
+              if (it && !seenL.has(it.vod_id)) { seenL.add(it.vod_id); merged.push(it); }
+              if (merged.length >= 48) break;
+            }
+          }
+          const anyItems = arrs.some((a) => a.length > 0);
+          return { page, pagecount: anyItems ? page + 1 : page, limit: 30, total: 30, list: merged };
+        }
         let list;
         // 大屁股/美乳：站方 FC2 标签（big-ass/beautiful-breasts）只有 FC2 内容，
         // 番号标签（butt/beautiful-tits）才有番号内容；两边合并交错，FC2 保留、番号补上
