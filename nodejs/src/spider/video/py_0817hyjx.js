@@ -77,13 +77,8 @@ async function getHtml(url) {
   let full = String(url || '');
   if (full.startsWith('//')) full = 'https:' + full;
   else if (full.startsWith('/')) full = HOST + full;
-  try {
-    const r = await req.get(full, {
-      headers: { 'User-Agent': UA, 'Referer': HOST + '/cn', 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8' },
-      timeout: 20000,
-    });
-    if (r.status && r.status !== 200) return '';
-    const raw = typeof r.data === 'string' ? r.data : '';
+  const tryParse = (raw) => {
+    if (!raw) return '';
     // 2026-11-05: 站方新加 xsg-base64-v2 混淆壳（document.write 输出 base64 编码的
     // 真实页面，无 JS 引擎时直接解析只能拿到空壳）；壳里只有一段长 base64，解开即
     // 真实页面（含 ms2-card 卡片），解不开或解开后无卡片时回落原文。
@@ -102,7 +97,27 @@ async function getHtml(url) {
       } catch (e) { /* fall through */ }
     }
     return raw;
-  } catch (e) { return ''; }
+  };
+  try {
+    const r = await req.get(full, {
+      headers: { 'User-Agent': UA, 'Referer': HOST + '/cn', 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8' },
+      timeout: 20000,
+    });
+    if (r.status && r.status !== 200) { /* 走中转 */ } else {
+      const out = tryParse(typeof r.data === 'string' ? r.data : '');
+      if (out) return out;
+    }
+  } catch (e) { /* 走中转 */ }
+  // 2026-12-10：直连无内容时走 site-fetch 中转（www.0817hyjx.com 已在白名单）
+  try {
+    const r = await req.get('https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(full), {
+      headers: { 'User-Agent': UA, 'Referer': HOST + '/cn' },
+      timeout: 25000,
+    });
+    const raw = typeof r.data === 'string' ? r.data : '';
+    if (r.status === 200 && raw) return tryParse(raw);
+  } catch (e) { /* ignore */ }
+  return '';
 }
 
 function parseCards(html) {
@@ -121,13 +136,20 @@ function parseCards(html) {
     const href = '/cn/' + slugM[1];
     if (seen.has(href)) continue;
     seen.add(href);
+    // 2026-12-10：封面不在 img src 里——src 是 1x1 透明 GIF 占位，真封面在 data-xsg-c
+    // （如 https://res.assetflownode.com/c1/j/video-covers/missav/<slug>.cache，实测 200）。
+    // 优先取 data-xsg-c（须为 http(s) 真地址），占位图（data:image/）丢弃。
+    const xsgM = inner.match(/data-xsg-c=["'](https?:[^"']+)["']/i);
     const imgM = inner.match(/<img[^>]+src=["']([^"']+)["'][^>]*>/i);
+    let pic = '';
+    if (xsgM) pic = xsgM[1].trim();
+    else if (imgM && !/^data:image\//i.test(imgM[1].trim())) pic = imgM[1].trim();
     const altM = inner.match(/<img[^>]+alt=["']([^"']*)["']/i);
     const durM = inner.match(/ms2-duration[^>]*>([^<]+)</);
     const title = clean(altM ? altM[1] : '');
     const h3M = inner.match(/<h3[^>]*>([\s\S]*?)<\/h3>/);
     const name = title || (h3M ? clean(h3M[1]) : '') || '精彩视频';
-    out.push({ vod_id: href, vod_name: name, vod_pic: imgM ? imgM[1].trim() : '', vod_remarks: durM ? durM[1].trim() : '' });
+    out.push({ vod_id: href, vod_name: name, vod_pic: pic, vod_remarks: durM ? durM[1].trim() : '' });
   }
   return out;
 }
