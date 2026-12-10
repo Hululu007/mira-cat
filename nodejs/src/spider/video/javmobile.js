@@ -215,11 +215,22 @@ function extractSources(html) {
 // Server1: upload18 播放页 -> window.PLAYER_CONFIG.m3u8 (带1次重试, 站方偶发 chunked 截断)
 // 注意: 必须用手机 UA 请求，helvid 按 UA 签发 token (d=apple)；用桌面 UA 签出的
 // d=chromium token 在手机端请求分片会 404，导致播不全/无法快进
+// 2026-12-10：playrandom.click 嵌页现为 wrapper iframe（指向轮换 playfree.cyou 子域），
+// PLAYER_CONFIG 在 iframe 页里，不再在 wrapper 页——必须跟 iframe 再取，否则永远取不到 m3u8。
+// token 绑铸造 IP/d=apple，须手机本机现铸，不可走 dfetch 代铸（会绑错出口 IP）。
 async function resolveUpload18(embedUrl) {
   for (let attempt = 0; attempt < 2; attempt++) {
     const html = await getHtml(embedUrl, REFERER, MOBILE_UA);
     if (!html) continue;
-    const m = html.match(/window\.PLAYER_CONFIG\s*=\s*(\{.*?\});/s);
+    // 先在 wrapper 页找 iframe（playfree.cyou），跟过去再取 PLAYER_CONFIG
+    const ifr = html.match(/<iframe[^>]+src="([^"]*playfree[^"]*)"/i) || html.match(/<iframe[^>]+src="([^"]+)"/i);
+    let pageHtml = html;
+    if (ifr) {
+      const ifrUrl = ifr[1].startsWith('http') ? ifr[1] : new URL(ifr[1], embedUrl).href;
+      const ih = await getHtml(ifrUrl, embedUrl, MOBILE_UA);
+      if (ih) pageHtml = ih;
+    }
+    const m = pageHtml.match(/window\.PLAYER_CONFIG\s*=\s*(\{.*?\});/s);
     if (m) {
       try {
         const cfg = JSON.parse(m[1]);
@@ -229,7 +240,7 @@ async function resolveUpload18(embedUrl) {
         if (/^https?:\/\//.test(url) && url.includes('.m3u8')) return url;
       } catch (e) { /* ignore */ }
     }
-    const gm = html.match(/"m3u8"\s*:\s*"([^"]+)"/) || html.match(/file\s*:\s*"([^"]+\.m3u8[^"]*)"/) || html.match(/(https?:\\?\/\\?\/[^\s"']+\.m3u8[^\s"']*)/);
+    const gm = pageHtml.match(/"m3u8"\s*:\s*"([^"]+)"/) || pageHtml.match(/file\s*:\s*"([^"]+\.m3u8[^"]*)"/) || pageHtml.match(/(https?:\\?\/\\?\/[^\s"']+\.m3u8[^\s"']*)/);
     if (gm) {
       const gu = gm[1].replace(/\\\//g, '/');
       if (/^https?:\/\//.test(gu)) return gu;
