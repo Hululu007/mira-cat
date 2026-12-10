@@ -15,6 +15,23 @@ const NAME = '蜜桃视频';
 const BASE = 'https://honeypeach.cc';
 const UA = 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
 const MISSAV_WORKER = 'https://missav-emby.li768435813.workers.dev';
+// 2026-12-10：missav 直链不再裸回（surrit.mrstcdn.store 直取 CF 403，手机亦播不了）。
+// 照猫源 missav.js playUrlFor 路由：surrit.mrstcdn.store → missav-hls Worker /m3u8，
+// c.surrit.com / c-surrit.mrstcdn.store → Vercel /api/m3u8（Worker 取不到后者，恒 302）。
+const MISSAV_HLS = 'https://missav-hls.li768435813.workers.dev';
+const VERCEL_HLS = 'https://missav-cover-vercel-acme-a76e1.vercel.app';
+function missavPlayUrl(u) {
+  const s = String(u || '');
+  let host = '';
+  try { host = new URL(s).hostname.toLowerCase(); } catch (e) { host = ''; }
+  if (host === 'c.surrit.com' || host.endsWith('.c.surrit.com')) {
+    return VERCEL_HLS + '/api/m3u8?u=' + encodeURIComponent(s) + '&r=' + encodeURIComponent('https://missav.live/');
+  }
+  if (host === 'c-surrit.mrstcdn.store' || host.endsWith('.c-surrit.mrstcdn.store')) {
+    return VERCEL_HLS + '/api/m3u8?u=' + encodeURIComponent(s) + '&r=' + encodeURIComponent('https://missav.fans/');
+  }
+  return MISSAV_HLS + '/m3u8?u=' + encodeURIComponent(s);
+}
 // 2026-11-10：握手代理 Worker（只转发 /api/handshake，两步握手走同一固定出口，
 // 手机走 VPN 出口轮换时直接握手会被拒导致加载不出任何内容；Worker 已部署验证通过）
 // 失败时回落直连。
@@ -438,11 +455,11 @@ async function play(reqIn) {
   if (!k || !vid) return { parse: 0, url: '' };
   const headers = { 'User-Agent': UA, Referer: BASE + '/' };
 
-  // missav 来源：先走直连 720p（对照 MissAV 蜘蛛，从头播、可快进），失败再回落 Worker
+  // missav 来源：照 MissAV 蜘蛛走中转 720p（裸直链 CF 403 播不了），失败再回落 Worker
   if (k === 'video' || s === 'missav') {
     const code = extractFanhao(vid) || extractFanhao(parts.slice(5).join('|'));
     const direct = await missavDirect720(vid, code);
-    if (direct) return { parse: 0, url: direct, header: headers };
+    if (direct) return { parse: 0, url: missavPlayUrl(direct), header: headers };
     if (code) {
       return { parse: 0, url: MISSAV_WORKER + '/missav?code=' + encodeURIComponent(code), header: headers };
     }
@@ -466,12 +483,16 @@ async function play(reqIn) {
       if (playData.src) {
         let u2 = t(playData.src);
         if (u2.indexOf('://') === -1) u2 = u2.charAt(0) === '/' ? BASE + u2 : BASE + '/' + u2;
-        return { parse: 0, url: u2, header: headers };
+        // 2026-12-10：动漫源 vdownload.hembed.com 认 Referer——带本站点 Referer 回 403，
+        // 不带或带 hanime1.me 才 200（站方首页 HTML 注释即写明）。该 host 的地址一律不带 Referer。
+        const h2 = /vdownload\.hembed\.com/i.test(u2) ? { 'User-Agent': UA } : headers;
+        return { parse: 0, url: u2, header: h2 };
       }
       if (playData.src_proxy) {
         let u2 = t(playData.src_proxy);
         if (u2.indexOf('://') === -1) u2 = u2.charAt(0) === '/' ? BASE + u2 : BASE + '/' + u2;
-        return { parse: 0, url: u2, header: headers };
+        const h2 = /vdownload\.hembed\.com/i.test(u2) ? { 'User-Agent': UA } : headers;
+        return { parse: 0, url: u2, header: h2 };
       }
     }
   } catch (e) {}
