@@ -38,10 +38,20 @@ async function getHtml(url, timeoutMs) {
     if (r.status >= 200 && r.status < 300) return text;
     // 站方个别页回 404 但仍带内容（如首页 /2），有内容就认
     if (text && text.length > 5000) return text;
-    return '';
-  } catch (e) {
-    return '';
-  }
+  } catch (e) { /* 走中转 */ }
+  // 2026-12-10：站方 CF 墙拦直连（403 Just a moment），走 site-fetch 中转
+  // （hqporner.com/m.hqporner.com/mydaddy.cc/bigcdn.cc 已入白名单 v16）。
+  try {
+    const r = await req.get('https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(url), {
+      headers: { 'User-Agent': UA, Referer: BASE + '/' },
+      timeout: 20000,
+      responseType: 'text',
+      transformResponse: [(d) => d],
+    });
+    const text = typeof r.data === 'string' ? r.data : '';
+    if (r.status === 200 && text && text.length > 500) return text;
+  } catch (e) { /* ignore */ }
+  return '';
 }
 
 // 64 分类（2026-11-29 自 /categories 实测，顺序即站方顺序）
