@@ -75,24 +75,38 @@ let lastDiag = '';
 // 的即用；CDX 失败（503 常见）时回落 availability。快照 stream_data 已过期，只作
 // 兜底且逐条探活；新鲜地址仍靠手机现铸（streamkeyLines 直连优先）。
 const snapCache = new Map();
+const lastGoodSnap = new Map();
 async function cdxSnaps(path) {
-  try {
-    const u = 'https://web.archive.org/cdx/search/cdx?url=' + encodeURIComponent('spankbang.com' + path) + '&output=json&limit=20&from=20261001&to=20261211&filter=statuscode:200&fl=timestamp,digest&collapse=digest';
-    const r = await fetchOnce(u, '');
-    const j = JSON.parse(r.html || '[]');
-    if (!Array.isArray(j) || j.length < 2) return [];
-    const out = [];
-    for (let i = j.length - 1; i >= 1; i--) {
-      const ts = String(j[i][0] || '');
-      if (/^\d{14}$/.test(ts)) out.push(ts);
+  // 2026-12-11：CDX 常 503 限流，失败重试一次；to 硬编码 20261211 会漏掉此后
+  // 的新快照，改掉（默认到现在）；同一路径试有/无尾斜杠两种写法；近窗
+  // （20261001 起）无快照时放宽到全时段——旧快照也比空分类强（/s/4k/ 只
+  // 有 2022 年快照，近窗恒空）。
+  const paths = [path, path.endsWith('/') ? path.slice(0, -1) : path + '/'];
+  for (const p of paths) {
+    for (const from of ['20261001', '']) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const u = 'https://web.archive.org/cdx/search/cdx?url=' + encodeURIComponent('spankbang.com' + p) + '&output=json&limit=20' + (from ? '&from=' + from : '') + '&filter=statuscode:200&fl=timestamp,digest&collapse=digest';
+          const r = await fetchOnce(u, '');
+          const j = JSON.parse(r.html || '[]');
+          if (!Array.isArray(j) || j.length < 2) break;
+          const out = [];
+          for (let i = j.length - 1; i >= 1; i--) {
+            const ts = String(j[i][0] || '');
+            if (/^\d{14}$/.test(ts)) out.push(ts);
+          }
+          if (out.length) return out;
+          break;
+        } catch (e) { /* 重试一次 */ }
+      }
     }
-    return out;
-  } catch (e) { return []; }
+  }
+  return [];
 }
 async function wbSnap(path) {
   const target = 'https://spankbang.com' + path;
   const hit = snapCache.get(target);
-  if (hit && Date.now() - hit.ts < 600000) return hit;
+  if (hit && Date.now() - hit.ts < 3600000) return hit;
   // 候选时间戳：CDX 新→旧；无 CDX 时用 availability 的最近一条
   let cand = await cdxSnaps(path);
   if (!cand.length) {
@@ -103,19 +117,33 @@ async function wbSnap(path) {
       if (c && c.available && c.timestamp) cand = [c.timestamp];
     } catch (e) { /* 落空 */ }
   }
-  for (const snapTs of cand.slice(0, 6)) {
+  // 2026-12-11：刷新时有时无的主因是 CDX 限流/快照挑到挑战页后直接判空；
+  // 本轮若无可用快照，兜底重取上次确认可用的快照时间戳，不直接回空。
+  const tried = new Set();
+  const tryTs = async (snapTs) => {
+    if (tried.has(snapTs)) return null;
+    tried.add(snapTs);
     let html = '';
     try {
       const r = await fetchOnce('http://web.archive.org/web/' + snapTs + 'id_/' + target, '');
       if (r.status === 200) html = r.html;
     } catch (e) { /* 下一条 */ }
-    if (!html || html.length < 2000) continue;
-    // 挑战页/空壳快照不要：须含视频卡或播放数据才算真内容
-    if (html.indexOf('Just a moment') >= 0) continue;
-    if (html.indexOf('/video/') < 0 && html.indexOf('stream_data') < 0 && html.indexOf('streamkey') < 0 && html.indexOf('video-item') < 0) continue;
+    if (!html || html.length < 2000) return null;
+    if (html.indexOf('Just a moment') >= 0) return null;
+    if (html.indexOf('/video/') < 0 && html.indexOf('stream_data') < 0 && html.indexOf('streamkey') < 0 && html.indexOf('video-item') < 0) return null;
     const out = { ts: Date.now(), html, snapTs };
     snapCache.set(target, out);
+    lastGoodSnap.set(target, snapTs);
     return out;
+  };
+  for (const snapTs of cand.slice(0, 6)) {
+    const got = await tryTs(snapTs);
+    if (got) return got;
+  }
+  const lg = lastGoodSnap.get(target);
+  if (lg) {
+    const got = await tryTs(lg);
+    if (got) return got;
   }
   return null;
 }
