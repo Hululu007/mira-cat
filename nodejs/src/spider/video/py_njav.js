@@ -96,48 +96,61 @@ function codeOfSlug(slug) {
   s = s.replace(/-(sub|uncensored-leak|english-subbed|chinese-subbed|subbed|leaked)$/, '');
   return s.replace(/-/g, '');
 }
+function isJavCode(slug) {
+  // 2026-12-11：MissAV/DMM 封面只认番号形 slug（字母 2–6 + 数字 2–5，如 dass-955）；
+  // “Chinese–…”这类非番号 slug 永远没有 MissAV/DMM 封面，探了也白白烧一次慢请求。
+  return /^[a-z]{2,6}-\d{2,5}$/i.test(String(slug || ''));
+}
 async function probeImg(u) {
   try {
-    const r = await req.get(u, { headers: { 'User-Agent': UA, 'Range': 'bytes=0-1023' }, timeout: 5000, responseType: 'arraybuffer', validateStatus: () => true });
+    const r = await req.get(u, { headers: { 'User-Agent': UA, 'Range': 'bytes=0-1023' }, timeout: 3000, responseType: 'arraybuffer', validateStatus: () => true });
     return r && (r.status === 200 || r.status === 206);
   } catch (e) { return false; }
 }
-async function fixCovers(list) {
+async function fixCovers(list, dropDead) {
   // 2026-12-10：逐条顺序探活——并行探 static.javcdn 时出口限流（VM 实测 9 并行
   // 全 5 秒超时、3 并行亦大面积超时，顺序探则 0.1–2.4 秒全通）；顺序最稳，
   // 多数原封面首探即过，列表不至于太慢。
+  // 2026-12-11：探活超时 5 秒→3 秒（好图 0.1–2.4 秒即回）；非番号 slug 跳过
+  // MissAV/DMM（无此封面）；dropDead=true 时最终无真图的条目直接去掉，不留白卡。
   const items = list || [];
+  const kept = [];
   for (const it of items) {
     try {
       if (!it || !it.vod_pic) continue;
-      if (await probeImg(it.vod_pic)) continue;
+      if (await probeImg(it.vod_pic)) { kept.push(it); continue; }
       const slug = String(it.vod_id || '').replace(/^njav:/, '');
       // 2026-12-10：后缀 slug（-sub/-uncensored-leak）的封面常存在去后缀番号路径下
       //（dass-955-sub 本体 404、dass-955 本体 206），先试去后缀 /resize/ 再走跨源兜底。
       const baseSlug = slug.replace(/-(sub|uncensored-leak|english-subbed|chinese-subbed|subbed|leaked)$/i, '').replace(/-(sub|uncensored-leak|english-subbed|chinese-subbed|subbed|leaked)$/i, '').toLowerCase();
       if (baseSlug && baseSlug !== slug.toLowerCase()) {
         const baseCover = 'https://static.javcdn.vip/resize/' + baseSlug + '/thumb_h.webp';
-        if (await probeImg(baseCover)) { it.vod_pic = baseCover; continue; }
+        if (await probeImg(baseCover)) { it.vod_pic = baseCover; kept.push(it); continue; }
       }
-      // MissAV 封面（番号保留横杠，如 dass-955-sub → dass-955）
+      // MissAV 封面（番号保留横杠，如 dass-955-sub → dass-955），仅番号形 slug 才试
       const dashCode = slug.replace(/-(sub|uncensored-leak|english-subbed|chinese-subbed|subbed|leaked)$/i, '').replace(/-(sub|uncensored-leak|english-subbed|chinese-subbed|subbed|leaked)$/i, '').toLowerCase();
-      if (dashCode && /^[a-z0-9][a-z0-9-]*[a-z0-9]$/.test(dashCode)) {
+      if (dashCode && isJavCode(dashCode)) {
         const missav = 'https://missav-cover.li768435813.workers.dev/?u=' + encodeURIComponent('https://d.surrit.com/' + dashCode + '/cover-t.jpg');
-        if (await probeImg(missav)) { it.vod_pic = missav; continue; }
+        if (await probeImg(missav)) { it.vod_pic = missav; kept.push(it); continue; }
       }
       const code = codeOfSlug(slug);
-      if (!code || !/^[a-z0-9]+$/.test(code)) continue;
-      const dmm = 'https://pics.dmm.co.jp/digital/video/' + code + '/' + code + 'pl.jpg';
-      if (await probeImgOk(dmm)) it.vod_pic = dmm;
-    } catch (e) { /* 兜底失败保留原封面 */ }
+      // 2026-12-11：列表不探 DMM——DMM 单次 2.8 秒且多为 now_printing 占位图，
+      // 极少救回条目，拖慢整页；DMM 只留详情兜底。列表最终无真图即去掉。
+      if (!dropDead && code && isJavCode(dashCode) && /^[a-z0-9]+$/.test(code)) {
+        const dmm = 'https://pics.dmm.co.jp/digital/video/' + code + '/' + code + 'pl.jpg';
+        if (await probeImgOk(dmm)) { it.vod_pic = dmm; kept.push(it); continue; }
+      }
+      // 最终无真图：dropDead 时去掉（不留白卡），否则保留原 URL（等站方生成）
+      if (!dropDead) kept.push(it);
+    } catch (e) { if (!dropDead) kept.push(it); }
   }
-  return list;
+  return kept;
 }
 // 探活且验最终地址：DMM 无图时 302 到 now_printing.jpg 占位图（跟跳后 200），
 // 须拒收占位图，否则封面会被换成“正在印制”假图。
 async function probeImgOk(u) {
   try {
-    const r = await req.get(u, { headers: { 'User-Agent': UA, 'Range': 'bytes=0-1023' }, timeout: 5000, responseType: 'arraybuffer', validateStatus: () => true });
+    const r = await req.get(u, { headers: { 'User-Agent': UA, 'Range': 'bytes=0-1023' }, timeout: 3000, responseType: 'arraybuffer', validateStatus: () => true });
     if (!(r && (r.status === 200 || r.status === 206))) return false;
     const finalUrl = (r.request && r.request.res && r.request.res.responseUrl) || u;
     if (/now_printing/i.test(finalUrl)) return false;
@@ -444,9 +457,10 @@ async function category(reqIn) {
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   const flt = body.filters || body.extend || {};
   const html = await getHtml(listUrlFor(id, page, flt));
-  const list = await fixCovers(parseCards(html));
-  // 上游每页 12 条：满页说明可能还有下一页，短页即末页。
-  const pagecount = list.length >= PAGE_SIZE ? page + 1 : page;
+  const parsed = parseCards(html);
+  const list = await fixCovers(parsed, true);
+  // 上游每页 12 条：满页说明可能还有下一页，短页即末页（按解析数算，去白卡后不足 12 也不算末页）。
+  const pagecount = parsed.length >= PAGE_SIZE ? page + 1 : page;
   return { page, pagecount, limit: PAGE_SIZE, total: list.length, list };
 }
 
