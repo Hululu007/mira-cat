@@ -447,7 +447,7 @@ async function resolvePlay(durl, html, cookie) {
   const rm = html.match(/data-resolve-url="([^"]+)"/i);
   const em = html.match(/data-embed-url="([^"]+)"/i);
   const embedUrl = em ? em[1] : '';
-  if (!tm || !rm) return { url: '', embedUrl };
+  if (!tm || !rm) return { url: '', embedUrl, type: '', proxyUrl: '' };
   try {
     const headers = {
       'User-Agent': UA,
@@ -460,9 +460,9 @@ async function resolvePlay(durl, html, cookie) {
     if (cookie) headers['Cookie'] = cookie;
     const { data } = await req.post(rm[1], '{}', { headers, timeout: 15000 });
     const j = typeof data === 'string' ? JSON.parse(data) : data;
-    if (j && j.ok && j.url) return { url: String(j.url), embedUrl };
+    if (j && j.ok && j.url) return { url: String(j.url), embedUrl, type: String(j.type || ''), proxyUrl: String(j.proxy_url || '') };
   } catch {}
-  return { url: '', embedUrl };
+  return { url: '', embedUrl, type: '', proxyUrl: '' };
 }
 
 // Worker 中转解析（主修法）：GET {WORKER}/resolve?u=<详情URL>，Worker 在单次调用内
@@ -471,9 +471,37 @@ async function resolveViaWorker(durl) {
   try {
     const r = await req.get(WORKER + '/resolve?u=' + encodeURIComponent(durl), { timeout: 20000, validateStatus: () => true });
     const j = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
-    if (j && j.ok && j.url) return { url: String(j.url), embedUrl: j.embedUrl || '' };
-    return { url: '', embedUrl: (j && j.embedUrl) || '' };
-  } catch (e) { return { url: '', embedUrl: '' }; }
+    if (j && j.ok && j.url) return { url: String(j.url), embedUrl: j.embedUrl || '', type: String(j.type || ''), proxyUrl: String(j.proxy_url || '') };
+    return { url: '', embedUrl: (j && j.embedUrl) || '', type: '', proxyUrl: '' };
+  } catch (e) { return { url: '', embedUrl: '', type: '', proxyUrl: '' }; }
+}
+
+// HLS 主单取最高真实档位（站方主单 ABR 从低档起步不升档；取顶档变体单锁最高画质，
+// 不编假档位；取不到变体回主单本身）。变体地址与主单同票据、同出口（现铸那刻的出口），
+// 播放器同出口取变体与分片才有效。
+async function topVariant(masterUrl, referer) {
+  try {
+    const r = await req.get(masterUrl, { headers: { 'User-Agent': UA, 'Referer': referer || HOST + '/' }, timeout: 12000, responseType: 'text', validateStatus: () => true });
+    const mt = String((r && r.data) || '');
+    if (!mt || mt.indexOf('#EXTM3U') < 0) return masterUrl;
+    const lines = mt.split('\n');
+    const vars = [];
+    for (let i = 0; i < lines.length; i++) {
+      const ln = (lines[i] || '').trim();
+      if (ln.indexOf('#EXT-X-STREAM-INF') !== 0) continue;
+      const rm = ln.match(/RESOLUTION=(\d+)x(\d+)/);
+      let vu = (lines[i + 1] || '').trim();
+      if (!vu || vu.charAt(0) === '#') continue;
+      if (!/^https?:\/\//i.test(vu)) {
+        try { vu = new URL(vu, masterUrl).href; } catch (e) { continue; }
+      }
+      vars.push({ h: rm ? parseInt(rm[2], 10) : 0, url: vu });
+    }
+    if (!vars.length) return masterUrl;
+    vars.sort((a, b) => b.h - a.h);
+    const top = vars.find((v) => v.h >= 720) || vars[0];
+    return top.url;
+  } catch (e) { return masterUrl; }
 }
 
 async function detail(reqIn) {
@@ -558,6 +586,29 @@ async function resolveDooplayer(embedUrl, durl) {
   return '';
 }
 
+// 播放前探活：票据绑出口/上游拒服时，现铸地址也可能是死的——直接回给播放器只会
+// 一直转圈。视频流 Range 取首字节验真（拒 "Stream proxy error"/HTML 500）；
+// HLS 主单取最高档变体并验主单含 #EXTM3U。探不过的地址绝不回，落到下一腿。
+async function probePlayable(url, type, referer) {
+  if (!url) return '';
+  try {
+    if (type === 'hls' || /\.m3u8(\?|$)/i.test(url)) {
+      // 调用方已取过顶档变体；这里只验该变体单是真媒体播单（#EXTM3U + #EXTINF）。
+      const r = await req.get(url, { headers: { 'User-Agent': UA, 'Referer': referer || HOST + '/' }, timeout: 10000, responseType: 'text', validateStatus: () => true });
+      const mt = String((r && r.data) || '');
+      if (r && r.status === 200 && mt.indexOf('#EXTM3U') >= 0 && mt.indexOf('#EXTINF') >= 0) return url;
+      return '';
+    }
+    const r = await req.get(url, { headers: { 'User-Agent': UA, 'Referer': referer || HOST + '/', 'Range': 'bytes=0-1023' }, timeout: 12000, responseType: 'arraybuffer', validateStatus: () => true });
+    if (!r || (r.status !== 200 && r.status !== 206) || !r.data) return '';
+    const b = Buffer.from(r.data);
+    if (b.length < 16) return '';
+    const head = b.slice(0, 64).toString('latin1');
+    if (/Stream proxy error|<!DOCTYPE|<html/i.test(head)) return '';
+    return url;
+  } catch (e) { return ''; }
+}
+
 async function play(reqIn) {
   let id = String((reqIn && reqIn.body && reqIn.body.id) || '').trim();
   id = subNormKey(id);
@@ -576,40 +627,48 @@ async function play(reqIn) {
   }
   if (/jav\.do\/videos\//i.test(id)) {
     const durl = id;
-    // ① Worker 中转（手机直解 419 的主修法）
-    let res = await resolveViaWorker(durl);
-    if (res.url) {
-      const subs = await subSearchAll(durl).catch(() => []);
-      const result = {
-        parse: 0,
-        url: res.url,
-        header: { 'User-Agent': UA, 'Referer': durl },
-      };
-      if (subs && subs.length) result.subs = subs;
-      return result;
+    // 2026-12-10：mostplayer 票据绑铸造出口——Worker 铸的票手机播不了（VM 直取同票据
+    // 亦 502），播放器必须用与自己同出口的票。① 手机/设备直连现铸优先（与播放器
+    // 同出口），Worker 铸造只作回落；② HLS 取主单最高真实档位变体单锁最高画质。
+    let res = { url: '', embedUrl: '', type: '', proxyUrl: '' };
+    let embedUrl = '';
+    try {
+      const r = await getFull(durl, HOST + '/');
+      const cookie = cookieFromHeaders(r.headers);
+      res = r.text ? await resolvePlay(durl, r.text, cookie) : { url: '', embedUrl: '', type: '', proxyUrl: '' };
+      embedUrl = res.embedUrl || '';
+    } catch (e) { /* 落到 Worker 腿 */ }
+    if (!res.url) {
+      try {
+        const wres = await resolveViaWorker(durl);
+        if (wres.url) res = wres;
+        if (!embedUrl) embedUrl = res.embedUrl || '';
+      } catch (e) { /* 落到 dooplayer */ }
     }
-    // ② 直连回落（VM/harness 侧 Cookie 通时可走；手机侧 419 后继续降级）
-    const r = await getFull(durl, HOST + '/');
-    const cookie = cookieFromHeaders(r.headers);
-    res = r.text ? await resolvePlay(durl, r.text, cookie) : { url: '', embedUrl: '' };
     if (res.url) {
-      const subs = await subSearchAll(durl).catch(() => []);
-      const result = {
-        parse: 0,
-        url: res.url,
-        header: { 'User-Agent': UA, 'Referer': durl },
-      };
-      if (subs && subs.length) result.subs = subs;
-      return result;
+      // HLS 先取顶档变体再探活；视频流直接探活。探不过的票不回播放器（否则一直转圈）。
+      let playUrl = res.url;
+      if (res.type === 'hls' || /\.m3u8(\?|$)/i.test(playUrl)) playUrl = await topVariant(playUrl, durl);
+      const ok = await probePlayable(playUrl, res.type, durl);
+      if (ok) {
+        const subs = await subSearchAll(durl).catch(() => []);
+        const result = {
+          parse: 0,
+          url: ok,
+          header: { 'User-Agent': UA, 'Referer': durl },
+        };
+        if (subs && subs.length) result.subs = subs;
+        return result;
+      }
     }
-    const dooUrl = await resolveDooplayer(res.embedUrl, durl);
+    const dooUrl = await resolveDooplayer(embedUrl, durl);
     if (dooUrl) {
       const subs = await subSearchAll(durl).catch(() => []);
-      const result = { parse: 0, url: dooUrl, header: { 'User-Agent': UA, Referer: res.embedUrl } };
+      const result = { parse: 0, url: dooUrl, header: { 'User-Agent': UA, Referer: embedUrl } };
       if (subs && subs.length) result.subs = subs;
       return result;
     }
-    return { parse: 1, url: res.embedUrl || durl };
+    return { parse: 1, url: embedUrl || durl };
   }
   return { parse: 1, url: id };
 }
