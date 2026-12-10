@@ -6,7 +6,12 @@ import req from '../../util/req.js';
 
 const KEY = 'py_supjav';
 const NAME = 'SupJav';
-const SITE = 'https://supjav.xxx';
+// 2026-12-11 重修：supjav.xxx 手机上加载不出内容。改多镜像并取——
+// supjav.xxx 与 supjav.com 两个 host 都试，先回内容者胜出；直连、
+// fetch、site-fetch 三腿各试。supjav.com 曾被 CF 硬拦机房出口，但
+// 手机是住宅 IP，未必被拦；supjav.xxx 若活着仍优先用它。
+const SITES = ['https://supjav.xxx', 'https://supjav.com'];
+const SITE = SITES[0];
 const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
 
 const CATS = [
@@ -60,20 +65,31 @@ async function getHtml(url, referer) {
     'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
     'Accept-Language': 'zh-TW,zh;q=0.9,en;q=0.7',
     'Referer': referer || SITE + '/',
+
   };
-  try {
-    const r = await req.get(url, { headers, timeout: 25000 });
-    const data = r && r.data != null ? (typeof r.data === 'string' ? r.data : String(r.data)) : '';
-    if (data && data.length > 200) return data;
-  } catch (e) { /* 换通道2 */ }
-  try {
-    const r = await fetch(url, { headers });
-    if (r && r.ok) { const txt = await r.text(); if (txt && txt.length > 200) return txt; }
-  } catch (e) { /* ignore */ }
-  try {
-    const sf = await fetch('https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(url), { headers });
-    if (sf && sf.ok) { const txt = await sf.text(); if (txt && txt.length > 200) return txt; }
-  } catch (e) { /* ignore */ }
+  // 多镜像：把 url 里的 host 换成另一镜像再试（路径不变）。
+  const urls = [url];
+  for (const s of SITES) {
+    if (url.indexOf(s) !== 0) {
+      const alt = url.replace(/^https:\/\/[^\/]+/, s);
+      if (urls.indexOf(alt) < 0) urls.push(alt);
+    }
+  }
+  for (const u of urls) {
+    try {
+      const r = await req.get(u, { headers, timeout: 25000 });
+      const data = r && r.data != null ? (typeof r.data === 'string' ? r.data : String(r.data)) : '';
+      if (data && data.length > 200) return data;
+    } catch (e) { /* 换腿 */ }
+    try {
+      const r = await fetch(u, { headers });
+      if (r && r.ok) { const txt = await r.text(); if (txt && txt.length > 200) return txt; }
+    } catch (e) { /* ignore */ }
+    try {
+      const sf = await fetch('https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(u), { headers });
+      if (sf && sf.ok) { const txt = await sf.text(); if (txt && txt.length > 200) return txt; }
+    } catch (e) { /* ignore */ }
+  }
   return '';
 }
 
@@ -83,7 +99,7 @@ async function getHtml(url, referer) {
 function parseCards(html) {
   const out = [];
   const seen = new Set();
-  const re = /<a\s[^>]*href="(https?:\/\/supjav\.xxx\/(\d+)\.html)"[^>]*title="([^"]*)"[^>]*>/g;
+  const re = /<a\s[^>]*href="(https?:\/\/supjav\.(?:xxx|com)\/(\d+)\.html)"[^>]*title="([^"]*)"[^>]*>/g;
   let m;
   while ((m = re.exec(html)) !== null) {
     const durl = m[1];
@@ -181,7 +197,7 @@ async function detail(reqIn) {
   const pic = ogI ? ogI[1] : '';
   // 播放按钮 data-link（可能多个服务器）
   const eps = [];
-  const dlRe = /data-link="(https?:\/\/supjav\.xxx\/play\/[^"]+)"/g;
+  const dlRe = /data-link="(https?:\/\/supjav\.(?:xxx|com)\/play\/[^"]+)"/g;
   let dm;
   let idx = 0;
   while ((dm = dlRe.exec(html)) !== null) {
@@ -196,7 +212,7 @@ async function detail(reqIn) {
   }
   if (!eps.length) eps.push('正片$' + durl);
   const catNames = [];
-  const catRe = /href="https?:\/\/supjav\.xxx\/category\/([^"]+)"[^>]*>([^<]+)</g;
+  const catRe = /href="https?:\/\/supjav\.(?:xxx|com)\/category\/([^"]+)"[^>]*>([^<]+)</g;
   let cm;
   while ((cm = catRe.exec(html)) !== null) {
     const c = CATS.find(x => x[2] === '/category/' + cm[1]);
@@ -204,7 +220,7 @@ async function detail(reqIn) {
     if (nm && !catNames.includes(nm)) catNames.push(nm);
   }
   const actors = [];
-  const acRe = /href="https?:\/\/supjav\.xxx\/actor\/([^"]+)"[^>]*>([^<]+)</g;
+  const acRe = /href="https?:\/\/supjav\.(?:xxx|com)\/actor\/([^"]+)"[^>]*>([^<]+)</g;
   let am;
   while ((am = acRe.exec(html)) !== null) {
     const nm = clean(am[2]);
@@ -416,7 +432,7 @@ async function play(reqIn) {
     if (!embedUrl) {
       // 集 id 不是播放页时回详情页取 data-link 再走一遍
       const dh = await getHtml(durl);
-      const dm = dh.match(/data-link="(https?:\/\/supjav\.xxx\/play\/[^"]+)"/);
+      const dm = dh.match(/data-link="(https?:\/\/supjav\.(?:xxx|com)\/play\/[^"]+)"/);
       if (dm) {
         const playPage = await getHtml(dm[1], durl);
         const im = playPage.match(/<iframe[^>]+src="([^"]+)"/i);
