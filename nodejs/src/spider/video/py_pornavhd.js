@@ -266,27 +266,61 @@ async function resolveRecordplay(embedUrl) {
   return null;
 }
 
-// playerrecord：embedorigin API 取主单（主单带独立音频轨，播放交主单）
-async function resolvePlayerrecord(embedUrl) {
+// playerrecord：两段式 #so-play 取数（2026-12-10 新腿，旧 embedorigin API 已 404）。
+// 嵌页 video.playerrecord.cfd/e/<code> 是 Next.js 应用：SSR 的 #so-play 元素含 JSON，
+// 其中 data.ad 是 ad-gate token（hls/mp4 此时均空）；客户端再取
+// /e/<code>?ad=<token>&ref=<详情页>，二次返回的 #so-play 即含真 hls 主单
+// （s1.so279tk.cc 签名主单，约 4 小时有效；主单单视频变体 + 独立音频轨，播放交主单）。
+// ad token 须现取现用（与嵌页同链取数）。
+async function resolvePlayerrecord(embedUrl, durl) {
   const code = (embedUrl.match(/playerrecord\.cfd\/e\/([A-Za-z0-9]+)/i) || [])[1] || '';
   if (!code) return null;
-  let info = null;
-  const playUrl = 'https://embedorigin.cc/app/v1/play/' + code + '?embed=1&ref=' + encodeURIComponent(PLAYER_ORIGIN + '/e/' + code);
-  const apiLegs = [
-    () => req.get(DFETCH + encodeURIComponent(playUrl), { headers: { 'User-Agent': UA }, timeout: 20000, responseType: 'text' }),
-    () => req.get(playUrl, { headers: { 'User-Agent': UA, Referer: PLAYER_ORIGIN + '/', Origin: PLAYER_ORIGIN }, timeout: 20000, responseType: 'text' }),
-  ];
-  for (const leg of apiLegs) {
-    try {
-      const r = await leg();
-      const parsed = JSON.parse(typeof r === 'string' ? r : String((r && r.data) || ''));
-      if (parsed && (parsed.hls || parsed.mp4)) { info = parsed; break; }
-    } catch (e) { /* 下一腿 */ }
+  const eurl = PLAYER_ORIGIN + '/e/' + code;
+  const fetchEmbed = async (u) => {
+    const legs = [
+      () => req.get(u, { headers: { 'User-Agent': UA, Referer: durl || PLAYER_ORIGIN + '/' }, timeout: 20000, responseType: 'text' }),
+      () => req.get(DFETCH + encodeURIComponent(u), { headers: { 'User-Agent': UA }, timeout: 25000, responseType: 'text' }),
+    ];
+    for (const leg of legs) {
+      try {
+        const r = await leg();
+        const t = typeof r === 'string' ? r : String((r && r.data) || '');
+        if (t && t.indexOf('so-play') >= 0) return t;
+      } catch (e) { /* 下一腿 */ }
+    }
+    return '';
+  };
+  const soPlay = (html) => {
+    const m = String(html || '').match(/id="so-play"[^>]*>([\s\S]*?)<\/\s*script/i) || String(html || '').match(/id="so-play"[^>]*>([^<]*)</i);
+    if (!m) return null;
+    try { return JSON.parse(m[1]); } catch (e) { return null; }
+  };
+  const html1 = await fetchEmbed(eurl);
+  if (!html1) return null;
+  const j1 = soPlay(html1);
+  const d1 = (j1 && j1.data) || {};
+  // 第一段若已含 hls/mp4（少数情况），直接用
+  let hls = t(d1.hls) || '';
+  let mp4 = t(d1.mp4) || '';
+  if (!hls && !mp4) {
+    const ad = t(d1.ad) || '';
+    if (!ad) return null;
+    // 不用 URLSearchParams（设备侧未证实可用）：手动拼查询串
+    const qp = ['ad=' + encodeURIComponent(ad)];
+    if (durl) qp.push('ref=' + encodeURIComponent(durl));
+    if (d1.rn) qp.push('rn=' + encodeURIComponent(d1.rn));
+    if (d1.fb) qp.push('fb=' + encodeURIComponent(d1.fb));
+    const html2 = await fetchEmbed(eurl + '?' + qp.join('&'));
+    if (!html2) return null;
+    const j2 = soPlay(html2);
+    const d2 = (j2 && j2.data) || {};
+    hls = t(d2.hls) || '';
+    mp4 = t(d2.mp4) || '';
   }
-  if (!info) return null;
-  if (info.mp4 && !info.hls) return { family: 'playerrecord', embedUrl, master: info.mp4, vars: [{ w: 0, h: 0, url: info.mp4 }], mp4: true };
-  const got = await fetchMasterVars(info.hls, PLAYER_ORIGIN + '/');
-  if (!got) return { family: 'playerrecord', embedUrl, master: info.hls, vars: [{ w: 0, h: 0, url: info.hls }] };
+  if (!hls && !mp4) return null;
+  if (mp4 && !hls) return { family: 'playerrecord', embedUrl, master: mp4, vars: [{ w: 0, h: 0, url: mp4 }], mp4: true };
+  const got = await fetchMasterVars(hls, PLAYER_ORIGIN + '/');
+  if (!got) return { family: 'playerrecord', embedUrl, master: hls, vars: [{ w: 0, h: 0, url: hls }] };
   if (got.vars.length && !got.vars[0].h) got.vars[0].h = await probeSegHeight(got.vars[0].url);
   return { family: 'playerrecord', embedUrl, master: got.master, vars: got.vars };
 }
@@ -372,9 +406,9 @@ async function resolveWishfast(embedUrl) {
   return null;
 }
 
-async function resolveEmbed(emb) {
+async function resolveEmbed(emb, durl) {
   if (emb.family === 'recordplay') return resolveRecordplay(emb.url);
-  if (emb.family === 'playerrecord') return resolvePlayerrecord(emb.url);
+  if (emb.family === 'playerrecord') return resolvePlayerrecord(emb.url, durl);
   if (emb.family === 'playrecord') return resolvePlayrecord(emb.url);
   if (emb.family === 'wishfast') return resolveWishfast(emb.url);
   return null;
@@ -396,7 +430,7 @@ async function resolveDetail(durl) {
   const embeds = collectEmbeds(html);
   for (const emb of embeds) {
     let res = null;
-    try { res = await resolveEmbed(emb); } catch (e) { res = null; }
+    try { res = await resolveEmbed(emb, durl); } catch (e) { res = null; }
     if (!res) continue;
     const tiers = pickTiers(res.vars);
     for (const v of tiers) lines.push([tierLabelWH(v.w, v.h), shellId(res.family, res.embedUrl, v.h)]);
