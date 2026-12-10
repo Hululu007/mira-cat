@@ -716,7 +716,28 @@ async function search(reqIn) {
           });
         }
       }
-      if (list.length) return { page, pagecount: Math.max(page, parseInt(j.pagecount, 10) || page), limit: list.length, total: list.length, list };
+      // 2026-12-11 搜番号补无码流出：jina 搜索只回有码版，流出版不在搜
+      // 索结果里（流出版在独立分类）。对每条结果番号，用 fans 镜探
+      // 一下 /cn/<code>-uncensored-leak 详情页，存在就并一条流出版
+      // （标题缀“无码流出”），不存在不加、搜索不因此变慢太多。
+      if (list.length) {
+        try {
+          for (const it of list.slice()) {
+            const c = String(it.vod_remarks || '').toLowerCase();
+            if (!c) continue;
+            const leakHtml = await fetchFansDetail('/cn/' + c + '-uncensored-leak', c);
+            if (leakHtml && leakHtml.length > 1000) {
+              list.push({
+                vod_id: HOST + '/cn/' + c + '-uncensored-leak',
+                vod_name: (it.vod_name || c) + '（无码流出）',
+                vod_pic: it.vod_pic,
+                vod_remarks: c + ' 无码流出',
+              });
+            }
+          }
+        } catch (e) { /* 流出版探不到就只回有码版 */ }
+        return { page, pagecount: Math.max(page, parseInt(j.pagecount, 10) || page), limit: list.length, total: list.length, list };
+      }
     }
   } catch (e) { /* 落直取兜底 */ }
   // jina 也没有时回落直取 .live 搜索（大概率仍被拦，仅作兜底）。
