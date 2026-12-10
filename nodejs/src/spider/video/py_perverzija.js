@@ -1,8 +1,8 @@
 // Perverzija Tube - 由 REX 模块 user.perverzija（作者 Tiamo）移植
-// 站点 https://tube.perverzija.com；播放链：详情页 iframe -> xtremestream 播放器页取 vt
-// -> proto_api castsign 取 ct -> castmaster 生成标准 HLS（变体按 q 分档）+ 自适应兜底
-// 注意：VM 侧 castsign 一律返回 forbidden-vt（VM 出口被拦，详情/列表/播放器页均通）；
-// 本链路为 REX 原作者实测链路，设备侧能否签发以用户真机为准。
+// 站点 https://tube.perverzija.com；播放链（2026-12-11 拆链版）：详情页 iframe
+// 取 videoId -> perv-xs1 Worker /m 补 X-XS-P 头取 xs1 主单/变体（分片直出
+// 原地址、播放器用手机网络直取）；裸主单当兜底。旧 proto_api castsign 已死
+// （403 forbidden-vt），竞速裸变体线播放器取不到（缺 X-XS-P 头），均已停用。
 import req from '../../util/req.js';
 
 const KEY = 'py_perverzija';
@@ -220,35 +220,19 @@ async function resolveStream(url, d) {
     STREAM_CACHE.set(d.videoId, { t: Date.now(), lines });
     return lines;
   };
-  // 2026-12-11：xs1 各 host 逐个串行试会互相拖死（某 host 挂起 25 秒即拖垮
-  // 详情时限），改并行竞速、12 秒超时，先拿到探活档位线的 host 胜出。
-  try {
-    const raced = await Promise.all(xsHosts.map(async (b) => {
-      try {
-        const masterUrl = b + '/player/xs1.php?data=' + d.videoId;
-        const master = await getText(masterUrl, playerReferer, { 'X-XS-P': '1' }, 12000);
-        if (!master || master.indexOf('#EXTM3U') < 0) return null;
-        const quals = parseMaster(master, b);
-        if (!quals.length) return null;
-        const lines = [];
-        for (const q of quals) {
-          if (await playlistAlive(q.url, playerReferer, { 'X-XS-P': '1' }, 12000)) lines.push({ name: q.label, desc: q.label, url: q.url });
-        }
-        return lines.length ? lines : null;
-      } catch (e) { return null; }
-    }));
-    for (const r of raced) { if (r) return cacheLines(r); }
-  } catch (e) { /* 落入回落 */ }
-  // 回落：旧 proto_api（castsign 403 已死，大概率仍失败，仅保底；全程包住，失败不抛）
-  try {
-    const lines = await resolveProtoApi(url, d, playerReferer, parseMaster, cacheLines);
-    if (lines && lines.length) return lines;
-  } catch (e) { /* 落入终兜底 */ }
-  // 2026-12-11 终兜底：服务端探活失败只说明服务端出口被硬拦，不等于手机播不了——
-  // xs1 主单无令牌，播放器在手机上用本机网络直取主单，分档由播放器自选。
-  // 把三家主单地址当“自适应”线交给播放器试，绝不编分辨率、不回懒解析记号。
+  // 2026-12-11 终局根因（用户真机：三条“自适应”全灭）：
+  // xs1 主单/变体不用 X-XS-P 就 403——播放器直取裸地址发不出这个头，必死；
+  // 且竞速/探活出的裸变体地址同样要这个头，播放器照样 403，探活通≠能播。
+  // 分片（xspcdn）从所有服务器出口都 404（VM/CF/真 IP/换头/新片全试过），
+  // 只剩手机本机 IP 可能过。于是拆链：播单走 perv-xs1 Worker（v2，补头），
+  // 分片直出原地址、播放器用手机网络直取。详情不再竞速探活（12 秒白烧），
+  // 直接回 Worker 线 + 裸主单兜底。
+  // Worker 线一律走 pervm1：实测 pervm1 主单经 Worker 回 200，pervl5 回 403
+  // （CF 出口按 host 拦）；裸兜底仍列三家。
+  const masterUrl = 'https://pervm1.xtremestream.xyz/player/xs1.php?data=' + d.videoId;
+  const workerLine = { name: '自适应', desc: '自适应', url: 'https://perv-xs1.li768435813.workers.dev/m?u=' + encodeURIComponent(masterUrl) };
   const masterLines = xsHosts.slice(0, 3).map((b) => ({ name: '自适应', desc: '自适应', url: b + '/player/xs1.php?data=' + d.videoId }));
-  return cacheLines(masterLines);
+  return cacheLines([workerLine].concat(masterLines));
 }
 
 async function resolveProtoApi(url, d, playerReferer, parseMaster, cacheLines) {
