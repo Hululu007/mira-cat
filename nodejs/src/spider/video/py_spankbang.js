@@ -194,12 +194,36 @@ function parseCards(html, host) {
     // 图床播不了 mp4 → 全是白卡。真封面在 <img src>（tbi.sb-cd.com/*.jpg），
     // data-* 只在图片后缀时才认；封面走 site-fetch /img 代理（sb-cd.com 已
     // 在白名单，实测 200 image/jpeg）。
+    // 2026-12-11 六修：热门/趋势用旧快照，卡片里 <img src> 常是协议相对
+    // （//tbi.sb-cd.com/...）或 Wayback im_ 改写地址，正则抓不到 → 全是
+    // 无封面白卡。兜底：窗口内扫任意图片后缀 URL（tbi.sb-cd.com 优先），
+    // 并把 im_/ 后面的真实地址剥出来。
     let pic = (win.match(/<img[^>]+src="(https:[^"]+)"/i) || [])[1] || '';
     if (!pic) {
       const d = (win.match(/data-(?:original|src|lazy)="([^"]+)"/i) || [])[1] || '';
       if (d && !/\.mp4(\?|$)/i.test(d)) pic = d;
     }
-    if (pic) pic = 'https://site-fetch.li768435813.workers.dev/img?u=' + encodeURIComponent(absPic(pic, host));
+    if (!pic) {
+      const im = win.match(/im_\/((?:https?:)?\/\/tbi\.sb-cd\.com\/[^"'\s]+\.(?:jpg|jpeg|png|webp))/i);
+      if (im) pic = im[1];
+    }
+    if (!pic) {
+      const any = win.match(/(?:https?:)?\/\/tbi\.sb-cd\.com\/[^"'\s]+\.(?:jpg|jpeg|png|webp)/i);
+      if (any) pic = any[0];
+    }
+    if (!pic) {
+      const any2 = win.match(/(?:https?:)?\/\/[^"'\s]+\.(?:jpg|jpeg|png|webp)/i);
+      if (any2 && !/logo\.svg|RTA/i.test(any2[0])) pic = any2[0];
+    }
+    if (pic && pic.indexOf('http') !== 0) pic = 'https:' + pic;
+    // 2026-12-11 六修续：旧快照封面在 cdnthumb*.spankbang.com，site-fetch
+    // 代取回 403（宿主拦服务器出口），/img 代理走不通；改直连原地址、让
+    // 手机图片加载器自己取（手机住宅 IP 未必被拦）。tbi.sb-cd.com 仍走
+    // site-fetch /img 代理（已实测 200）。
+    if (pic) {
+      if (/cdnthumb\d*\.spankbang\.com/i.test(pic)) pic = absPic(pic, host);
+      else pic = 'https://site-fetch.li768435813.workers.dev/img?u=' + encodeURIComponent(absPic(pic, host));
+    }
     const remarks = clean((win.match(/data-testid="video-item-length"[^>]*>([^<]+)</i) || win.match(/class="[^"]*(?:duration|time)[^"]*"[^>]*>([^<]+)</i) || [])[1] || '');
     seen[id] = true;
     list.push({ vod_id: id, vod_name: title, vod_pic: pic, vod_remarks: remarks });
@@ -322,7 +346,11 @@ async function resolveDetail(durl) {
   const hit = mintCache.get(durl);
   if (hit && Date.now() - hit.ts < 120000) return hit.out;
   const path = durl.replace(/^https?:\/\/[^/]+/, '');
-  const html = await fetchParsed(path, (h) => (h.indexOf('stream_data') >= 0 || h.indexOf('stream_url_') >= 0 || h.indexOf('data-streamkey') >= 0 ? h : null));
+  // 2026-12-11 七修：详情页快照里的 stream_data 签名已过期、且常无
+  // data-streamkey，旧解析器见 stream_data 就收、导致 streamkey 现铸
+  // 永远跑不到。改严：只收含 data-streamkey 的 HTML（新鲜现铸的钥匙），
+  // 快照无钥匙时自动落到现取腿（手机直连详情页取新鲜钥匙）。
+  const html = await fetchParsed(path, (h) => (h.indexOf('data-streamkey') >= 0 ? h : null));
   if (!html) return null;
   const title = clean((html.match(/<h1[^>]*>([^<]+)</i) || [])[1] || (html.match(/og:title" content="([^"]+)"/i) || [])[1] || 'SpankBang');
   const pic = absPic((html.match(/og:image" content="([^"]+)"/i) || [])[1] || '', 'https://spankbang.com');
