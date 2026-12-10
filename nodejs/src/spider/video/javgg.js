@@ -58,8 +58,8 @@ import req from '../../util/req.js';
 
 const KEY = 'py_javgg';
 const NAME = 'JavGG';
-const SITE = 'https://javgg.co';
-const BACKUP_SITE = 'https://javgg.net';
+const SITE = 'https://javgg.net';
+const BACKUP_SITE = 'https://javgg.co';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 const REFERER = SITE + '/';
 // vidhide 全链代理 Worker 基址（用户手动部署 javgg-vidhide-worker.js 后填入，
@@ -199,18 +199,21 @@ async function getTextInner(url, headers, minLen, timeoutMs) {
     ...(headers || {}),
   };
   const need = minLen || 500;
+  // 2026-12-10：.co 已挂，只剩 WordPress 错误页（200 但 2207 字节，标题 "WordPress › Error"），
+  // 必须当失败拒收，否则 failover 永不触发、列表 0 条。错误页无 "item movies" 卡片亦可判。
+  const isWpError = (s) => s.indexOf('WordPress › Error') >= 0 || s.indexOf('<title>WordPress') >= 0 || /<title[^>]*>\s*WordPress\s*›\s*Error/i.test(s);
   try {
     const { data, status } = await req.get(url, { headers: h, timeout: to, responseType: 'text' });
     if (status === 200 && data) {
       const txt = typeof data === 'string' ? data : String(data);
-      if (txt.length >= need) return txt;
+      if (txt.length >= need && !isWpError(txt)) return txt;
     }
   } catch (e) { /* 换通道2 */ }
   try {
     const r = await withTimeout(fetch(url, { headers: h }), to);
     if (r.ok) {
       const txt = await r.text();
-      if (txt.length >= need) return txt;
+      if (txt.length >= need && !isWpError(txt)) return txt;
     }
   } catch (e) { /* ignore */ }
   return '';
