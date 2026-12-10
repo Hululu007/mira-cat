@@ -57,7 +57,11 @@ function absPic(p, host) {
   return p;
 }
 async function fetchOnce(url, referer, jinaHtml, ua) {
-  const headers = { 'User-Agent': ua || UA, 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'zh-CN,zh;q=0.9', 'Sec-Fetch-Dest': 'document', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Site': 'none', 'Upgrade-Insecure-Requests': '1' };
+  // 2026-12-11：Sec-Fetch-Site 须与 Referer 一致——旧版 Referer 是站内页却硬写
+  // 'none'，真浏览器从不这样发，CF 机器人规则可能据此拦手机请求。站内跳转发
+  // same-origin，无 Referer 才发 none。
+  const sameSite = !!referer && /spankbang\.(com|party|porn|name)/i.test(referer);
+  const headers = { 'User-Agent': ua || UA, 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'zh-CN,zh;q=0.9', 'Sec-Fetch-Dest': 'document', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Site': sameSite ? 'same-origin' : 'none', 'Upgrade-Insecure-Requests': '1' };
   if (referer) headers.Referer = referer;
   if (jinaHtml) headers['x-respond-with'] = 'html';
   const r = await req.get(url, { headers, timeout: 12000, responseType: 'text', validateStatus: () => true });
@@ -129,10 +133,10 @@ async function fetchParsed(path, parser) {
   // （住宅出口可能过 CF），再走 site-fetch、dfetch；三腿全是挑战页/空页才
   // 回诊断。VM 侧三腿都 403 是已知现象，真机才是定性。
   const target = 'https://spankbang.com' + path;
-  const legs = [target, SITEFETCH + encodeURIComponent(target), DFETCH + encodeURIComponent(target)];
+  const legs = [target, SITEFETCH + encodeURIComponent(target), DFETCH + encodeURIComponent(target), 'https://r.jina.ai/' + target];
   for (const u of legs) {
     try {
-      const r = await fetchOnce(u, 'https://spankbang.com/');
+      const r = await fetchOnce(u, 'https://spankbang.com/', u.indexOf('r.jina.ai/') >= 0);
       if (r.status !== 200 || !r.html || r.html.length < 2000) continue;
       if (r.html.indexOf('Just a moment') >= 0 || r.html.indexOf('Attention Required') >= 0) continue;
       if (r.html.indexOf('/video/') < 0 && r.html.indexOf('video-item') < 0) continue;
@@ -268,7 +272,9 @@ async function parseStreamData(html, referer) {
 }
 async function streamkeyLines(key, durl) {
   const body = 'id=' + encodeURIComponent(key) + '&data=0';
-  const heads = { 'User-Agent': UA, Referer: durl, 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/x-www-form-urlencoded' };
+  // 2026-12-11：XHR 也按真浏览器发全套——旧版缺 Origin 与 Sec-Fetch-*，
+  // CF 可能据此拦手机现铸。Referer 是详情页，Origin 是站根。
+  const heads = { 'User-Agent': UA, Referer: durl, Origin: 'https://spankbang.com', 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/x-www-form-urlencoded', Accept: '*/*', 'Sec-Fetch-Dest': 'empty', 'Sec-Fetch-Mode': 'cors', 'Sec-Fetch-Site': 'same-origin' };
   const tries = [
     async () => { const r = await req.post('https://spankbang.com/api/videos/stream', body, { headers: heads, timeout: 15000, responseType: 'text' }); return String((r && r.data) || ''); },
     async () => { const r = await req.post('https://spankbang.party/api/videos/stream', body, { headers: heads, timeout: 15000, responseType: 'text' }); return String((r && r.data) || ''); },
