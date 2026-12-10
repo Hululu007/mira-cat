@@ -256,13 +256,19 @@ async function resolveRecordplay(embedUrl) {
   let links = null;
   try { links = JSON.parse(lm[1]); } catch (e) { return null; }
   const order = ['hls4', 'hls3', 'hls2'];
+  let firstMaster = '';
   for (const key of order) {
     const raw = links[key];
     if (!raw) continue;
     const master = raw.indexOf('http') === 0 ? raw : 'https://recordplay.biz' + raw;
+    if (!firstMaster) firstMaster = master;
     const got = await fetchMasterVars(master, embedUrl);
     if (got) return { family: 'recordplay', embedUrl, master: got.master, vars: got.vars };
   }
+  // 2026-12-10：主单令牌绑 ASN/IP（t= 签名含 asn=），蜘蛛侧（VM/中转出口轮换）
+  // 探活恒 403，但令牌是手机直连嵌页现铸的、播放器同出口取主单大概率能通；
+  // playerrecord/playrecord 同款：探不过照样回现铸主单，不回空线。
+  if (firstMaster) return { family: 'recordplay', embedUrl, master: firstMaster, vars: [{ w: 0, h: 0, url: firstMaster }] };
   return null;
 }
 
@@ -396,13 +402,17 @@ async function resolveWishfast(embedUrl) {
   if (!lm) return null;
   let links = null;
   try { links = JSON.parse(lm[1]); } catch (e) { return null; }
+  let firstMaster = '';
   for (const key of ['hls4', 'hls3', 'hls2']) {
     const raw = links[key];
     if (!raw) continue;
     const master = raw.indexOf('http') === 0 ? raw : 'https://wishfast.top' + raw;
+    if (!firstMaster) firstMaster = master;
     const got = await fetchMasterVars(master, embedUrl);
     if (got) return { family: 'wishfast', embedUrl, master: got.master, vars: got.vars };
   }
+  // 同 recordplay：令牌绑铸造出口，蜘蛛侧探不过照样回现铸主单（与直链分支同款）。
+  if (firstMaster) return { family: 'wishfast', embedUrl, master: firstMaster, vars: [{ w: 0, h: 0, url: firstMaster }] };
   return null;
 }
 
