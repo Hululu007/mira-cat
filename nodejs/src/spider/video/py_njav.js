@@ -288,7 +288,11 @@ function parseCards(html) {
     if (seen.has(slug)) continue;
     seen.add(slug);
     const imgM = /data-original="([^"]+)"/.exec(chunk) || /data-src="([^"]+)"/.exec(chunk) || /<img[^>]+src="(https:\/\/static\.javcdn[^"]+)"/.exec(chunk);
-    const cover = imgM ? bigCover(imgM[1]) : ('https://static.javcdn.vip/resize/' + slug + '/thumb_h.webp');
+    // 2026-12-11 封面修：slug 带 -sub 后缀（字幕版）时，拼出的封面 URL
+    // 404（实测 dass-955-sub/hmn-637-sub 皆 404，去后缀即 200）。
+    // 封面一律用去后缀的番号拼，vod_id 仍保留原 slug。
+    const coverSlug = slug.replace(/-sub$/i, '').replace(/-chinese-subtitle$/i, '');
+    const cover = imgM ? bigCover(imgM[1]).replace(/-sub(?=\/thumb)/i, '') : ('https://static.javcdn.vip/resize/' + coverSlug + '/thumb_h.webp');
     const nameM = /<div class="detail">\s*<a[^>]*>([^<]+)<\/a>/.exec(chunk) || /<div class="name">([^<]+)<\/div>/.exec(chunk);
     const title = nameM ? decodeHtml(nameM[1]).trim() : slug.toUpperCase();
     const durM = /<div class="duration">([^<]+)<\/div>/.exec(chunk) || /<i class="ribbon">([^<]+)<\/i>/.exec(chunk);
