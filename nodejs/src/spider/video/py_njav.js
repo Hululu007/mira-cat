@@ -80,11 +80,16 @@ function decodeHtml(s) {
 }
 
 function bigCover(u) {
-  return String(u || '').replace('/resize/', '/images/');
+  return String(u || '');
 }
 
+// 2026-12-10：/resize/ 就是站方现用封面路径，不要再转 /images/（老路径；
+// 新片双路径皆 404、老片双路径皆 200，转换于事无补）。封面以站方原 URL 为准。
+
 // 封面兜底：站方最新上传的封面生成滞后（static.javcdn 404，只影响最新更新/新片发布），
-// 探活 404 时按番号换 DMM 官方封面（探活通才用）
+// 探活 404 时先按番号试 MissAV 封面（d.surrit.com/<番号>/cover-t.jpg，经 missav-cover
+// Worker，dass-955/hmn-637/roe-303 等实测 200），再试 DMM；DMM 回 now_printing 占位图
+// 时必须拒收（跟跳后见 200 会误判通过），最终无真图则保留原 URL（等站方生成），不换占位图。
 function codeOfSlug(slug) {
   let s = String(slug || '').toLowerCase();
   s = s.replace(/-(sub|uncensored-leak|english-subbed|chinese-subbed|subbed|leaked)$/, '');
@@ -103,13 +108,30 @@ async function fixCovers(list) {
       if (!it || !it.vod_pic) return;
       if (await probeImg(it.vod_pic)) return;
       const slug = String(it.vod_id || '').replace(/^njav:/, '');
+      // MissAV 封面（番号保留横杠，如 dass-955-sub → dass-955）
+      const dashCode = slug.replace(/-(sub|uncensored-leak|english-subbed|chinese-subbed|subbed|leaked)$/i, '').replace(/-(sub|uncensored-leak|english-subbed|chinese-subbed|subbed|leaked)$/i, '').toLowerCase();
+      if (dashCode && /^[a-z0-9][a-z0-9-]*[a-z0-9]$/.test(dashCode)) {
+        const missav = 'https://missav-cover.li768435813.workers.dev/?u=' + encodeURIComponent('https://d.surrit.com/' + dashCode + '/cover-t.jpg');
+        if (await probeImg(missav)) { it.vod_pic = missav; return; }
+      }
       const code = codeOfSlug(slug);
       if (!code || !/^[a-z0-9]+$/.test(code)) return;
       const dmm = 'https://pics.dmm.co.jp/digital/video/' + code + '/' + code + 'pl.jpg';
-      if (await probeImg(dmm)) it.vod_pic = dmm;
+      if (await probeImgOk(dmm)) it.vod_pic = dmm;
     } catch (e) { /* 兜底失败保留原封面 */ }
   }));
   return list;
+}
+// 探活且验最终地址：DMM 无图时 302 到 now_printing.jpg 占位图（跟跳后 200），
+// 须拒收占位图，否则封面会被换成“正在印制”假图。
+async function probeImgOk(u) {
+  try {
+    const r = await req.get(u, { headers: { 'User-Agent': UA, 'Range': 'bytes=0-1023' }, timeout: 5000, responseType: 'arraybuffer', validateStatus: () => true });
+    if (!(r && (r.status === 200 || r.status === 206))) return false;
+    const finalUrl = (r.request && r.request.res && r.request.res.responseUrl) || u;
+    if (/now_printing/i.test(finalUrl)) return false;
+    return true;
+  } catch (e) { return false; }
 }
 
 function unescapeCfg(s) {
@@ -443,12 +465,22 @@ async function detail(reqIn) {
   const h1M = /<h1>([^<]+)<\/h1>/.exec(html);
   const title = h1M ? decodeHtml(h1M[1]).trim() : slug.toUpperCase();
   const postM = /data-poster="([^"]+)"/.exec(html);
-  let cover = postM ? bigCover(postM[1]) : ('https://static.javcdn.vip/images/' + slug + '/thumb_h.webp');
+  const origCover = postM ? bigCover(postM[1]) : ('https://static.javcdn.vip/resize/' + slug + '/thumb_h.webp');
+  let cover = origCover;
   if (!(await probeImg(cover))) {
-    const code = codeOfSlug(slug);
-    if (code && /^[a-z0-9]+$/.test(code)) {
-      const dmm = 'https://pics.dmm.co.jp/digital/video/' + code + '/' + code + 'pl.jpg';
-      if (await probeImg(dmm)) cover = dmm;
+    // 与 fixCovers 同款兜底：MissAV 封面优先，DMM 次之（拒 now_printing 占位图）
+    let fixed = false;
+    const dashCode = String(slug || '').replace(/-(sub|uncensored-leak|english-subbed|chinese-subbed|subbed|leaked)$/i, '').replace(/-(sub|uncensored-leak|english-subbed|chinese-subbed|subbed|leaked)$/i, '').toLowerCase();
+    if (dashCode && /^[a-z0-9][a-z0-9-]*[a-z0-9]$/.test(dashCode)) {
+      const missav = 'https://missav-cover.li768435813.workers.dev/?u=' + encodeURIComponent('https://d.surrit.com/' + dashCode + '/cover-t.jpg');
+      if (await probeImg(missav)) { cover = missav; fixed = true; }
+    }
+    if (!fixed) {
+      const code = codeOfSlug(slug);
+      if (code && /^[a-z0-9]+$/.test(code)) {
+        const dmm = 'https://pics.dmm.co.jp/digital/video/' + code + '/' + code + 'pl.jpg';
+        if (await probeImgOk(dmm)) cover = dmm;
+      }
     }
   }
   const lenM = /data-len="([^"]+)"/.exec(html);
