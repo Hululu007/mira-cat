@@ -220,7 +220,7 @@ async function fetchMasterVars(master, referer) {
   const legs = [master, DFETCH + encodeURIComponent(master)];
   for (const mu of legs) {
     try {
-      const mr = await req.get(mu, { headers: { 'User-Agent': UA, Referer: referer || '' }, timeout: 12000, responseType: 'text', validateStatus: () => true });
+      const mr = await req.get(mu, { headers: { 'User-Agent': UA, Referer: referer || '' }, timeout: 8000, responseType: 'text', validateStatus: () => true });
       const tx = String((mr && mr.data) || '');
       if (mr && mr.status === 200 && tx.indexOf('#EXTM3U') >= 0) { mt = tx; break; }
     } catch (e) { /* 下一腿 */ }
@@ -246,16 +246,23 @@ function pickTiers(vars) {
   return hi.length ? hi : sorted.slice(0, 1);
 }
 
-// recordplay（StreamHG/xupload）：嵌页打包脚本解包 → links 主单（hls4 优先，现铸同链取主单）
+// recordplay（StreamHG/xupload）：嵌页打包脚本解包 → links 主单（hls2 优先，现铸同链取主单）
 async function resolveRecordplay(embedUrl) {
-  const html = await fetchParsed(embedUrl, (h) => (h.indexOf("split('|')") >= 0 ? h : null));
-  if (!html) return null;
+  // 2026-12-11：嵌页必须直连取——links 里的主单令牌含 asn=，绑取嵌页那次请求的
+  // 出口；经 dfetch/jina 中转取嵌页会铸出中转 ASN 的令牌，播放器（手机出口）
+  // 取主单即 403，只能转圈。直连失败宁可无线路，不回毒令牌。
+  let html = '';
+  try { html = await fetchOnce(embedUrl, SITE + '/'); } catch (e) { html = ''; }
+  if (!html || html.indexOf("split('|')") < 0) return null;
   const un = unpackPacker(html);
   const lm = un.match(/var links=(\{[\s\S]*?\});/);
   if (!lm) return null;
   let links = null;
   try { links = JSON.parse(lm[1]); } catch (e) { return null; }
-  const order = ['hls4', 'hls3', 'hls2'];
+  // 2026-12-11：hls2（真 .m3u8，premilkyway）优先；hls3 是 .txt 主单，其宿主
+  // strategicplanning.sbs 根路径即 404、主单取不到，旧顺序把它当 firstMaster
+  // 交给播放器只会转圈。hls4 有则其后。
+  const order = ['hls2', 'hls4', 'hls3'];
   let firstMaster = '';
   for (const key of order) {
     const raw = links[key];
@@ -403,7 +410,7 @@ async function resolveWishfast(embedUrl) {
   let links = null;
   try { links = JSON.parse(lm[1]); } catch (e) { return null; }
   let firstMaster = '';
-  for (const key of ['hls4', 'hls3', 'hls2']) {
+  for (const key of ['hls2', 'hls4', 'hls3']) {
     const raw = links[key];
     if (!raw) continue;
     const master = raw.indexOf('http') === 0 ? raw : 'https://wishfast.top' + raw;
