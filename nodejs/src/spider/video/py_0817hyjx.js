@@ -73,6 +73,16 @@ function absUrl(u) {
   return u;
 }
 
+const IMG_PROXY = 'https://site-fetch.li768435813.workers.dev/img?u=';
+// 2026-12-10晚：cdnimg 海报宿主经 site-fetch /img 代理出图（App 只跟 Worker 说话）；
+// 非 cdnimg 地址原样回（不动别的图源）。
+function proxyImg(u) {
+  u = String(u || '').trim();
+  if (!u) return '';
+  if (/^https?:\/\/[^/]*cdnimg\d+\.com\//i.test(u)) return IMG_PROXY + encodeURIComponent(u);
+  return u;
+}
+
 async function getHtml(url) {
   let full = String(url || '');
   if (full.startsWith('//')) full = 'https:' + full;
@@ -136,14 +146,13 @@ function parseCards(html) {
     const href = '/cn/' + slugM[1];
     if (seen.has(href)) continue;
     seen.add(href);
-    // 2026-12-10：封面不在 img src 里——src 是 1x1 透明 GIF 占位，真封面在 data-xsg-c
-    // （如 https://res.assetflownode.com/c1/j/video-covers/missav/<slug>.cache，实测 200）。
-    // 优先取 data-xsg-c（须为 http(s) 真地址），占位图（data:image/）丢弃。
-    const xsgM = inner.match(/data-xsg-c=["'](https?:[^"']+)["']/i);
-    const imgM = inner.match(/<img[^>]+src=["']([^"']+)["'][^>]*>/i);
-    let pic = '';
-    if (xsgM) pic = xsgM[1].trim();
-    else if (imgM && !/^data:image\//i.test(imgM[1].trim())) pic = imgM[1].trim();
+    // 2026-12-10晚：data-xsg-c 的 .cache 不是图——实测 200 但 Content-Type 是
+    // application/octet-stream，首字节 ae 44 f0 73（加密 blob，与真图同字节数
+    // 但内容全是密文），App 图片加载器解不出来，故封面全灭。真图是详情页
+    // cfg.poster 同款海报 https://webp.cdnimg983690.com/video-covers/missav/<slug>.jpg
+    // （实测 image/jpeg，FC2/HEYZO/巨乳分类 slug 均通），经 site-fetch /img 代理出图。
+    // data-xsg-c 自此弃用；img src 在样本里全是 1x1 占位图，不再取。
+    const pic = proxyImg('https://webp.cdnimg983690.com/video-covers/missav/' + slugM[1] + '.jpg');
     const altM = inner.match(/<img[^>]+alt=["']([^"']*)["']/i);
     const durM = inner.match(/ms2-duration[^>]*>([^<]+)</);
     const title = clean(altM ? altM[1] : '');
@@ -553,7 +562,7 @@ async function detail(reqIn) {
       try {
         const cfg = JSON.parse(cfgM[1]);
         if (cfg.source && String(cfg.source).startsWith('https://')) playUrl = String(cfg.source);
-        if (cfg.poster) posterPic = String(cfg.poster);
+        if (cfg.poster) posterPic = proxyImg(String(cfg.poster));
       } catch (e) { /* ignore */ }
     }
     if (!playUrl) {
@@ -563,7 +572,7 @@ async function detail(reqIn) {
   }
   if (!posterPic) {
     const slug = rawId.split('/').filter(Boolean).pop() || '';
-    if (slug) posterPic = 'https://webp.cdnimg261015.com/video-covers/missav/' + slug + '.jpg';
+    if (slug) posterPic = proxyImg('https://webp.cdnimg261015.com/video-covers/missav/' + slug + '.jpg');
   }
   return {
     list: [{
