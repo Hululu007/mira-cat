@@ -42,7 +42,7 @@ import req from '../../util/req.js';
 const KEY = 'py_javneon';
 const NAME = 'JavNeon';
 const HOST = 'https://javneon.tv/';
-const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
 
 function H(referer) {
   return {
@@ -456,6 +456,32 @@ async function listSmart(url, referer) {
 }
 
 async function home() {
+  // 2026-12-10 五修：首页改 live 优先、镜像兜底（与 category() 同款）。
+  // 旧版首页先读镜像，镜像自 2026-11-07 冻结，首页“最新”永远停在 11.07；
+  // live 通则首页实时更新，live 不通（挑战页/空列表）再回落镜像，不比现在差。
+  const live = await listSmart(HOST, HOST);
+  if (live.list && live.list.length) {
+    return {
+      class: [
+        { type_id: 'censored-jav/', type_name: '有修正' },
+        { type_id: 'uncensored-jav/', type_name: '無修正' },
+        { type_id: 'tag-huge-butt/', type_name: '大屁股' },
+        { type_id: 'chinese-subtitles/', type_name: '中文字幕' },
+        { type_id: 'reducing-mosaic/', type_name: '破解马赛克' },
+        { type_id: 'english-subtitles/', type_name: '英文字幕' },
+        { type_id: 'popular/', type_name: '人气' },
+        { type_id: 'tag-big-tits/', type_name: '巨乳' },
+        { type_id: 'tag-creampie/', type_name: '中出' },
+        { type_id: 'tag-solowork/', type_name: '单人作品' },
+        { type_id: 'tag-married-woman/', type_name: '人妻' },
+        { type_id: 'tag-beautiful-girl/', type_name: '美少女' },
+        { type_id: 'maker-s1-no-1-style/', type_name: 'S1' },
+        { type_id: 'amateur/', type_name: '素人' },
+      ],
+      filters: {},
+      list: live.list,
+    };
+  }
   const mj = await fetchMirrorJson('censored-jav');
   if (mj) {
     const list = mj.items.slice(0, 24).map(mirrorToVod);
