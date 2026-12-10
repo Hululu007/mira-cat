@@ -817,29 +817,47 @@ async function detail(reqIn) {
       vod_actor: actors.join(','),
       vod_content: name,
       vod_play_from: '正片',
-      vod_play_url: `720p$${id}`,
+      // 2026-12-10：详情直接给真地址（REX 金标准）：详情时现取 embed 的 videoSrc m3u8，
+      // 点播不再二次取数；取不到才回落旧 720p$id（play 时再取一次）。
+      vod_play_url: await (async () => {
+        try {
+          const m3u8 = await resolveEmbedM3u8(id);
+          if (m3u8) return `720p$${m3u8}`;
+        } catch (e) {}
+        return `720p$${id}`;
+      })(),
   };
   subRegister(body.id, vod);
   return { list: [vod] };
+}
+
+// embed 页现取 videoSrc m3u8（detail 与 play 共用）
+async function resolveEmbedM3u8(vid) {
+  const eurl = `${SITE}/embed?id=${vid}`;
+  const html = await getHtml(eurl, 10000);
+  if (!html) return '';
+  const m = html.match(/videoSrc\s*=\s*"(https?:\/\/[^"]+?\.m3u8)"/) || html.match(/<video[^>]+src="(https?:\/\/[^"]+?\.m3u8)"/);
+  if (!m) return '';
+  return m[1].replace(/ /g, '%20');
 }
 
 async function play(reqIn) {
   const body = reqIn?.body || {};
   let id = t(body.id);
   if (id.includes('$')) id = id.split('$').pop().trim();
+  const subsP = subSearchAll(subNormKey(id)).catch(() => []);
+  // 2026-12-10：详情已给真 m3u8 时直接出（不再二次取 embed）
+  if (/^https?:\/\/[^"'\s]+\.m3u8(\?[^"'\s]*)?$/i.test(id)) {
+    const eurl = `${SITE}/embed?id=${(id.match(/id=(\d+)/) || [])[1] || ''}`;
+    return subAttach({ parse: 0, url: id, header: { 'User-Agent': UA, 'Referer': eurl || REFERER } }, subsP);
+  }
   const idm = id.match(/id=(\d+)/) || id.match(/^(\d+)$/) || id.match(/(\d+)/);
   if (!idm) return { parse: 0, url: '' };
-  const subsP = subSearchAll(subNormKey(id)).catch(() => []);
   const vid = idm[1];
   const eurl = `${SITE}/embed?id=${vid}`;
-  const html = await getHtml(eurl, 10000);
-  if (html) {
-    const m = html.match(/videoSrc\s*=\s*"(https?:\/\/[^"]+?\.m3u8)"/) || html.match(/<video[^>]+src="(https?:\/\/[^"]+?\.m3u8)"/);
-    if (m) {
-      // 个别文件名带空格，编码掉再返回 (实测 %20 后播放列表/分片均 200)
-      const url = m[1].replace(/ /g, '%20');
-      return subAttach({ parse: 0, url, header: { 'User-Agent': UA, 'Referer': eurl } }, subsP);
-    }
+  const m3u8 = await resolveEmbedM3u8(vid);
+  if (m3u8) {
+    return subAttach({ parse: 0, url: m3u8, header: { 'User-Agent': UA, 'Referer': eurl } }, subsP);
   }
   // 兜底: 嗅探 embed 页
   return subAttach({ parse: 1, jx: 0, url: eurl, header: { 'User-Agent': UA, 'Referer': REFERER } }, subsP);
