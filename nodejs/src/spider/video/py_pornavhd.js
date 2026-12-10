@@ -314,13 +314,23 @@ function tierLabelWH(w, h) {
 
 async function fetchMasterVars(master, referer) {
   let mt = '';
-  const legs = [master, DFETCH + encodeURIComponent(master)];
-  for (const mu of legs) {
+  // 2026-12-11 第四轮重修：主单取不到就只剩 HLS 线（播不了），看着跟
+  // 没修一样。改法：直连腿超时 8 秒→15 秒、失败重试 1 次（手机网络
+  // 首包慢）；直连优先（令牌绑本机 IP，中转取的令牌手机用不了），
+  // 只有直连两度失败才走 DFETCH。
+  for (let attempt = 0; attempt < 2 && !mt; attempt++) {
     try {
-      const mr = await req.get(mu, { headers: { 'User-Agent': UA, Referer: referer || '' }, timeout: 8000, responseType: 'text', validateStatus: () => true });
+      const mr = await req.get(master, { headers: { 'User-Agent': UA, Referer: referer || '' }, timeout: 15000, responseType: 'text', validateStatus: () => true });
       const tx = String((mr && mr.data) || '');
       if (mr && mr.status === 200 && tx.indexOf('#EXTM3U') >= 0) { mt = tx; break; }
-    } catch (e) { /* 下一腿 */ }
+    } catch (e) { /* 重试或下一腿 */ }
+  }
+  if (!mt) {
+    try {
+      const mr = await req.get(DFETCH + encodeURIComponent(master), { headers: { 'User-Agent': UA, Referer: referer || '' }, timeout: 15000, responseType: 'text', validateStatus: () => true });
+      const tx = String((mr && mr.data) || '');
+      if (mr && mr.status === 200 && tx.indexOf('#EXTM3U') >= 0) mt = tx;
+    } catch (e) { /* 无 */ }
   }
   if (!mt) return null;
   if (mt.indexOf('#EXT-X-STREAM-INF') < 0) return { master, vars: [{ w: 0, h: 0, url: master }] };
