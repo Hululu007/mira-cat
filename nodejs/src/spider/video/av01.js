@@ -410,14 +410,15 @@ async function detail(reqIn) {
   if (vars.length) {
     // 取 CDN token（失败则回落裸地址，保证详情仍出线）
     const cdn = await getCdnToken(vid);
-    const maxH = (cdn && cdn.isHot) ? 1080 : 720;
+    // 2026-12-11 用户令：只留 720p 及以上（360p 不上）；1080p/720p 全出、
+    // 不再按 token 热度限 720（热度只决定 token 是否新鲜，不决定档位）。
     let kept = [];
     for (const x of vars) {
-      if (x.h <= maxH) kept.push(x);
+      if (x.h >= 720) kept.push(x);
     }
     if (!kept.length) {
-      // 全被上限滤掉时补回最低档（与官网 W5 一致）
-      const sorted = vars.slice().sort(function (a, b) { return a.h - b.h; });
+      // 全被下限滤掉时补回最高档（与官网 W5 一致）
+      const sorted = vars.slice().sort(function (a, b) { return b.h - a.h; });
       kept = [sorted[0]];
     }
     kept.sort(function (a, b) { return b.h - a.h; });
