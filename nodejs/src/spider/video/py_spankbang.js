@@ -73,7 +73,7 @@ let lastDiag = '';
 const snapCache = new Map();
 async function cdxSnaps(path) {
   try {
-    const u = 'https://web.archive.org/cdx/search/cdx?url=' + encodeURIComponent('spankbang.com' + path) + '&output=json&limit=12&from=20261101&to=20261210&filter=statuscode:200&fl=timestamp,digest&collapse=digest';
+    const u = 'https://web.archive.org/cdx/search/cdx?url=' + encodeURIComponent('spankbang.com' + path) + '&output=json&limit=20&from=20261001&to=20261211&filter=statuscode:200&fl=timestamp,digest&collapse=digest';
     const r = await fetchOnce(u, '');
     const j = JSON.parse(r.html || '[]');
     if (!Array.isArray(j) || j.length < 2) return [];
@@ -117,16 +117,34 @@ async function wbSnap(path) {
 }
 async function fetchParsed(path, parser) {
   const snap = await wbSnap(path);
-  if (!snap) {
-    lastDiag = 'WB无快照 ' + path;
-    try { fetchOnce('https://web.archive.org/save/https://spankbang.com' + path, '').catch(() => {}); } catch (e) {}
-    return null;
+  if (snap) {
+    lastDiag = 'WB快照' + snap.snapTs.slice(0, 8);
+    let parsed = null;
+    try { parsed = parser(snap.html, 'https://spankbang.com'); } catch (e) { parsed = null; }
+    const n = Array.isArray(parsed) ? parsed.length : (parsed ? 1 : 0);
+    if (n > 0) return parsed;
   }
-  lastDiag = 'WB快照' + snap.snapTs.slice(0, 8);
-  let parsed = null;
-  try { parsed = parser(snap.html, 'https://spankbang.com'); } catch (e) { parsed = null; }
-  const n = Array.isArray(parsed) ? parsed.length : (parsed ? 1 : 0);
-  return n > 0 ? parsed : null;
+  // 2026-12-10 五修：/s/4k/ 等分类在 Wayback 里一条快照都没有（CDX 宽窗
+  // 20261001–20261211 仍为空），快照腿注定无内容。改加现取腿：手机直连优先
+  // （住宅出口可能过 CF），再走 site-fetch、dfetch；三腿全是挑战页/空页才
+  // 回诊断。VM 侧三腿都 403 是已知现象，真机才是定性。
+  const target = 'https://spankbang.com' + path;
+  const legs = [target, SITEFETCH + encodeURIComponent(target), DFETCH + encodeURIComponent(target)];
+  for (const u of legs) {
+    try {
+      const r = await fetchOnce(u, 'https://spankbang.com/');
+      if (r.status !== 200 || !r.html || r.html.length < 2000) continue;
+      if (r.html.indexOf('Just a moment') >= 0 || r.html.indexOf('Attention Required') >= 0) continue;
+      if (r.html.indexOf('/video/') < 0 && r.html.indexOf('video-item') < 0) continue;
+      let parsed = null;
+      try { parsed = parser(r.html, 'https://spankbang.com'); } catch (e) { parsed = null; }
+      const n = Array.isArray(parsed) ? parsed.length : (parsed ? 1 : 0);
+      if (n > 0) { lastDiag = '现取' + u.slice(0, 30); return parsed; }
+    } catch (e) { /* 下一腿 */ }
+  }
+  lastDiag = 'WB无快照 ' + path;
+  try { fetchOnce('https://web.archive.org/save/https://spankbang.com' + path, '').catch(() => {}); } catch (e) {}
+  return null;
 }
 function parseCards(html, host) {
   const list = [];
@@ -139,8 +157,17 @@ function parseCards(html, host) {
     const win = html.slice(m.index, m.index + 4200);
     const title = clean((m[0].match(/title="([^"]+)"/i) || [])[1] || (win.match(/<img[^>]+alt="([^"]+)"/i) || [])[1] || '');
     if (!title) continue;
-    let pic = (win.match(/data-(?:original|src|lazy)="([^"]+)"/i) || win.match(/<img[^>]+src="(https:[^"]+)"/i) || [])[1] || '';
-    if (pic) pic = absPic(pic, host);
+    // 2026-12-10 五修：封面必须是真图。卡片里 <source data-src> 是 tbv.sb-cd.com
+    // 的 .mp4 预告片，旧正则 data-(original|src|lazy) 先抓到它就当了封面，
+    // 图床播不了 mp4 → 全是白卡。真封面在 <img src>（tbi.sb-cd.com/*.jpg），
+    // data-* 只在图片后缀时才认；封面走 site-fetch /img 代理（sb-cd.com 已
+    // 在白名单，实测 200 image/jpeg）。
+    let pic = (win.match(/<img[^>]+src="(https:[^"]+)"/i) || [])[1] || '';
+    if (!pic) {
+      const d = (win.match(/data-(?:original|src|lazy)="([^"]+)"/i) || [])[1] || '';
+      if (d && !/\.mp4(\?|$)/i.test(d)) pic = d;
+    }
+    if (pic) pic = 'https://site-fetch.li768435813.workers.dev/img?u=' + encodeURIComponent(absPic(pic, host));
     const remarks = clean((win.match(/data-testid="video-item-length"[^>]*>([^<]+)</i) || win.match(/class="[^"]*(?:duration|time)[^"]*"[^>]*>([^<]+)</i) || [])[1] || '');
     seen[id] = true;
     list.push({ vod_id: id, vod_name: title, vod_pic: pic, vod_remarks: remarks });
