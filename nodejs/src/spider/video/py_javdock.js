@@ -513,6 +513,13 @@ async function detail(reqIn) {
     let epCount = 1;
     let kind = '';
     let vars = [];
+    // 2026-12-11：详情与 jdinfo 并行起跨源全档位解析（12 秒封顶，不等它）——
+    // 点播时现解 16 秒致手机转圈的根因：详情只给懒 id、播放时才现铸。
+    // 详情直接给直链则点开即播；超时/失败则回落懒 id 老路。
+    const crossP = Promise.race([
+      crossAllMissavTracks(code).catch(() => []),
+      new Promise((resolve) => setTimeout(() => resolve([]), 15000)),
+    ]);
     for (let attempt = 0; attempt < 2 && !kind; attempt++) {
       try {
         const ir = await req.get(JDPLAY + '&mode=jdinfo&slug=' + encodeURIComponent(slug) + '&ep=1', { headers: { 'User-Agent': UA }, timeout: 20000, responseType: 'text' });
@@ -538,6 +545,31 @@ async function detail(reqIn) {
         if (!okEp) { epCount = ep - 1; break; }
       }
     }
+    // 2026-12-11：单集优先出直链线——跨源档位直链 + MP4 中转直链，点开即播；
+    // 多集仍走懒 id（跨源只解本集）。直链无一可用时回落懒 id 老路。
+    const crossTracks = epCount === 1 ? await crossP.catch(() => []) : [];
+    let directLines = [];
+    if (epCount === 1) {
+      for (const t of (crossTracks || [])) {
+        if (t && t.url) directLines.push({ name: (t.h ? t.h + 'p' : 'HLS'), url: String(t.url) });
+      }
+      if (kind === 'mp4') {
+        const relayUrl = JDPLAY + '&mode=jdplay&slug=' + encodeURIComponent(slug) + '&ep=1';
+        try {
+          const rp = await req.get(relayUrl, { headers: { 'User-Agent': UA, 'Range': 'bytes=0-1023' }, timeout: 8000, responseType: 'arraybuffer', validateStatus: () => true });
+          const rbuf = rp && rp.data ? Buffer.from(rp.data) : null;
+          const rct = String((rp && rp.headers && (rp.headers['content-type'] || rp.headers['Content-Type'])) || '');
+          if (rp && rp.status >= 200 && rp.status < 300 && rbuf && rbuf.length > 0 && (/video\/mp4|video\/mp2t|application\/octet-stream/i.test(rct) || rbuf.slice(4, 8).toString('latin1') === 'ftyp')) {
+            directLines.unshift({ name: 'MP4', url: relayUrl });
+          }
+        } catch (e) { /* 无 MP4 直链 */ }
+      }
+    }
+    if (directLines.length) {
+      playFrom = directLines.map((l) => l.name).join('$$$');
+      playUrl = directLines.map((l) => l.name + '$' + l.url).join('$$$');
+      if (kind === 'hls') crossCached(slug, 0); // 后台仍预热点播兜底
+    } else {
     if (kind === 'hls') crossCached(slug, 0); // 详情时后台预热跨源现解，点播直接用缓存
     // 2026-12-10：jdinfo vars 为空时不再详情内阻塞等 mintPhone（现铸+取 master 极慢，
     // paioh-001 实测详情 28 秒致手机超时转圈）；档位由点播时跨源现解给，详情只出单条 HLS 线。
@@ -591,6 +623,7 @@ async function detail(reqIn) {
     }
     playFrom = fromParts.join('$$$');
     playUrl = urlParts.join('$$$');
+    }
   }
   if (!eps.length) eps = ['正片$' + durl];
   const vod = {
@@ -901,9 +934,11 @@ function missavPlayUrlFor(url) {
   if (host === 'c-surrit.mrstcdn.store' || host.endsWith('.c-surrit.mrstcdn.store')) return VERCEL_HLS + '/api/m3u8?u=' + encodeURIComponent(u) + '&r=' + encodeURIComponent('https://missav.fans/');
   return MISSAV_HLS + '/m3u8?u=' + encodeURIComponent(u);
 }
-async function crossMissavLines(code, wantH) {
+async function missavTracks(code) {
+  // 2026-12-11：MissAV 页解出的全档位 track（未探活），crossMissavLines
+  //（点播深探单挑）与 crossAllMissavTracks（详情并行浅探全档）共用。
   const c = String(code || '').toLowerCase();
-  if (!/^[a-z]{2,6}-\d{2,5}$/.test(c)) return null;
+  if (!/^[a-z]{2,6}-\d{2,5}$/.test(c)) return [];
   const paths = ['/cn/' + c + '-uncensored-leak', '/cn/' + c];
   const sizeMap = { '1920x1080': 1080, '1280x720': 720, '842x480': 480, '640x360': 360, '3840x2160': 2160, '1080p': 1080, '720p': 720, '480p': 480, '360p': 360, '2160p': 2160 };
   for (const p of paths) {
@@ -933,9 +968,33 @@ async function crossMissavLines(code, wantH) {
     }
     if (!tracks.length) continue;
     tracks.sort((a, b) => b.h - a.h);
-    const pick = (wantH && tracks.find((v) => v.h === wantH)) || (wantH && tracks.filter((v) => v.h < wantH)[0]) || tracks[0];
-    if (await probeVariantSeg(pick.url, 'https://missav.fans/')) return { url: pick.url, referer: 'https://missav.fans/', h: pick.h || 0 };
+    return tracks;
   }
+  return [];
+}
+
+async function playlistOk(url) {
+  // 详情浅探：播单 200 + #EXTM3U 即算通（分片深探留给点播兜底，详情不等它）。
+  try {
+    const r = await req.get(url, { headers: { 'User-Agent': UA, 'Referer': 'https://missav.fans/' }, timeout: 8000, responseType: 'text', validateStatus: () => true });
+    const t = String((r && r.data) || '');
+    return !!(r && r.status === 200 && t.indexOf('#EXTM3U') >= 0);
+  } catch (e) { return false; }
+}
+
+async function crossAllMissavTracks(code) {
+  // 2026-12-11：详情用——全档位并行浅探，返回通的档位 [{h, url, referer}]。
+  const tracks = await missavTracks(code).catch(() => []);
+  if (!tracks.length) return [];
+  const ok = await Promise.all(tracks.map(async (t) => ({ h: t.h, url: t.url, referer: 'https://missav.fans/', alive: await playlistOk(t.url) })));
+  return ok.filter((t) => t.alive);
+}
+
+async function crossMissavLines(code, wantH) {
+  const tracks = await missavTracks(code).catch(() => []);
+  if (!tracks.length) return null;
+  const pick = (wantH && tracks.find((v) => v.h === wantH)) || (wantH && tracks.filter((v) => v.h < wantH)[0]) || tracks[0];
+  if (await probeVariantSeg(pick.url, 'https://missav.fans/')) return { url: pick.url, referer: 'https://missav.fans/', h: pick.h || 0 };
   return null;
 }
 async function crossLines(code, wantH) {
@@ -989,6 +1048,12 @@ async function probeRelayHls(relayUrl) {
 async function play(reqIn) {
   const body = (reqIn && reqIn.body) || {};
   const id = String(body.id || '');
+  // 2026-12-11：详情直链线（MP4/1080p/720p 等）点播直通——地址本身就是
+  // 探活过的真实地址（Vercel/Worker 中转播单或 jdplay MP4），不走懒解析。
+  if (/^https?:\/\//i.test(id)) {
+    const subsP = subSearchAll(subNormKey(id)).catch(() => []);
+    return subAttach({ parse: 0, url: id, header: { 'User-Agent': UA } }, subsP);
+  }
   const headers = { 'User-Agent': UA, 'Referer': 'https://streamtape.com/' };
   let url = id;
   let slug = '';
