@@ -202,18 +202,32 @@ async function getTextInner(url, headers, minLen, timeoutMs) {
   // 2026-12-10：.co 已挂，只剩 WordPress 错误页（200 但 2207 字节，标题 "WordPress › Error"），
   // 必须当失败拒收，否则 failover 永不触发、列表 0 条。错误页无 "item movies" 卡片亦可判。
   const isWpError = (s) => s.indexOf('WordPress › Error') >= 0 || s.indexOf('<title>WordPress') >= 0 || /<title[^>]*>\s*WordPress\s*›\s*Error/i.test(s);
+  // 2026-12-10晚：直连现回 CF 验证页（javgg.net 直连 403 "JAVGG | Checking Browser"，
+  // 110KB 长页），长度够、非 WP 错误页，旧逻辑会当成正文、解析 0 条且永不回落；
+  // .co 直连已不通。验证页一律拒收。
+  const isChallenge = (s) => /Just a moment|Checking your browser|Attention Required|cf-challenge|__cf_chl|Enable JavaScript and cookies/i.test(s || '');
   try {
     const { data, status } = await req.get(url, { headers: h, timeout: to, responseType: 'text' });
     if (status === 200 && data) {
       const txt = typeof data === 'string' ? data : String(data);
-      if (txt.length >= need && !isWpError(txt)) return txt;
+      if (txt.length >= need && !isWpError(txt) && !isChallenge(txt)) return txt;
     }
   } catch (e) { /* 换通道2 */ }
   try {
     const r = await withTimeout(fetch(url, { headers: h }), to);
     if (r.ok) {
       const txt = await r.text();
-      if (txt.length >= need && !isWpError(txt)) return txt;
+      if (txt.length >= need && !isWpError(txt) && !isChallenge(txt)) return txt;
+    }
+  } catch (e) { /* ignore */ }
+  // 2026-12-10晚：直连两通道全灭时走 site-fetch 中转（javgg.net/.co 已在白名单，
+  // 实测 /new-post/ 200、112 卡；小 JSON 如 dooplayer API 走中转会因长度门槛回 502，
+  // 长度校验会挡掉，不影响原逻辑）。
+  try {
+    const r = await req.get('https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(url), { headers: h, timeout: to, responseType: 'text' });
+    if (r.status === 200 && r.data) {
+      const txt = typeof r.data === 'string' ? r.data : String(r.data);
+      if (txt.length >= need && txt !== 'fetch failed' && !isWpError(txt) && !isChallenge(txt)) return txt;
     }
   } catch (e) { /* ignore */ }
   return '';
