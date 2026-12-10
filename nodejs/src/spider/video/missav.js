@@ -691,7 +691,35 @@ async function search(reqIn) {
     }
     if (list.length) return { page, pagecount: 1, limit: list.length, total: list.length, list };
   }
-  // 文件里没有时回落直取 .live 搜索（大概率仍被拦，仅作兜底）。
+  // 文件里没有时：先走 Vercel jina 现取 .live 搜索（列表同款腿，2026-11-30
+  // 实测通；直连 .live 被拦、Worker 经 jina 429）。jina 回 JSON 列表，
+  // 按番号/片名再过滤一次。新片不在冻结快照里，全局搜番号全靠这腿。
+  try {
+    const r = await req.get(LIVE_API + '?p=' + encodeURIComponent('/cn/search/' + wd) + '&page=' + page, { headers: pageHeaders(), timeout: 25000 });
+    const t = typeof r.data === 'string' ? r.data : JSON.stringify(r.data || '');
+    const j = JSON.parse(t);
+    if (j && Array.isArray(j.list) && j.list.length) {
+      const q = wd.toLowerCase();
+      const seen = {};
+      const list = [];
+      for (const it of j.list) {
+        const c = String(it.code || '').toLowerCase();
+        const ti = String(it.title || '').toLowerCase();
+        if (!c || seen[c]) continue;
+        if (c.includes(q) || ti.includes(q)) {
+          seen[c] = true;
+          list.push({
+            vod_id: it.detail || (HOST + '/cn/' + c),
+            vod_name: it.title || it.code || c,
+            vod_pic: COVER_PROXY + encodeURIComponent('https://d.surrit.com/' + c + '/cover-t.jpg'),
+            vod_remarks: it.code || '',
+          });
+        }
+      }
+      if (list.length) return { page, pagecount: Math.max(page, parseInt(j.pagecount, 10) || page), limit: list.length, total: list.length, list };
+    }
+  } catch (e) { /* 落直取兜底 */ }
+  // jina 也没有时回落直取 .live 搜索（大概率仍被拦，仅作兜底）。
   const path = '/cn/search/' + encodeURIComponent(wd) + (page > 1 ? '?page=' + page : '');
   const { html, host } = await fetchPage(path);
   const list = parseCards(html, host || HOST);
