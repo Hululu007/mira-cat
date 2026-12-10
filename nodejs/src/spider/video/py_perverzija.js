@@ -220,13 +220,11 @@ async function resolveStream(url, d) {
     STREAM_CACHE.set(d.videoId, { t: Date.now(), lines });
     return lines;
   };
-  // 2026-12-11 第四轮重修（用户真机：仍显示“自适应”）：
-  // 上一轮只试 Worker /m 一次（10 秒超时），手机上取不到主单就悄悄
-  // 退回自适应线，看着跟没修一样。改法：主单三路并取——① Worker /m
-  // （25 秒，重试 1 次）；② 手机直取 xs1 主单（住宅 IP 可能不被拦，
-  // 变体地址由蜘蛛自己改写成 Worker /v）；③ 只有三路全灭才回自适应
-  // 兜底。变体地址一律走 Worker /v（补 X-XS-P），分片仍由播放器
-  // 手机直取原地址。
+  // 2026-12-11 第五轮重修（用户真机：绝大部分仍只出自适应）：
+  // 根因之一：上一轮把取不到主单的“自适应”兜底也写进 10 分钟缓存，
+  // 一次取失败就 10 分钟内再点都是自适应，看着像从来没修过。
+  // 改法：自适应兜底绝不写缓存，每次点开详情都重新取主单；只有
+  // 真取到分辨率线才缓存。Worker /m 再加一次重试（共 3 次）。
   const WORKER = 'https://perv-xs1.li768435813.workers.dev';
   const masterUrl = 'https://pervm1.xtremestream.xyz/player/xs1.php?data=' + d.videoId;
   const workerMasterUrl = WORKER + '/m?u=' + encodeURIComponent(masterUrl);
@@ -239,9 +237,8 @@ async function resolveStream(url, d) {
     return '';
   };
   let masterText = '';
-  // ① Worker /m，重试 1 次
-  masterText = await tryMaster(workerMasterUrl);
-  if (!masterText) masterText = await tryMaster(workerMasterUrl);
+  // ① Worker /m，重试 2 次（共 3 次）
+  for (let i = 0; i < 3 && !masterText; i++) masterText = await tryMaster(workerMasterUrl);
   let fromWorker = !!masterText;
   // ② 手机直取主单（每 host 各试一次）
   if (!masterText) {
@@ -266,7 +263,8 @@ async function resolveStream(url, d) {
   }
   const workerLine = { name: '自适应', desc: '自适应', url: workerMasterUrl };
   const masterLines = xsHosts.slice(0, 3).map((b) => ({ name: '自适应', desc: '自适应', url: b + '/player/xs1.php?data=' + d.videoId }));
-  return cacheLines([workerLine].concat(masterLines));
+  // 自适应兜底不写缓存（见上），下次点开重取主单。
+  return [workerLine].concat(masterLines);
 }
 
 async function resolveProtoApi(url, d, playerReferer, parseMaster, cacheLines) {
