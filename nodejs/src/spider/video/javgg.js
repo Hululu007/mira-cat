@@ -373,12 +373,23 @@ async function detail(reqIn) {
   // 提速: 在 detail 阶段顺带并行收集线路 embed（有界 4s），编进 play id 的 $@ 负载，
   // play() 解出后跳过 collectEmbeds 往返。收集失败/为空则退回旧 id 形式，
   // play() 会按原流程现场收集，行为与第四轮完全一致。
+  // 2026-12-11 八修：API 被 CF 拦（403），改先从详情 HTML 提 iframe 线路，
+  // API 只作补充（iframe 不足 2 条时再调）。
   let playId = postId ? postId + '$' + durl : durl;
   // 清晰度分集 (第七轮): 只解一条最优可解码线, 变体 >= 2 档才分集, 否则 null 回退正片
   let qualityEps = null;
   if (postId) {
     try {
-      const embeds = await collectEmbeds(postId, 4000);
+      let embeds = collectEmbedsFromHtml(html);
+      if (embeds.length < 2) {
+        const apiEmbeds = await collectEmbeds(postId, 4000);
+        const seen2 = {};
+        for (const e of embeds) seen2[e.embedUrl] = true;
+        for (const e of apiEmbeds) {
+          if (!seen2[e.embedUrl]) { seen2[e.embedUrl] = true; embeds.push(e); }
+        }
+        embeds.sort((a, b) => a.prio - b.prio);
+      }
       if (embeds && embeds.length) {
         const payload = b64urlEncode(JSON.stringify({ e: embeds.map(e => e.embedUrl) }));
         if (payload) playId += '$@' + payload;
@@ -387,10 +398,13 @@ async function detail(reqIn) {
     } catch (e) { /* 保持旧 id 形式 */ }
   }
 
-  // 多集: 1080p/720p/480p(变体直链) + 正片(旧 playId 兜底); 无分集时只剩正片
+  // 多集: 1080p/720p(变体直链) + 正片(旧 playId 兜底); 无分集时只剩正片。
+  // 2026-12-11 用户令：低于 720p 的档位不上（480p/360p 剔除）；只剩一档
+  // 720+ 时仍出该档（单档也比没有强）。
   let playUrl = `正片$${playId}`;
-  if (qualityEps && qualityEps.length >= 2) {
-    playUrl = qualityEps.map(v => v.label + '$' + v.url).join('#') + '#正片$' + playId;
+  if (qualityEps && qualityEps.length) {
+    const hi = qualityEps.filter(v => parseInt(String(v.label || '').replace(/\D/g, ''), 10) >= 720);
+    if (hi.length) playUrl = hi.map(v => v.label + '$' + v.url).join('#') + '#正片$' + playId;
   }
 
   const vod = {
@@ -458,6 +472,30 @@ function classifyEmbed(embedUrl) {
   if (host.includes('earnvidjavgg') || host.includes('vidhide') || host.includes('streamhg')) return { embedUrl, prio: 3, kind: 'vidhide', decoder: null };
   if (host.includes('f4jav') || host.includes('f4scdn') || /\/e\/[A-Za-z0-9]+/.test(embedUrl)) return { embedUrl, prio: 4, kind: 'f4', decoder: null };
   return { embedUrl, prio: 99, kind: 'other', decoder: null };
+}
+
+// 2026-12-11 八修：dooplayer API（/wp-json/dooplayer/v2/…）现回 403
+// “Checking Browser”（CF 浏览器验证），collectEmbeds 全空 → 详情无分集、
+// 播放只剩嗅探详情页。详情页本身 200 且 <iframe class='metaframe'>
+// 里直接带 4 条 embed 地址（f4/vidhide/abjav/dood），改从详情 HTML 直
+// 接提 iframe src，不再只靠 API。API 仍作补充（iframe 不足时）。
+function collectEmbedsFromHtml(html) {
+  const out = [];
+  const seen = {};
+  const re = /<iframe[^>]+src=['"](https?:\/\/[^'"]+)['"]/gi;
+  let m;
+  while ((m = re.exec(String(html || ''))) !== null) {
+    const u = t(m[1]);
+    if (!u || seen[u]) continue;
+    // 排除 WordPress 自带 embed（非播放器）
+    if (u.indexOf('/embed/1.0/') >= 0) continue;
+    const c = classifyEmbed(u);
+    if (!c) continue;
+    seen[u] = true;
+    out.push(c);
+  }
+  out.sort((a, b) => a.prio - b.prio);
+  return out;
 }
 
 async function collectEmbeds(postId, budgetMs) {
@@ -569,7 +607,15 @@ async function play(reqIn) {
   if (!postId) return { parse: 0, url: '' };
   if (!durl) durl = REFERER;
 
-  const embeds = fastEmbeds || await collectEmbeds(postId);
+  // 2026-12-11 八修：API 被 CF 拦时 collectEmbeds 全空，改从详情页 HTML
+  // 提 iframe 线路再试；仍空才嗅探详情页。
+  let embeds = fastEmbeds || await collectEmbeds(postId);
+  if (!embeds || !embeds.length) {
+    try {
+      const dh = await getText(durl);
+      if (dh) embeds = collectEmbedsFromHtml(dh);
+    } catch (e) { /* 保持空 */ }
+  }
 
   // 1) 只对带解码器的 playmate/vidara 竞速直解：最高优先级成功立即返回，
   //    低优先级先成功等 2.5s 宽限盼高优先级，整轮预算 13s
@@ -588,13 +634,22 @@ async function play(reqIn) {
   //    Worker /v 地址，铸 token/拉列表/拉分片全在 Worker 同一出口完成，
   //    播放器不需要任何自定义头（真机已证播放器不透传 play 的 header 到分片）。
   //    未部署（常量为空）则不进此分支，维持第三轮嗅探。
+  // 2026-12-11 八修：Worker 可能回 502（上游拦 CF 出口，hls2 403/hls3 525），
+  //    死地址不能直接给播放器——先探活（8s），通才回 Worker 线，不通落到
+  //    下面的嗅探（播放器网页会话自己取流）。
   const vh = embeds.find(e => e.kind === 'vidhide');
   if (VIDHIDE_WORKER && vh) {
-    return subAttach({
-      parse: 0,
-      url: VIDHIDE_WORKER + '/v?u=' + encodeURIComponent(vh.embedUrl) + '&r=' + encodeURIComponent(durl),
-      header: { 'User-Agent': UA, 'Referer': durl },
-    }, subsP);
+    const wurl = VIDHIDE_WORKER + '/v?u=' + encodeURIComponent(vh.embedUrl) + '&r=' + encodeURIComponent(durl);
+    try {
+      const wr = await req.get(wurl, { headers: { 'User-Agent': UA, 'Referer': durl }, timeout: 8000, responseType: 'text', validateStatus: () => true });
+      if (wr && wr.status === 200 && String(wr.data || '').indexOf('#EXTM3U') >= 0) {
+        return subAttach({
+          parse: 0,
+          url: wurl,
+          header: { 'User-Agent': UA, 'Referer': durl },
+        }, subsP);
+      }
+    } catch (e) { /* 落到嗅探 */ }
   }
 
   // 3) 嗅探：vidhide 第一（同系多条保持 server 顺序，earnvid 在前）> f4 > other > 第一条。
