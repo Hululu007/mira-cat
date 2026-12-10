@@ -48,6 +48,13 @@ async function fetchHtml(path) {
       if (t && t.length > 500) return t;
     } catch { /* retry */ }
   }
+  // 通道3（2026-12-10）：详情页直连 CF 403（getav.me 详情被拦），走 site-fetch 中转
+  // （getav.me 已在白名单；apiJson 同款回落已验）。中转只取 HTML 正文。
+  try {
+    const sf = await req.get('https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(url), { headers, timeout: 25000, responseType: 'text' });
+    const t = typeof sf.data === 'string' ? sf.data : String(sf.data || '');
+    if (sf.status === 200 && t.length > 500) return t;
+  } catch { /* ignore */ }
   return '';
 }
 
