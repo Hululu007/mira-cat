@@ -340,14 +340,27 @@ async function linesFromPlayer(playerUrl, via) {
   }
   return lines;
 }
+// reserve 展开：站方 reserve 已从单个 fme 密文改成 JSON 数组
+// [{data, lo:"mp"|"de"|"nl"|...}]（多镜像播放页）；旧版当单个密文解全灭。
+function reserveCandidates(resp) {
+  const out = [];
+  if (resp && resp.data) out.push(resp.data);
+  const rv = resp && resp.reserve;
+  if (!rv) return out;
+  const s = String(rv).trim();
+  if (s.charAt(0) === '[') {
+    try { for (const it of JSON.parse(s)) if (it && it.data) out.push(it.data); return out; } catch (e) { /* 落单密文 */ }
+  }
+  out.push(rv);
+  return out;
+}
+
 async function resolveChain(tsLive, tsId, ep, via) {
   const sources = fme(tsId, tsLive, true);
   if (!sources) return [];
   const resp = await postPlay(sources, ep, via);
   if (!resp || !resp.status) return [];
-  const candidates = [];
-  if (resp.data) candidates.push(resp.data);
-  if (resp.reserve) candidates.push(resp.reserve);
+  const candidates = reserveCandidates(resp);
   for (const enc of candidates) {
     const purl = fme(tsId, enc, false);
     if (!purl) continue;
@@ -511,6 +524,20 @@ async function detail(reqIn) {
         }
       } catch (e) { /* 重试 */ }
     }
+    // 2026-12-10：eps 不可直接当集数——站方 /api/play/ 对不存在的集回 POST_FAIL
+    // （waaa-682 eps=2 但第 2 集不存在，旧版凭空造出永远播不了的第 2 集）。
+    // ep>1 逐集 jdinfo 验存在，失败即截断。
+    if (kind && epCount > 1) {
+      for (let ep = 2; ep <= epCount; ep++) {
+        let okEp = false;
+        try {
+          const er = await req.get(JDPLAY + '&mode=jdinfo&slug=' + encodeURIComponent(slug) + '&ep=' + ep, { headers: { 'User-Agent': UA }, timeout: 15000, responseType: 'text' });
+          const einfo = JSON.parse(typeof er === 'string' ? er : String((er && er.data) || ''));
+          okEp = !!(einfo && einfo.ok);
+        } catch (e) { okEp = false; }
+        if (!okEp) { epCount = ep - 1; break; }
+      }
+    }
     if (kind === 'hls') crossCached(slug, 0); // 详情时后台预热跨源现解，点播直接用缓存
     // 2026-12-10：jdinfo vars 为空时不再详情内阻塞等 mintPhone（现铸+取 master 极慢，
     // paioh-001 实测详情 28 秒致手机超时转圈）；档位由点播时跨源现解给，详情只出单条 HLS 线。
@@ -551,11 +578,14 @@ async function detail(reqIn) {
     }
     const fromParts = [];
     const urlParts = [];
+    // 2026-12-10：集 id 末尾带判型（h=hls/m=mp4），点播直接按型走，省掉 jdinfo
+    // 那次 Vercel 往返（VM 实测 5 秒），也避 jdinfo 偶发失败落慢腿。
+    const kindTag = kind === 'hls' ? 'h' : kind === 'mp4' ? 'm' : '';
     for (const ld of lineDefs) {
       fromParts.push(ld.name);
       const epsForLine = [];
       for (let ep = 1; ep <= epCount; ep++) {
-        epsForLine.push((epCount > 1 ? '第' + ep + '集' : ld.name) + '$jd:' + slug + '@@' + ep + '@@' + ld.h);
+        epsForLine.push((epCount > 1 ? '第' + ep + '集' : ld.name) + '$jd:' + slug + '@@' + ep + '@@' + ld.h + (kindTag ? '@@' + kindTag : ''));
       }
       urlParts.push(epsForLine.join('#'));
     }
@@ -657,9 +687,7 @@ async function mintPhoneRaw(slug, ep) {
   // dfetch 通用 POST 无 cookie 恒失败）；播放页与流全走手机直连（令牌绑播放页取数出口=手机）
   const jp = await jdpostMint(slug, ep);
   if (jp) {
-    const candidates = [];
-    if (jp.data) candidates.push(jp.data);
-    if (jp.reserve) candidates.push(jp.reserve);
+    const candidates = reserveCandidates(jp);
     for (const enc of candidates) {
       const purl = absUrl(fme(jp.tsId, enc, false));
       if (!/video\d*\.javdock\.com/i.test(purl)) continue;
@@ -707,9 +735,7 @@ async function mintPhoneRaw(slug, ep) {
   if (!sources) return null;
   const resp = await postPlay(sources, ep, 'direct');
   if (!resp || !resp.status) return null;
-  const candidates = [];
-  if (resp.data) candidates.push(resp.data);
-  if (resp.reserve) candidates.push(resp.reserve);
+  const candidates = reserveCandidates(resp);
   for (const enc of candidates) {
     const purl = absUrl(fme(tsId, enc, false));
     if (!/video\d*\.javdock\.com/i.test(purl)) continue;
@@ -795,7 +821,7 @@ const MISSAV_HLS = 'https://missav-hls.li768435813.workers.dev';
 const VERCEL_HLS = 'https://missav-cover-vercel-acme-a76e1.vercel.app';
 async function sessEmbedFast(u) {
   try {
-    const r = await req.get(SESS_URL + '?u=' + encodeURIComponent(u) + '&line=F4', { headers: { 'User-Agent': UA, 'Accept': 'application/json' }, timeout: 8000, responseType: 'text', validateStatus: () => true });
+    const r = await req.get(SESS_URL + '?u=' + encodeURIComponent(u) + '&line=F4', { headers: { 'User-Agent': UA, 'Accept': 'application/json' }, timeout: 4000, responseType: 'text', validateStatus: () => true });
     const j = JSON.parse(typeof r === 'string' ? r : String((r && r.data) || ''));
     if (j && j.ok && j.embed) return j.embed;
   } catch (e) { /* 落空 */ }
@@ -882,7 +908,9 @@ async function crossMissavLines(code, wantH) {
   const sizeMap = { '1920x1080': 1080, '1280x720': 720, '842x480': 480, '640x360': 360, '3840x2160': 2160, '1080p': 1080, '720p': 720, '480p': 480, '360p': 360, '2160p': 2160 };
   for (const p of paths) {
     let html = '';
-    for (const u of ['https://missav.fans' + p, MISSAV_FETCH + '/?u=' + encodeURIComponent('https://missav.fans' + p)]) {
+    // 2026-12-10：missav-fetch Worker 先行（VM/手机直连 missav.fans 常被 CF 拦，
+    // 直连腿 15 秒超时拖垮整条跨源；Worker 腿已验通）。
+    for (const u of [MISSAV_FETCH + '/?u=' + encodeURIComponent('https://missav.fans' + p), 'https://missav.fans' + p]) {
       try {
         const r = await req.get(u, { headers: { 'User-Agent': UA, 'Referer': 'https://missav.fans/' }, timeout: 15000, responseType: 'text', validateStatus: () => true });
         const t = String((r && r.data) || '');
@@ -911,15 +939,11 @@ async function crossMissavLines(code, wantH) {
   return null;
 }
 async function crossLines(code, wantH) {
-  // F4 与 MissAV 并行现解（旧版串行，手机点播易超时转圈）；两腿分片都走中转代理，
-  // 播放器直取无出口绑定问题。取档位高者，同档取 MissAV。
-  const both = await Promise.all([
-    crossF4Lines(code, wantH).catch(() => null),
-    crossMissavLines(code, wantH).catch(() => null),
-  ]);
-  const f4 = both[0], mv = both[1];
-  if (f4 && mv) return (mv.h >= f4.h ? mv : f4);
-  return mv || f4 || null;
+  // 2026-12-10：MissAV 先行（已深验通的腿），通即回，不等 F4 六路现铸；
+  // F4 只作后备。旧版 Promise.all 等最慢腿，冷启动 38 秒致手机超时转圈。
+  const mv = await crossMissavLines(code, wantH).catch(() => null);
+  if (mv) return mv;
+  return crossF4Lines(code, wantH).catch(() => null);
 }
 const crossCache = new Map();
 function crossCached(code, wantH) {
@@ -970,10 +994,11 @@ async function play(reqIn) {
   let slug = '';
   let ep = 1;
   let wantH = 0;
-  const mJd = id.match(/^jd:([A-Za-z0-9._-]+)@@(\d+)(?:@@(\d+))?$/);
+  let kindK = '';
+  const mJd = id.match(/^jd:([A-Za-z0-9._-]+)@@(\d+)(?:@@(\d+))?(?:@@([hm]))?$/);
   const mSlug = id.match(/^([A-Za-z0-9._-]+)\|(\d+)$/);
   const mUrl = id.match(/\/video\/([^/]+)\//);
-  if (mJd) { slug = mJd[1]; ep = parseInt(mJd[2], 10) || 1; wantH = parseInt(mJd[3] || '0', 10) || 0; }
+  if (mJd) { slug = mJd[1]; ep = parseInt(mJd[2], 10) || 1; wantH = parseInt(mJd[3] || '0', 10) || 0; kindK = mJd[4] || ''; }
   else if (mSlug) { slug = mSlug[1]; ep = parseInt(mSlug[2], 10) || 1; }
   else if (mUrl) { slug = mUrl[1]; ep = 1; }
   const subKey = slug ? (HOST + '/zh/video/' + slug + '/') : subNormKey(id);
@@ -982,12 +1007,14 @@ async function play(reqIn) {
     // 中转先行（javxxx 同款）：MP4 类先探 jdplay（Range 窗口已修），通则直接回中转；
     // HLS 类中转取不到 vdcdn master（令牌绑出口），直接走手机现铸深探
     const relayUrl = JDPLAY + '&mode=jdplay&slug=' + encodeURIComponent(slug) + '&ep=' + ep + (wantH ? '&h=' + wantH : '');
-    let kind = '';
-    try {
-      const ir = await req.get(JDPLAY + '&mode=jdinfo&slug=' + encodeURIComponent(slug) + '&ep=' + ep, { headers: { 'User-Agent': UA }, timeout: 15000, responseType: 'text' });
-      const info = JSON.parse(typeof ir === 'string' ? ir : String((ir && ir.data) || ''));
-      if (info && info.ok) kind = info.kind || '';
-    } catch (e) { kind = ''; }
+    let kind = kindK === 'h' ? 'hls' : kindK === 'm' ? 'mp4' : '';
+    if (!kind) {
+      try {
+        const ir = await req.get(JDPLAY + '&mode=jdinfo&slug=' + encodeURIComponent(slug) + '&ep=' + ep, { headers: { 'User-Agent': UA }, timeout: 15000, responseType: 'text' });
+        const info = JSON.parse(typeof ir === 'string' ? ir : String((ir && ir.data) || ''));
+        if (info && info.ok) kind = info.kind || '';
+      } catch (e) { kind = ''; }
+    }
     if (kind === 'hls') {
       // HLS 点播（2026-12-10 六修）：跨源现解（详情已预热）优先——其分片走中转代理，
       // 播放器直取无出口绑定；本站 vdcdn 直链探活在蜘蛛侧通、播放器侧仍可能被拦，只作最后兜底
@@ -1049,7 +1076,8 @@ async function play(reqIn) {
       headers.Origin = 'https://video.javdock.com';
       url = parts2[1] || '';
     }
-    if (!url || url === id) url = relayUrl;
+    // 三路全灭/未探活：回空地址让播放器报失败，绝不回未探活的中转 URL（502 死地址只会转圈）。
+    if (!url || url === id) url = '';
   } else if (/streamtape\.com\/get_video/i.test(id)) {
     url = await resolveStreamtape(id, 'direct');
   }
@@ -1109,9 +1137,10 @@ function subRegister(detailIds, vod) {
 }
 
 // play 侧挂载: 仅当结果带非空 url 且字幕有命中时才加 subs 键。
+// 2026-12-10：字幕搜索总预算 6 秒会拖慢点播——只等 2.5 秒，超时即无字幕回线。
 async function subAttach(res, subsP) {
   try {
-    const subs = await subsP;
+    const subs = await Promise.race([subsP, new Promise((resolve) => setTimeout(() => resolve([]), 2500))]);
     if (subs && subs.length && res && typeof res === 'object' && res.url) res.subs = subs;
   } catch (e) { /* 字幕挂载失败不影响播放结果 */ }
   return res;
