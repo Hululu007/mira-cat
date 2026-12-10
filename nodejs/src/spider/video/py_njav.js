@@ -103,23 +103,34 @@ async function probeImg(u) {
   } catch (e) { return false; }
 }
 async function fixCovers(list) {
-  await Promise.all((list || []).map(async (it) => {
+  // 2026-12-10：逐条顺序探活——并行探 static.javcdn 时出口限流（VM 实测 9 并行
+  // 全 5 秒超时、3 并行亦大面积超时，顺序探则 0.1–2.4 秒全通）；顺序最稳，
+  // 多数原封面首探即过，列表不至于太慢。
+  const items = list || [];
+  for (const it of items) {
     try {
-      if (!it || !it.vod_pic) return;
-      if (await probeImg(it.vod_pic)) return;
+      if (!it || !it.vod_pic) continue;
+      if (await probeImg(it.vod_pic)) continue;
       const slug = String(it.vod_id || '').replace(/^njav:/, '');
+      // 2026-12-10：后缀 slug（-sub/-uncensored-leak）的封面常存在去后缀番号路径下
+      //（dass-955-sub 本体 404、dass-955 本体 206），先试去后缀 /resize/ 再走跨源兜底。
+      const baseSlug = slug.replace(/-(sub|uncensored-leak|english-subbed|chinese-subbed|subbed|leaked)$/i, '').replace(/-(sub|uncensored-leak|english-subbed|chinese-subbed|subbed|leaked)$/i, '').toLowerCase();
+      if (baseSlug && baseSlug !== slug.toLowerCase()) {
+        const baseCover = 'https://static.javcdn.vip/resize/' + baseSlug + '/thumb_h.webp';
+        if (await probeImg(baseCover)) { it.vod_pic = baseCover; continue; }
+      }
       // MissAV 封面（番号保留横杠，如 dass-955-sub → dass-955）
       const dashCode = slug.replace(/-(sub|uncensored-leak|english-subbed|chinese-subbed|subbed|leaked)$/i, '').replace(/-(sub|uncensored-leak|english-subbed|chinese-subbed|subbed|leaked)$/i, '').toLowerCase();
       if (dashCode && /^[a-z0-9][a-z0-9-]*[a-z0-9]$/.test(dashCode)) {
         const missav = 'https://missav-cover.li768435813.workers.dev/?u=' + encodeURIComponent('https://d.surrit.com/' + dashCode + '/cover-t.jpg');
-        if (await probeImg(missav)) { it.vod_pic = missav; return; }
+        if (await probeImg(missav)) { it.vod_pic = missav; continue; }
       }
       const code = codeOfSlug(slug);
-      if (!code || !/^[a-z0-9]+$/.test(code)) return;
+      if (!code || !/^[a-z0-9]+$/.test(code)) continue;
       const dmm = 'https://pics.dmm.co.jp/digital/video/' + code + '/' + code + 'pl.jpg';
       if (await probeImgOk(dmm)) it.vod_pic = dmm;
     } catch (e) { /* 兜底失败保留原封面 */ }
-  }));
+  }
   return list;
 }
 // 探活且验最终地址：DMM 无图时 302 到 now_printing.jpg 占位图（跟跳后 200），
@@ -258,8 +269,8 @@ function parseCards(html) {
     const slug = hrefM[1];
     if (seen.has(slug)) continue;
     seen.add(slug);
-    const imgM = /data-src="([^"]+)"/.exec(chunk) || /<img[^>]+src="(https:\/\/static\.javcdn[^"]+)"/.exec(chunk);
-    const cover = imgM ? bigCover(imgM[1]) : ('https://static.javcdn.vip/images/' + slug + '/thumb_h.webp');
+    const imgM = /data-original="([^"]+)"/.exec(chunk) || /data-src="([^"]+)"/.exec(chunk) || /<img[^>]+src="(https:\/\/static\.javcdn[^"]+)"/.exec(chunk);
+    const cover = imgM ? bigCover(imgM[1]) : ('https://static.javcdn.vip/resize/' + slug + '/thumb_h.webp');
     const nameM = /<div class="detail">\s*<a[^>]*>([^<]+)<\/a>/.exec(chunk) || /<div class="name">([^<]+)<\/div>/.exec(chunk);
     const title = nameM ? decodeHtml(nameM[1]).trim() : slug.toUpperCase();
     const durM = /<div class="duration">([^<]+)<\/div>/.exec(chunk) || /<i class="ribbon">([^<]+)<\/i>/.exec(chunk);
@@ -468,10 +479,14 @@ async function detail(reqIn) {
   const origCover = postM ? bigCover(postM[1]) : ('https://static.javcdn.vip/resize/' + slug + '/thumb_h.webp');
   let cover = origCover;
   if (!(await probeImg(cover))) {
-    // 与 fixCovers 同款兜底：MissAV 封面优先，DMM 次之（拒 now_printing 占位图）
+    // 与 fixCovers 同款兜底：先试去后缀番号 /resize/，再 MissAV，DMM 次之（拒 now_printing 占位图）
     let fixed = false;
     const dashCode = String(slug || '').replace(/-(sub|uncensored-leak|english-subbed|chinese-subbed|subbed|leaked)$/i, '').replace(/-(sub|uncensored-leak|english-subbed|chinese-subbed|subbed|leaked)$/i, '').toLowerCase();
-    if (dashCode && /^[a-z0-9][a-z0-9-]*[a-z0-9]$/.test(dashCode)) {
+    if (dashCode && dashCode !== String(slug || '').toLowerCase()) {
+      const baseCover = 'https://static.javcdn.vip/resize/' + dashCode + '/thumb_h.webp';
+      if (await probeImg(baseCover)) { cover = baseCover; fixed = true; }
+    }
+    if (!fixed && dashCode && /^[a-z0-9][a-z0-9-]*[a-z0-9]$/.test(dashCode)) {
       const missav = 'https://missav-cover.li768435813.workers.dev/?u=' + encodeURIComponent('https://d.surrit.com/' + dashCode + '/cover-t.jpg');
       if (await probeImg(missav)) { cover = missav; fixed = true; }
     }
