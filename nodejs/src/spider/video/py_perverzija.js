@@ -47,8 +47,8 @@ function H(referer, extra) {
   if (extra) Object.assign(h, extra);
   return h;
 }
-async function getText(url, referer, extra) {
-  const { data } = await req.get(url, { headers: H(referer, extra), timeout: 25000 });
+async function getText(url, referer, extra, timeoutMs) {
+  const { data } = await req.get(url, { headers: H(referer, extra), timeout: timeoutMs || 25000 });
   return typeof data === 'string' ? data : JSON.stringify(data || '');
 }
 
@@ -178,9 +178,9 @@ async function parseDetail(url) {
 const STREAM_CACHE = new Map();
 const STREAM_TTL = 10 * 60 * 1000;
 
-async function playlistAlive(url, referer, extra) {
+async function playlistAlive(url, referer, extra, timeoutMs) {
   try {
-    const raw = await getText(url, referer, extra);
+    const raw = await getText(url, referer, extra, timeoutMs);
     return raw.indexOf('#EXTM3U') >= 0;
   } catch (e) { return false; }
 }
@@ -192,10 +192,9 @@ async function resolveStream(url, d) {
   // 2026-12-10：播放器已换代——新腿 xs1.php 优先。播放器页内 m3u8_loader_url
   // 就是 https://<host>/player/xs1.php?data=<id>，直接回 480/720/1080 三档主单，
   // 无需 vt/castsign。旧 proto_api 的 castsign 现回 403 forbidden-vt，已死，仅作回落。
-  // 2026-12-10 晚实测：pervl5（详情 iframe 所在 host）xs1 恒 403（CF 拦）；
-  // pervm1 回三档主单（480/720/1080）、perv 回 1080 单档，变体单 200 真播单。
-  // 故 host 顺序改为 pervm1、perv 在前，pervl5/pervm2 垫底；xs1 亦带 X-XS-P: 1
-  //（与 proto_api 同款头，防手机侧 xs1 被头门控）。
+  // 2026-12-11 实测：xs1 全 host 回 “Attention Required” 硬拦（非 JS 挑战，
+  // 真浏览器同 IP 也一样被拦）；castsign/boot 全 403；分片宿主 xspcdn 亦 404。
+  // 但 xs1 主单地址本身无令牌、无会话绑定，12-10 晚实测 200 时回的是真三档主单。
   const xsHosts = [];
   const pushXs = (b) => { if (b && xsHosts.indexOf(b) < 0) xsHosts.push(b); };
   pushXs('https://pervm1.xtremestream.xyz');
@@ -204,33 +203,55 @@ async function resolveStream(url, d) {
   pushXs('https://pervl5.xtremestream.xyz');
   pushXs('https://pervm2.xtremestream.xyz');
   const playerReferer = url;
-  for (const b of xsHosts) {
-    try {
-      const masterUrl = b + '/player/xs1.php?data=' + d.videoId;
-      const master = await getText(masterUrl, playerReferer, { 'X-XS-P': '1' });
-      if (!master || master.indexOf('#EXTM3U') < 0) continue;
-      const quals = [];
-      const re = /#EXT-X-STREAM-INF:[^\n]*RESOLUTION=(\d+)x(\d+)[^\n]*\n(\S+)/g;
-      let mm;
-      while ((mm = re.exec(master))) {
-        const lineUrl = String(mm[3]).trim();
-        const abs = /^https?:\/\//i.test(lineUrl) ? lineUrl : b + lineUrl;
-        quals.push({ q: mm[2], label: mm[2] + 'p', url: abs });
-      }
-      if (!quals.length) continue;
-      quals.sort((a, b) => parseInt(b.q, 10) - parseInt(a.q, 10));
-      const lines = [];
-      for (const q of quals) {
-        if (!(await playlistAlive(q.url, playerReferer, { 'X-XS-P': '1' }))) continue;
-        lines.push({ name: q.label, desc: q.label, url: q.url });
-      }
-      if (!lines.length) continue;
-      if (STREAM_CACHE.size > 100) STREAM_CACHE.delete(STREAM_CACHE.keys().next().value);
-      STREAM_CACHE.set(d.videoId, { t: Date.now(), lines });
-      return lines;
-    } catch (e) { /* 下一 host */ }
-  }
-  // 回落：旧 proto_api（castsign 403 已死，大概率仍失败，仅保底）
+  const parseMaster = (master, b) => {
+    const quals = [];
+    const re = /#EXT-X-STREAM-INF:[^\n]*RESOLUTION=(\d+)x(\d+)[^\n]*\n(\S+)/g;
+    let mm;
+    while ((mm = re.exec(master))) {
+      const lineUrl = String(mm[3]).trim();
+      const abs = /^https?:\/\//i.test(lineUrl) ? lineUrl : b + lineUrl;
+      quals.push({ q: mm[2], label: mm[2] + 'p', url: abs });
+    }
+    quals.sort((a, b2) => parseInt(b2.q, 10) - parseInt(a.q, 10));
+    return quals;
+  };
+  const cacheLines = (lines) => {
+    if (STREAM_CACHE.size > 100) STREAM_CACHE.delete(STREAM_CACHE.keys().next().value);
+    STREAM_CACHE.set(d.videoId, { t: Date.now(), lines });
+    return lines;
+  };
+  // 2026-12-11：xs1 各 host 逐个串行试会互相拖死（某 host 挂起 25 秒即拖垮
+  // 详情时限），改并行竞速、12 秒超时，先拿到探活档位线的 host 胜出。
+  try {
+    const raced = await Promise.all(xsHosts.map(async (b) => {
+      try {
+        const masterUrl = b + '/player/xs1.php?data=' + d.videoId;
+        const master = await getText(masterUrl, playerReferer, { 'X-XS-P': '1' }, 12000);
+        if (!master || master.indexOf('#EXTM3U') < 0) return null;
+        const quals = parseMaster(master, b);
+        if (!quals.length) return null;
+        const lines = [];
+        for (const q of quals) {
+          if (await playlistAlive(q.url, playerReferer, { 'X-XS-P': '1' }, 12000)) lines.push({ name: q.label, desc: q.label, url: q.url });
+        }
+        return lines.length ? lines : null;
+      } catch (e) { return null; }
+    }));
+    for (const r of raced) { if (r) return cacheLines(r); }
+  } catch (e) { /* 落入回落 */ }
+  // 回落：旧 proto_api（castsign 403 已死，大概率仍失败，仅保底；全程包住，失败不抛）
+  try {
+    const lines = await resolveProtoApi(url, d, playerReferer, parseMaster, cacheLines);
+    if (lines && lines.length) return lines;
+  } catch (e) { /* 落入终兜底 */ }
+  // 2026-12-11 终兜底：服务端探活失败只说明服务端出口被硬拦，不等于手机播不了——
+  // xs1 主单无令牌，播放器在手机上用本机网络直取主单，分档由播放器自选。
+  // 把三家主单地址当“自适应”线交给播放器试，绝不编分辨率、不回懒解析记号。
+  const masterLines = xsHosts.slice(0, 3).map((b) => ({ name: '自适应', desc: '自适应', url: b + '/player/xs1.php?data=' + d.videoId }));
+  return cacheLines(masterLines);
+}
+
+async function resolveProtoApi(url, d, playerReferer, parseMaster, cacheLines) {
   const bases = [];
   const pushBase = (b) => { if (b && bases.indexOf(b) < 0) bases.push(b); };
   pushBase(d.embed);
