@@ -542,14 +542,26 @@ async function resolveDetail(durl) {
   const pic = absUrl((html.match(/og:image" content="([^"]+)"/i) || [])[1] || '');
   const lines = [];
   const embeds = collectEmbeds(html);
+  let firstHls = null;
   for (const emb of embeds) {
     let res = null;
     try { res = await resolveEmbed(emb, durl); } catch (e) { res = null; }
     if (!res) continue;
     const tiers = pickTiers(res.vars);
+    if (!tiers.length) continue;
+    // 2026-12-11 第三轮（用户真机：HLS 主单线播不了，只有分辨率线能播）：
+    // 档位未解析（h=0，回主单地址）时先不收线，继续试下一个嵌页——有的嵌页
+    // 主单取不到/是单媒体单，换一家往往能拆出真档位；全部嵌页都无档位时，
+    // 才回落第一条 HLS 线（总比空详情强）。
+    const hasRes = tiers.some((v) => v && v.h > 0);
+    if (!hasRes) {
+      if (!firstHls) firstHls = tiers.map((v) => [tierLabelWH(v.w, v.h), shellId(res.family, res.embedUrl, v.h)]);
+      continue;
+    }
     for (const v of tiers) lines.push([tierLabelWH(v.w, v.h), shellId(res.family, res.embedUrl, v.h)]);
     if (lines.length) break;
   }
+  if (!lines.length && firstHls) lines.push.apply(lines, firstHls);
   const out = { title, pic, lines };
   mintCache.set(durl, { ts: Date.now(), out });
   return out;
