@@ -60,6 +60,7 @@ async function detail(reqIn) {
   if (!info || !info.list || !info.list[0]) return { list: [] };
   const item = info.list[0];
   let playUrl = '';
+  let embedUrl = '';
   try {
     if (item.episodes) {
       // 尝试从 episodes 里找 embed 链接
@@ -69,6 +70,7 @@ async function detail(reqIn) {
         const v = serverData[k];
         const link = v.link_embed || v.link || '';
         if (!link) continue;
+        if (!embedUrl) embedUrl = link;
         const { data } = await req.get(link, {
           headers: { 'User-Agent': UA, 'Referer': 'https://avdbapi.com/' },
           timeout: 20000,
@@ -90,12 +92,15 @@ async function detail(reqIn) {
       }
     }
   } catch (e) {}
+  // 2026-12-11 九修：embed 页（playrandom.click）被 CF 拦（403），m3u8
+  // 提不到时详情回空地址、播不了。改：提不到就回 embed 地址本身，play()
+  // 嗅探它（播放器网页会话自己取流，手机住宅 IP 可能过 CF）。
   const vod = {
     vod_id: id,
     vod_name: item.name || id,
     vod_pic: item.poster_url || item.pic || '',
     vod_play_from: NAME,
-    vod_play_url: `播放$${playUrl}`,
+    vod_play_url: `播放$${playUrl || embedUrl}`,
   };
   if (vod.vod_name && vod.vod_play_url) subRegister(id, vod);
   return { list: [vod] };
@@ -111,17 +116,26 @@ async function play(reqIn) {
   const body = reqIn?.body || {};
   const url = String(body.id || '');
   const subsP = subSearchAll(subNormKey(url)).catch(() => []);
+  // 2026-12-11 九修：详情提不到 m3u8 时回的是 embed 地址（playrandom.click），
+  // 不是 m3u8 直链——play() 须嗅探它（parse:1），不能当直链回 parse:0。
   // 注意: helvid.com 的分片有 Referer 检查，用 helvid.com 做 Referer 会 403
   // 必须用 avdbapi.com 或 upload18.org，或不带 Referer
   let playUrl = url;
   let header = { 'User-Agent': UA, 'Referer': 'https://avdbapi.com/' };
-  if (M3U8_PROXY && /helvid\.com\/m\//.test(url)) {
-    playUrl = `${M3U8_PROXY}/playlist.m3u8?url=${encodeURIComponent(url)}`;
-    // 走自家 Worker，不需要 Referer
-    header = { 'User-Agent': UA };
+  if (/\.m3u8(\?|$)/i.test(url)) {
+    if (M3U8_PROXY && /helvid\.com\/m\//.test(url)) {
+      playUrl = `${M3U8_PROXY}/playlist.m3u8?url=${encodeURIComponent(url)}`;
+      // 走自家 Worker，不需要 Referer
+      header = { 'User-Agent': UA };
+    }
+    return subAttach({
+      parse: 0,
+      url: playUrl,
+      header,
+    }, subsP);
   }
   return subAttach({
-    parse: 0,
+    parse: 1,
     url: playUrl,
     header,
   }, subsP);
