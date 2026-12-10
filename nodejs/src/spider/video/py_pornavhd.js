@@ -8,9 +8,106 @@ import crypto from 'crypto';
 // FC2 番号条目挂字幕聚合。取数：直连→dfetch 中转→jina HTML。
 
 const SITE = 'https://pornavhd.com';
+const KEY = 'py_pornavhd';
 const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
 const DFETCH = 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=';
 const PLAYER_ORIGIN = 'https://video.playerrecord.cfd';
+
+// ---------- 本机 HLS 代理（抄 5LXTV 已验模式，2026-12-11 为 PornAVHD 加） ----------
+// 根因：hls2 主单令牌绑铸造出口（手机本机），源站 premilkyway 对服务器出口
+// 静默丢包（VM/CF/Vercel/jina 全灭，只剩手机直取）；播放器直取主单常被源站
+// 丢弃。改走本机 /proxy：蜘蛛用同出口取主单/变体/分片并改写地址，播放器只
+// 取本机 loopback；取不到时 302 回原地址（与直取等价，不更差）。MP4 直链
+// 不走代理（整文件进内存）。分片出 .ts 后缀 + video/mp2t + Range 206。
+function b64url(s) {
+  try { return Buffer.from(String(s), 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, ''); } catch (e) { return ''; }
+}
+function unb64url(s) {
+  return Buffer.from(String(s).replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');
+}
+async function fetchBytes(url, referer) {
+  try {
+    const r = await req.get(url, { headers: { 'User-Agent': UA, 'Referer': referer || (SITE + '/'), 'Accept': '*/*' }, timeout: 20000, responseType: 'arraybuffer', validateStatus: () => true });
+    if (!r || r.status !== 200 || !r.data) return null;
+    return Buffer.isBuffer(r.data) ? r.data : Buffer.from(r.data);
+  } catch (e) { return null; }
+}
+function proxyUrl(reqIn, path, targetUrl, referer) {
+  try {
+    const server = reqIn && reqIn.server;
+    const dynamic = (server && server.address && server.address().dynamic) || 'js2p://_WEB_';
+    const prefix = (server && server.prefix) || ('/spider/' + KEY + '/3');
+    return dynamic + prefix + path + '?u=' + b64url(targetUrl) + '&r=' + b64url(referer || '');
+  } catch (e) { return ''; }
+}
+function rewritePhM3u8(raw, playlistUrl, selfBase, referer) {
+  const lines = String(raw).split(/\r?\n/);
+  const out = lines.map((line) => {
+    const s = line.trim();
+    if (!s) return line;
+    if (s.charAt(0) === '#') {
+      if (s.indexOf('URI="') >= 0) {
+        return line.replace(/URI="([^"]+)"/g, (all, uri) => {
+          try { const abs = new URL(uri, playlistUrl).toString(); return 'URI="' + selfBase + '/proxy/m3u8?u=' + b64url(abs) + '&r=' + b64url(referer || '') + '"'; } catch (e) { return all; }
+        });
+      }
+      return line;
+    }
+    try { const abs = new URL(s, playlistUrl).toString(); return selfBase + '/proxy/' + b64url(abs) + '/' + b64url(referer || '-') + '.ts'; } catch (e) { return line; }
+  });
+  return out.join('\n');
+}
+async function m3u8Proxy(request, reply) {
+  const q = (request && request.query) || {};
+  let uEnc = q.u || '';
+  let rEnc = q.r || '';
+  if (!uEnc) {
+    const wild = request && request.params && request.params['*'];
+    let segs = [];
+    if (wild) segs = String(wild).split('/').filter(Boolean);
+    else {
+      const rawPath = String((request && request.raw && request.raw.url) || (request && request.url) || '').split('?')[0];
+      const pi = rawPath.indexOf('/proxy/');
+      if (pi >= 0) segs = rawPath.slice(pi + 7).split('/').filter(Boolean);
+    }
+    if (segs.length && segs[segs.length - 1].endsWith('.ts')) segs[segs.length - 1] = segs[segs.length - 1].slice(0, -3);
+    if (segs.length) { uEnc = segs[0]; rEnc = segs[1] || ''; }
+  }
+  if (!uEnc) { reply.code(400).send('missing u'); return; }
+  let target = '';
+  let referer = SITE + '/';
+  try {
+    target = unb64url(uEnc);
+    if (rEnc && rEnc !== '-') referer = unb64url(rEnc) || referer;
+  } catch (e) { reply.code(400).send('bad u'); return; }
+  if (!/^https?:\/\//.test(target)) { reply.code(400).send('bad u'); return; }
+  const host = request.headers && request.headers.host;
+  const selfBase = host ? 'http://' + host + '/spider/' + KEY + '/3' : (proxyUrl(request, '', '', '').replace(/\?.*$/, '') || ('/spider/' + KEY + '/3'));
+  try {
+    const buf = await fetchBytes(target, referer);
+    if (!buf || !buf.length) { reply.redirect(target); return; }
+    const head = buf.subarray(0, Math.min(buf.length, 16)).toString('utf8');
+    if (head.trimStart().startsWith('#EXTM3U')) {
+      reply.header('Content-Type', 'application/vnd.apple.mpegurl');
+      reply.header('Cache-Control', 'no-cache');
+      reply.send(rewritePhM3u8(buf.toString('utf8'), target, selfBase, referer));
+      return;
+    }
+    const range = request && request.headers && request.headers.range;
+    const m = range ? String(range).match(/bytes=(\d+)-(\d*)/) : null;
+    reply.header('Content-Type', 'video/mp2t');
+    reply.header('Cache-Control', 'no-cache');
+    reply.header('Accept-Ranges', 'bytes');
+    if (m) {
+      const start = Math.min(parseInt(m[1], 10) || 0, buf.length);
+      const end = m[2] ? Math.min(parseInt(m[2], 10), buf.length - 1) : buf.length - 1;
+      if (start <= end) { reply.code(206); reply.header('Content-Range', 'bytes ' + start + '-' + end + '/' + buf.length); reply.send(buf.subarray(start, end + 1)); return; }
+    }
+    reply.send(buf);
+  } catch (e) {
+    try { reply.redirect(target); } catch (e2) { /* 已发送则忽略 */ }
+  }
+}
 
 function t(v) { return String(v == null ? '' : v).trim(); }
 function clean(s) {
@@ -542,6 +639,11 @@ export default function createSpider() {
               const pick = vars.find((v) => v.h === wantH) || vars.find((v) => v.h <= wantH) || vars[0];
               if (pick) url = pick.url;
             }
+            // 2026-12-11：HLS 走本机 /proxy（5LXTV 已验模式），建不出地址时回直链。
+            if (url && !res.mp4) {
+              const px = proxyUrl(reqIn, '/proxy/m3u8', url, header.Referer || embedUrl);
+              if (px) url = px;
+            }
             return subAttach({ parse: 0, url, header }, subsP);
           }
           return { parse: 0, url: '', header: { 'User-Agent': UA } };
@@ -557,6 +659,8 @@ export default function createSpider() {
         const list = await fetchParsed(url, parseCards);
         return { page, pagecount: list && list.length ? page + 1 : page, limit: 30, total: 30, list: list || [] };
       });
+      fastify.get('/proxy/m3u8', m3u8Proxy);
+      fastify.get('/proxy/*', m3u8Proxy);
     },
   };
 }
