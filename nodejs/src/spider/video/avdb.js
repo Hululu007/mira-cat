@@ -75,7 +75,17 @@ async function detail(reqIn) {
           headers: { 'User-Agent': UA, 'Referer': 'https://avdbapi.com/' },
           timeout: 20000,
         });
-        const html = String(data || '');
+        let html = String(data || '');
+        for (let hop = 0; hop < 3 && html.indexOf('m3u8') < 0; hop++) {
+          const im = html.match(/<iframe[^>]+src=["']([^"']+)["']/i);
+          if (!im) break;
+          let fu = im[1].replace(/&amp;/g, '&');
+          if (fu.startsWith('//')) fu = 'https:' + fu;
+          try {
+            const fr = await req.get(fu, { headers: { 'User-Agent': UA, 'Referer': link }, timeout: 20000 });
+            html = String(fr.data || '');
+          } catch (e) { break; }
+        }
         // 新格式: window.PLAYER_CONFIG = {"m3u8":"https:\/\/helvid.com\/m\/..."}
         let m = html.match(/"m3u8"\s*:\s*"((?:https?:)?\\?\/\\?\/[^"]+?\.m3u8[^"]*)"/);
         if (m && m[1]) {
