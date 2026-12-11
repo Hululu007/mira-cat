@@ -544,6 +544,7 @@ async function detail(reqIn) {
       }
     }
   } catch (e) {}
+  if (!eps.length) { const cross = await crossMissAV(codeOf(slug)); for (const e of cross) eps.push(e.label + '$' + e.url); }
   if (!eps.length) eps.push('正片$njav:' + slug + '@@BEST');
   // 字幕：片名带番号才接（subExtractCode 能抠出号才登记＋预热），不带不接。
   if (subExtractCode(title)) {
@@ -572,6 +573,7 @@ async function play(reqIn) {
   const id = t(raw);
   if (!id) return { parse: 0, url: '' };
   // 防御：若 id 本身就是 helvid 地址，直接交播放器（不经过铸造）。
+  if (/^https?:\/\//i.test(id) && (id.indexOf('.m3u8') >= 0 || id.indexOf('/api/m3u8') >= 0 || id.indexOf('missav-hls') >= 0)) return { parse: 0, url: id, header: PLAY_HEADERS };
   if (/^https?:\/\/helvid\.com\//i.test(id)) {
     return { parse: 0, url: id, header: PLAY_HEADERS };
   }
@@ -970,3 +972,38 @@ export default function spider() {
     },
   };
 }
+// 跨源 MissAV（参考已修好源）：按番号取 missav.fans 详情 packed 解档位，走 Vercel/Worker 中转
+async function crossMissAV(code) {
+  try {
+    code = String(code || '').toLowerCase();
+    if (!/^[a-z]{2,}-?\d/.test(code)) return [];
+    let html = '';
+    for (const u of ['https://missav.fans/cn/' + code, 'https://missav-fetch.li768435813.workers.dev/?u=' + encodeURIComponent('https://missav.fans/cn/' + code)]) {
+      try { const r = await req.get(u, { headers: { 'User-Agent': UA }, timeout: 20000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true }); const t = String(r.data || ''); if (t.length > 5000 && t.indexOf('Just a moment') < 0) { html = t; break; } } catch (e) {}
+    }
+    if (!html) return [];
+    const m = html.match(/eval\s*\(\s*function\s*\(\s*p\s*,\s*a\s*,\s*c\s*,\s*k\s*,\s*e\s*,\s*d\s*\)[\s\S]+?\}\s*\(\s*'([\s\S]+?)'\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*'([\s\S]+?)'[\s\S]+?\)/);
+    if (!m) return [];
+    let p = m[1]; const a = parseInt(m[2], 10), c = parseInt(m[3], 10), k = m[4].split('|');
+    const enc = (n) => (n < a ? '' : enc(Math.floor(n / a))) + ((n = n % a) > 35 ? String.fromCharCode(n + 29) : n.toString(36));
+    for (let i = c - 1; i >= 0; i--) { const key = enc(i); if (k[i]) p = p.split(new RegExp('\\b' + key + '\\b', 'g')).join(k[i]); }
+    const urls = p.match(/https?:\/\/[^\s'"<>]+\.m3u8/g) || [];
+    const sizeMap = { '1920x1080': '1080p', '1280x720': '720p', '842x480': '480p', '640x360': '360p' };
+    const seen = {}, out = [];
+    for (const u of urls) {
+      const mm = u.match(/\/(1080p|720p|480p|360p|1920x1080|1280x720|842x480|640x360)\/video\.m3u8$/);
+      if (!mm) continue;
+      const res = sizeMap[mm[1]] || mm[1];
+      if (seen[res]) continue; seen[res] = true;
+      let pu = u;
+      if (/c\.surrit\.com/.test(u)) pu = 'https://missav-cover-vercel-acme-a76e1.vercel.app/api/m3u8?u=' + encodeURIComponent(u) + '&r=' + encodeURIComponent('https://missav.live/');
+      else if (/c-surrit\.mrstcdn\.store/.test(u)) pu = 'https://missav-cover-vercel-acme-a76e1.vercel.app/api/m3u8?u=' + encodeURIComponent(u) + '&r=' + encodeURIComponent('https://missav.fans/');
+      else pu = 'https://missav-hls.li768435813.workers.dev/m3u8?u=' + encodeURIComponent(u);
+      out.push({ label: res.toUpperCase(), url: pu });
+    }
+    const order = { '1080P': 0, '720P': 1, '480P': 2, '360P': 3 };
+    out.sort((x, y) => (order[x.label] || 9) - (order[y.label] || 9));
+    return out.filter((e) => e.label === '1080P' || e.label === '720P').length ? out.filter((e) => e.label === '1080P' || e.label === '720P') : out;
+  } catch (e) { return []; }
+}
+function codeOf(s) { const m = String(s || '').toLowerCase().match(/([a-z]{2,})-?(\d{3,})/); return m ? m[1] + '-' + m[2] : ''; }
