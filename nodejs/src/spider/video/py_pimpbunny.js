@@ -912,6 +912,7 @@ async function play(reqIn) {
       if (comVideo) {
         const fresh = await remintLadder(comVideo, label, fileUrl);
         if (fresh) {
+          if (/get_video\//.test(fresh.url)) return { parse: 0, url: 'https://site-fetch.li768435813.workers.dev/pbstream?u=' + encodeURIComponent(fresh.url), header: { 'User-Agent': UA } };
           const chained = await resolveChain(fresh.url, comVideo, fresh.cookie);
           if (chained) {
             return {
