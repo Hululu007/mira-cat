@@ -480,7 +480,7 @@ async function play(reqIn) {
     const vid = lm[1];
     const file = lm[2].replace('%3F', '?').replace('%26', '&');
     try {
-      await getGeo(false);
+      delete _cdnCache[vid]; await getGeo(true);
       const cdn = await getCdnToken(vid);
       if (cdn && cdn.token) {
         url = API + '/videos/' + vid + '/manifest/' + file + (file.indexOf('?') >= 0 ? '&' : '?') + 'access_token=' + encodeURIComponent(cdn.token);
