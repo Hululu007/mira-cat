@@ -624,6 +624,11 @@ async function getComPage(url, timeoutMs) {
       }
     }
     const cookie = (cookies || []).map((c) => String(c).split(';')[0].trim()).filter(Boolean).join('; ');
+    if (html.indexOf('video_url:') < 0 && cookie) {
+      const r2 = await req.get(url, { headers: { 'User-Agent': UA, 'Referer': COM + '/', 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', Cookie: cookie }, timeout: timeoutMs || 6000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+      const html2 = typeof r2.data === 'string' ? r2.data : '';
+      if (html2) return { html: html2, cookie };
+    }
     return { html, cookie };
   } catch (e) {
     return { html: '', cookie: '' };
