@@ -140,6 +140,8 @@ async function detail(reqIn) {
   const vod = {
     vod_id: id,
     vod_name: item.name || id,
+    vod_content: _diag,
+    vod_remarks: _diag,
     vod_pic: item.poster_url || item.pic || '',
     vod_play_from: (eps.length ? eps.map((e) => e.label).join('$$$') : '1080P$$$720P') + '$$$' + _diag,
     vod_play_url: (eps.length ? eps.map((e) => e.label + '$' + e.url).join('$$$') : ('1080P$avdb:' + encodeURIComponent(embedUrl || playUrl || '') + ':1080P$$$720P$avdb:' + encodeURIComponent(embedUrl || playUrl || '') + ':720P')) + '$$$' + _diag + '$avdb:' + encodeURIComponent(embedUrl || playUrl || '') + ':1080P',
