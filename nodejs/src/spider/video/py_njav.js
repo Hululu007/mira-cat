@@ -566,7 +566,7 @@ async function detail(reqIn) {
       vod_id: 'njav:' + slug,
       vod_name: title,
       vod_pic: cover,
-      vod_content: _diag + ' | ' + content,
+      vod_content: content,
       vod_play_from: NAME,
       vod_play_url: eps.join('#'),
     }],
