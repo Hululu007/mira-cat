@@ -350,7 +350,7 @@ async function resolveDetail(durl) {
   // data-streamkey，旧解析器见 stream_data 就收、导致 streamkey 现铸
   // 永远跑不到。改严：只收含 data-streamkey 的 HTML（新鲜现铸的钥匙），
   // 快照无钥匙时自动落到现取腿（手机直连详情页取新鲜钥匙）。
-  const html = await fetchParsed(path, (h) => (h.indexOf('data-streamkey') >= 0 ? h : null));
+  const html = await fetchParsed(path, (h) => ((h.indexOf('data-streamkey') >= 0 || h.indexOf('stream_data') >= 0 || h.indexOf('stream_url_') >= 0) ? h : null));
   if (!html) return null;
   const title = clean((html.match(/<h1[^>]*>([^<]+)</i) || [])[1] || (html.match(/og:title" content="([^"]+)"/i) || [])[1] || 'SpankBang');
   const pic = absPic((html.match(/og:image" content="([^"]+)"/i) || [])[1] || '', 'https://spankbang.com');
