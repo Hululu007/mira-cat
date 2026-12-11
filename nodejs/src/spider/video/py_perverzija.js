@@ -197,9 +197,11 @@ async function resolveStream(url, d) {
   // 但 xs1 主单地址本身无令牌、无会话绑定，12-10 晚实测 200 时回的是真三档主单。
   const xsHosts = [];
   const pushXs = (b) => { if (b && xsHosts.indexOf(b) < 0) xsHosts.push(b); };
+  pushXs(d.embed);
+  pushXs('https://pervl11.xtremestream.xyz');
+  pushXs('https://pervl10.xtremestream.xyz');
   pushXs('https://pervm1.xtremestream.xyz');
   pushXs(XS);
-  pushXs(d.embed);
   pushXs('https://pervl5.xtremestream.xyz');
   pushXs('https://pervm2.xtremestream.xyz');
   const playerReferer = url;
@@ -226,7 +228,7 @@ async function resolveStream(url, d) {
   // 改法：自适应兜底绝不写缓存，每次点开详情都重新取主单；只有
   // 真取到分辨率线才缓存。Worker /m 再加一次重试（共 3 次）。
   const WORKER = 'https://perv-xs1.li768435813.workers.dev';
-  const masterUrl = 'https://pervm1.xtremestream.xyz/player/xs1.php?data=' + d.videoId;
+  const masterUrl = (d.embed || 'https://pervl11.xtremestream.xyz') + '/player/xs1.php?data=' + d.videoId;
   const workerMasterUrl = WORKER + '/m?u=' + encodeURIComponent(masterUrl);
   const toWorkerV = (u) => WORKER + '/v?u=' + encodeURIComponent(u);
   const tryMaster = async (u, referer) => {
