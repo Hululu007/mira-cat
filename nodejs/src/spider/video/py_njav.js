@@ -551,6 +551,7 @@ async function detail(reqIn) {
   } catch (e) {}
   if (!eps.length) { try { const ur = await req.get('https://site-fetch.li768435813.workers.dev/njav?slug=' + encodeURIComponent(slug), { headers: { 'User-Agent': UA }, timeout: 60000, validateStatus: () => true }); const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data; if (uj && uj.ok) { let st = uj.streams || []; if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame, uj.cookie); for (const e of st) eps.push(e.label.toUpperCase() + '$' + e.url); } } catch (e) {} }
   if (!eps.length) { eps.push('1080P$njav:' + slug + '@@1080P'); eps.push('720P$njav:' + slug + '@@720P'); }
+  const _diag = await diagU18('https://site-fetch.li768435813.workers.dev/njav?slug=' + encodeURIComponent(slug)); eps.push(_diag + '$njav:' + slug + '@@1080P');
   // 字幕：片名带番号才接（subExtractCode 能抠出号才登记＋预热），不带不接。
   if (subExtractCode(title)) {
     for (const e of eps) {
@@ -1111,3 +1112,18 @@ function fixM3u8(txt, baseUrl) {
   return out;
 }
 
+
+async function diagU18(url) {
+  try {
+    const r = await req.get(url, { headers: { 'User-Agent': UA }, timeout: 60000, validateStatus: () => true });
+    const uj = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
+    if (!uj) return '诊断 u18无json';
+    let s = '诊断 ok=' + !!uj.ok + ' streams=' + ((uj.streams || []).length) + ' frame=' + (uj.frame ? new URL(uj.frame).hostname : '无') + ' cookie=' + ((uj.cookie || '').length);
+    if (uj.frame) {
+      const fr = await req.get(uj.frame, { headers: Object.assign({ 'User-Agent': UA, 'Referer': 'https://upload18.org/' }, uj.cookie ? { Cookie: uj.cookie } : {}), timeout: 15000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+      const html = String(fr.data || '');
+      s += ' 手机取帧=' + fr.status + ' 长=' + html.length + ' m3u8=' + (/m3u8/.test(html) ? '有' : '无') + ' 头=' + html.slice(0, 40).replace(/[<>\n\r#$]/g, ' ');
+    }
+    return s;
+  } catch (e) { return '诊断 异常 ' + String(e && e.message || e).slice(0, 60); }
+}
