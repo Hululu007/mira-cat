@@ -505,6 +505,25 @@ async function tryPlaymate(embedUrl, durl, timeoutMs) {
 /// expires_in:300}。/v/ 为 5 分钟有效签名，302 到 f4s.top playlist.txt。
 // 须在 play() 点播时现铸（详情时铸 5 分钟后过期），故只作懒解码，不进
 // tryQualityEpisodes。/v/ 疑似绑铸造 IP，须手机本机现铸、Worker 中转无效。
+
+function b64url2(s){try{return Buffer.from(String(s),'utf8').toString('base64').replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/g,'');}catch(e){return '';}}
+function proxyUrl2(reqIn,u,r){try{const server=reqIn&&reqIn.server;const dynamic=(server&&server.address&&server.address().dynamic)||'js2p://_WEB_';const prefix=(server&&server.prefix)||('/spider/'+KEY+'/3');return dynamic+prefix+'/proxy/m3u8?u='+b64url2(u)+'&r='+b64url2(r||'');}catch(e){return '';}}
+async function m3u8Proxy2(reqIn,reply){
+  const q=(reqIn&&reqIn.query)||{};
+  const dec=(x)=>{try{return Buffer.from(String(x||'').replace(/-/g,'+').replace(/_/g,'/'),'base64').toString('utf8');}catch(e){return '';}};
+  const u=dec(q.u), r=dec(q.r);
+  if(!u){reply.code(400).send('bad');return;}
+  try{
+    const resp=await req.get(u,{headers:{'User-Agent':UA,'Referer':r||REFERER},timeout:20000,responseType:'text',transformResponse:[(d)=>d],validateStatus:()=>true,maxRedirects:5});
+    let raw=typeof resp.data==='string'?resp.data:String(resp.data||'');
+    const finalUrl=(resp.request&&resp.request.res&&resp.request.res.responseUrl)||u;
+    if(raw.indexOf('#EXTM3U')>=0){
+      raw=raw.split('\n').map((line)=>{const t2=line.trim();if(!t2||t2.charAt(0)==='#'){return line.replace(/URI="([^"]+)"/g,(a,uri)=>{try{return 'URI="'+new URL(uri,finalUrl).toString()+'"';}catch(e){return a;}});}try{return new URL(t2,finalUrl).toString();}catch(e){return line;}}).join('\n');
+      reply.header('Content-Type','application/vnd.apple.mpegurl');reply.header('Cache-Control','no-cache');reply.send(raw);return;
+    }
+  }catch(e){}
+  reply.redirect(u);
+}
 async function tryF4(embedUrl, durl, timeoutMs) {
   try {
     const html = await getText(embedUrl, { 'Referer': durl || REFERER }, 500, timeoutMs || 8000);
@@ -645,7 +664,7 @@ async function play(reqIn) {
       if (f4Url) {
         const durlM = f4id.match(/\$?(https?:\/\/[^$]+)/);
         const got = await tryF4(f4Url, durlM ? durlM[1] : REFERER, 10000);
-        if (got && got.url) return subAttach(got, subsF4);
+        if (got && got.url) { const px = proxyUrl2(reqIn, got.url, f4Url); if (px) got.url = px; return subAttach(got, subsF4); }
       }
     } catch (e) { /* 落回原流程 */ }
     id = f4id;
@@ -1242,6 +1261,8 @@ export default function createSpider() {
       fastify.post('/detail', detail);
       fastify.post('/play', play);
       fastify.post('/search', search);
+      fastify.get('/proxy/m3u8', m3u8Proxy2);
+      fastify.get('/proxy/*', m3u8Proxy2);
     },
   };
 }
