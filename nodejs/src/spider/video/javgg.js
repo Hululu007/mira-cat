@@ -270,6 +270,28 @@ async function postJson(url, body, headers, timeoutMs) {
   return null;
 }
 
+// GET 取 JSON（f4 /api/play 用）。req.get 优先，fetch 兜底。
+async function getJson(url, headers, timeoutMs) {
+  const to = timeoutMs || 12000;
+  const h = {
+    'User-Agent': UA,
+    'Accept': 'application/json',
+    'Referer': REFERER,
+    ...(headers || {}),
+  };
+  try {
+    const { data, status } = await req.get(url, { headers: h, timeout: to });
+    if (status === 200 && data) {
+      return typeof data === 'string' ? JSON.parse(data) : data;
+    }
+  } catch (e) { /* 换通道2 */ }
+  try {
+    const r = await withTimeout(fetch(url, { headers: h }), to);
+    if (r.ok) return await r.json();
+  } catch (e) { /* ignore */ }
+  return null;
+}
+
 // 解析列表卡片
 // 结构1: 列表页 article.item.movies > .poster > img[data-src] + .titlecontent + a[href="/jav/xxx/"]
 // 结构2: 搜索页 div.result-item > article > .image img[src] + .details .title a
@@ -378,6 +400,7 @@ async function detail(reqIn) {
   let playId = postId ? postId + '$' + durl : durl;
   // 清晰度分集 (第七轮): 只解一条最优可解码线, 变体 >= 2 档才分集, 否则 null 回退正片
   let qualityEps = null;
+  let f4Embed = null;
   if (postId) {
     try {
       let embeds = collectEmbedsFromHtml(html);
@@ -393,18 +416,31 @@ async function detail(reqIn) {
       if (embeds && embeds.length) {
         const payload = b64urlEncode(JSON.stringify({ e: embeds.map(e => e.embedUrl) }));
         if (payload) playId += '$@' + payload;
+        f4Embed = embeds.find(e => e.kind === 'f4') || null;
         qualityEps = await tryQualityEpisodes(embeds, durl);
       }
     } catch (e) { /* 保持旧 id 形式 */ }
   }
 
-  // 多集: 1080p/720p(变体直链) + 正片(旧 playId 兜底); 无分集时只剩正片。
+  // 多集: 1080p/720p(变体直链) + F4(点播现铸签名) + 正片(旧 playId 兜底)。
   // 2026-12-11 用户令：低于 720p 的档位不上（480p/360p 剔除）；只剩一档
   // 720+ 时仍出该档（单档也比没有强）。
+  // F4 线：f4 系已破（embed 页 data-video-id + /api/play/<id>?ab=0 取
+  // 5 分钟签名 /v/），签名须点播时现铸，故详情只给懒标记 f4:<playId>，
+  // play() 见 f4: 前缀即现铸。vidhide 分片是 1x1 PNG 假片、不可用，
+  // 故 F4 为当前唯一可播的真线，排在正片之前。
   let playUrl = `正片$${playId}`;
   if (qualityEps && qualityEps.length) {
     const hi = qualityEps.filter(v => parseInt(String(v.label || '').replace(/\D/g, ''), 10) >= 720);
-    if (hi.length) playUrl = hi.map(v => v.label + '$' + v.url).join('#') + '#正片$' + playId;
+    if (hi.length) {
+      playUrl = hi.map(v => v.label + '$' + v.url).join('#')
+        + (f4Embed ? '#F4$f4:' + playId : '')
+        + '#正片$' + playId;
+    } else if (f4Embed) {
+      playUrl = 'F4$f4:' + playId + '#正片$' + playId;
+    }
+  } else if (f4Embed) {
+    playUrl = 'F4$f4:' + playId + '#正片$' + playId;
   }
 
   const vod = {
@@ -457,6 +493,35 @@ async function tryPlaymate(embedUrl, durl, timeoutMs) {
       parse: 0,
       url: src,
       header: { 'User-Agent': UA, 'Referer': embedUrl },
+    };
+  } catch (e) {
+    return null;
+  }
+}
+
+// f4 系 (f4jav.xyz /e/): 2026-12-11 破解——embed 页 data-video-id +
+// data-api=/api/play/<id>；GET /api/play/<id>?ab=0（ab=0=无广告拦截，
+// 不带 ab 参数服务端默认判 adblock 拒掉）→ {url:"/v/<signed>", type:"hls",
+/// expires_in:300}。/v/ 为 5 分钟有效签名，302 到 f4s.top playlist.txt。
+// 须在 play() 点播时现铸（详情时铸 5 分钟后过期），故只作懒解码，不进
+// tryQualityEpisodes。/v/ 疑似绑铸造 IP，须手机本机现铸、Worker 中转无效。
+async function tryF4(embedUrl, durl, timeoutMs) {
+  try {
+    const html = await getText(embedUrl, { 'Referer': durl || REFERER }, 500, timeoutMs || 8000);
+    if (!html) return null;
+    const idM = /data-video-id="([0-9a-f-]{36})"/i.exec(html) || /data-api="\/api\/play\/([0-9a-f-]{36})"/i.exec(html);
+    if (!idM) return null;
+    const vid = idM[1];
+    const origin = new URL(embedUrl).origin;
+    const apiUrl = origin + '/api/play/' + vid + '?ab=0';
+    const resp = await getJson(apiUrl, { 'Referer': embedUrl, 'Accept': 'application/json' }, timeoutMs || 8000);
+    const v = resp && t(resp.url || '');
+    if (!v) return null;
+    const full = v.startsWith('http') ? v : origin + v;
+    return {
+      parse: 0,
+      url: full,
+      header: { 'User-Agent': UA, 'Referer': embedUrl, 'Origin': origin },
     };
   } catch (e) {
     return null;
@@ -562,6 +627,29 @@ async function play(reqIn) {
   let id = t(body.id);
   if (!id) return { parse: 0, url: '' };
   if (id.startsWith('正片$')) id = id.slice(3);
+  // F4 现铸 (2026-12-11): 详情给的 F4 懒标记形如 f4:<postId>$<durl>$@<payload>，
+  // play() 在此现铸签名（5 分钟有效，详情时铸必过期）。先解 payload 找 f4
+  // embed，调 tryF4 取 /v/ 签名直链；铸失败落回原流程嗅探。
+  if (id.startsWith('f4:')) {
+    const f4id = id.slice(3);
+    const subsF4 = subSearchAll(subNormKey(f4id)).catch(() => []);
+    try {
+      const fm4 = f4id.match(/\$@([A-Za-z0-9_-]+)$/);
+      let f4Url = '';
+      if (fm4) {
+        const payload = JSON.parse(b64urlDecode(fm4[1]) || '{}');
+        const urls = Array.isArray(payload.e) ? payload.e : [];
+        const f4e = urls.map(u => classifyEmbed(t(u))).filter(Boolean).find(e => e.kind === 'f4');
+        if (f4e) f4Url = f4e.embedUrl;
+      }
+      if (f4Url) {
+        const durlM = f4id.match(/\$?(https?:\/\/[^$]+)/);
+        const got = await tryF4(f4Url, durlM ? durlM[1] : REFERER, 10000);
+        if (got && got.url) return subAttach(got, subsF4);
+      }
+    } catch (e) { /* 落回原流程 */ }
+    id = f4id;
+  }
   // 分集直链 (第七轮): 个别 App 会把 "集名$地址" 整段传回, 先剥掉集名前缀再走
   // 下面的直链分支。只当剩余部分是直链媒体地址时剥离, 旧的 postId$durl$@payload
   // 形 id 不含 .m3u8/.mp4, 不受影响。
