@@ -362,7 +362,8 @@ async function mint(slug) {
   const vv = await getHtml(HOST + '/vv/' + slug, detailUrl);
   const jmM = /"(\/jm\/[A-Za-z0-9+/=]+)"/.exec(vv);
   if (!jmM) return null;
-  let play = await getHtml(HOST + jmM[1], HOST + '/vv/' + slug);
+  let play = await getHtmlManual(HOST + jmM[1], HOST + '/vv/' + slug);
+  if (!play) play = await getHtml(HOST + jmM[1], HOST + '/vv/' + slug);
   const mRe = () => /"m3u8"\s*:\s*"([^"]+)"/.exec(play) || /file\s*:\s*"([^"]+\.m3u8[^"]*)"/.exec(play) || /(https?:\\?\/\\?\/[^\s"']+\.m3u8[^\s"']*)/.exec(play);
   let mM = mRe();
   if (!mM) {
