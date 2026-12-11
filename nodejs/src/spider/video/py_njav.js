@@ -179,21 +179,24 @@ async function getHtml(url, referer) {
     'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
     'Referer': referer || HOST + '/',
   };
-  for (let i = 0; i < 3; i++) {
+  // 2026-12-11 提速：axios 在 VM 侧常因 TLS 指纹被拦、每次挂 20 秒；
+  // 原生 fetch 正常。改 fetch 优先（有 fetch 的环境先走它），axios
+  // 超时 10 秒、只试 2 次；手机侧无全局 fetch，仍走 req.get。
+  if (typeof fetch === 'function') {
     try {
-      const r = await req.get(url, { headers, timeout: 20000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+      const r = await fetch(url, { headers });
+      if (r && r.ok) { LAST_FINAL_URL = r.url || url; return await r.text(); }
+    } catch (e) {}
+  }
+  for (let i = 0; i < 2; i++) {
+    try {
+      const r = await req.get(url, { headers, timeout: 10000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
       if (r && r.status === 200 && r.data) { LAST_FINAL_URL = (r.request && r.request.res && r.request.res.responseUrl) || url; return String(r.data); }
     } catch (e) {}
-    try {
-      if (typeof fetch === 'function') {
-        const r = await fetch(url, { headers });
-        if (r && r.ok) { LAST_FINAL_URL = r.url || url; return await r.text(); }
-      }
-    } catch (e) {}
-    await new Promise((r) => setTimeout(r, 500));
+    await new Promise((r) => setTimeout(r, 300));
   }
   try {
-    const r = await req.get('https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(url), { headers, timeout: 20000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+    const r = await req.get('https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(url), { headers, timeout: 10000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
     if (r && r.status === 200 && r.data && String(r.data).length > 200) return String(r.data);
   } catch (e) {}
   return '';
@@ -501,26 +504,13 @@ async function detail(reqIn) {
   const title = h1M ? decodeHtml(h1M[1]).trim() : slug.toUpperCase();
   const postM = /data-poster="([^"]+)"/.exec(html);
   const origCover = postM ? bigCover(postM[1]) : ('https://static.javcdn.vip/resize/' + slug + '/thumb_h.webp');
-  let cover = origCover;
-  if (!(await probeImg(cover))) {
-    // 与 fixCovers 同款兜底：先试去后缀番号 /resize/，再 MissAV，DMM 次之（拒 now_printing 占位图）
-    let fixed = false;
-    const dashCode = String(slug || '').replace(/-(sub|uncensored-leak|english-subbed|chinese-subbed|subbed|leaked)$/i, '').replace(/-(sub|uncensored-leak|english-subbed|chinese-subbed|subbed|leaked)$/i, '').toLowerCase();
-    if (dashCode && dashCode !== String(slug || '').toLowerCase()) {
-      const baseCover = 'https://static.javcdn.vip/resize/' + dashCode + '/thumb_h.webp';
-      if (await probeImg(baseCover)) { cover = baseCover; fixed = true; }
-    }
-    if (!fixed && dashCode && /^[a-z0-9][a-z0-9-]*[a-z0-9]$/.test(dashCode)) {
-      const missav = 'https://missav-cover.li768435813.workers.dev/?u=' + encodeURIComponent('https://d.surrit.com/' + dashCode + '/cover-t.jpg');
-      if (await probeImg(missav)) { cover = missav; fixed = true; }
-    }
-    if (!fixed) {
-      const code = codeOfSlug(slug);
-      if (code && /^[a-z0-9]+$/.test(code)) {
-        const dmm = 'https://pics.dmm.co.jp/digital/video/' + code + '/' + code + 'pl.jpg';
-        if (await probeImgOk(dmm)) cover = dmm;
-      }
-    }
+  // 2026-12-11 详情提速：封面逐个探活（probeImg 串行）是详情慢的主因之
+  // 一。详情封面不再探活，直接用去 -sub 后的 URL（与列表同款修法），
+  // 播不了才由播放侧处理；App 加载失败只显示占位，不堵详情。
+  let cover = origCover.replace(/-sub(?=\/thumb)/i, '');
+  if (!postM) {
+    const coverSlug = String(slug || '').replace(/-sub$/i, '').replace(/-chinese-subtitle$/i, '');
+    cover = 'https://static.javcdn.vip/resize/' + coverSlug + '/thumb_h.webp';
   }
   const lenM = /data-len="([^"]+)"/.exec(html);
   const dur = lenM ? lenM[1] : '';
@@ -535,15 +525,22 @@ async function detail(reqIn) {
   const content = [dur, dateM ? dateM[1] : '', genres.length ? genres.join(' / ') : ''].filter(Boolean).join(' · ');
   // 播放线：现铸现解变体，一档一线（高到低）；单档片只有一段；alternate720 只在
   // 主 master 无变体时作 720P 备用线；铸造失败留 lazy“正片”线，play 时再铸一次。
+  // 2026-12-11 详情 50 秒修：resolveTiers（mint 多级取页）常超时，详情
+  // 堵死导致点不开。改 10 秒硬超时，超时即回 lazy“正片”线，play 时再铸。
   const eps = [];
   let tiers = [];
   try {
-    const r = await resolveTiers(slug);
-    tiers = r.tiers || [];
-    if (tiers.length) {
-      for (const v of tiers) eps.push(v.label + '$njav:' + slug + '@@' + v.label);
-    } else if (r.alt) {
-      eps.push('720P$njav:' + slug + '@@ALT');
+    const r = await Promise.race([
+      resolveTiers(slug),
+      new Promise((res) => setTimeout(() => res(null), 10000)),
+    ]);
+    if (r) {
+      tiers = r.tiers || [];
+      if (tiers.length) {
+        for (const v of tiers) eps.push(v.label + '$njav:' + slug + '@@' + v.label);
+      } else if (r.alt) {
+        eps.push('720P$njav:' + slug + '@@ALT');
+      }
     }
   } catch (e) {}
   if (!eps.length) eps.push('正片$njav:' + slug + '@@BEST');
