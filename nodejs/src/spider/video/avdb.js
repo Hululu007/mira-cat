@@ -140,8 +140,8 @@ async function detail(reqIn) {
     vod_id: id,
     vod_name: item.name || id,
     vod_pic: item.poster_url || item.pic || '',
-    vod_play_from: eps.length ? eps.map((e) => e.label).join('$$$') : NAME,
-    vod_play_url: eps.length ? eps.map((e) => e.label + '$' + e.url).join('$$$') : ('播放$' + (playUrl || embedUrl)),
+    vod_play_from: eps.length ? eps.map((e) => e.label).join('$$$') : '1080P$$$720P',
+    vod_play_url: eps.length ? eps.map((e) => e.label + '$' + e.url).join('$$$') : ('1080P$avdb:' + encodeURIComponent(embedUrl || playUrl || '') + ':1080P$$$720P$avdb:' + encodeURIComponent(embedUrl || playUrl || '') + ':720P'),
   };
   if (vod.vod_name && vod.vod_play_url) subRegister(id, vod);
   return { list: [vod] };
@@ -162,6 +162,13 @@ async function play(reqIn) {
   // 注意: helvid.com 的分片有 Referer 检查，用 helvid.com 做 Referer 会 403
   // 必须用 avdbapi.com 或 upload18.org，或不带 Referer
   let playUrl = url;
+  const tm = /^avdb:(.+):(1080P|720P)$/.exec(url);
+  if (tm) {
+    const embed = decodeURIComponent(tm[1]); const want = tm[2];
+    try { const ur = await req.get('https://site-fetch.li768435813.workers.dev/u18?u=' + encodeURIComponent(embed), { headers: { 'User-Agent': UA }, timeout: 60000, validateStatus: () => true }); const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data; if (uj && uj.ok && uj.streams && uj.streams.length) { const hit = uj.streams.find((e) => e.label.toUpperCase() === want) || uj.streams[0]; return subAttach({ parse: 0, url: hit.url, header: { 'User-Agent': UA } }, subsP); } } catch (e) {}
+    try { const server = reqIn && reqIn.server; if (server && typeof server.messageToDart === 'function') { const sn = await server.messageToDart({ action: 'sniff', opt: { url: embed, timeout: 30000, rule: '(\.m3u8|helvid\.com/m/)' } }); if (sn && sn.url) { const st = await streamsFromFrame(sn.url); const hit = st.find((e) => e.label.toUpperCase() === want) || st[0]; return subAttach({ parse: 0, url: hit ? hit.url : sn.url, header: { 'User-Agent': UA } }, subsP); } } } catch (e) {}
+    return subAttach({ parse: 1, url: embed, header: { 'User-Agent': UA, 'Referer': 'https://avdbapi.com/' } }, subsP);
+  }
   let header = { 'User-Agent': UA, 'Referer': 'https://avdbapi.com/' };
   if (/\.m3u8(\?|$)/i.test(url)) {
     if (M3U8_PROXY && /helvid\.com\/m\//.test(url)) {
