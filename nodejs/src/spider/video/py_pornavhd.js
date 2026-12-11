@@ -320,7 +320,7 @@ async function fetchMasterVars(master, referer) {
   // 只有直连两度失败才走 DFETCH。
   for (let attempt = 0; attempt < 2 && !mt; attempt++) {
     try {
-      const mr = await req.get(master, { headers: { 'User-Agent': UA, Referer: referer || '' }, timeout: 15000, responseType: 'text', validateStatus: () => true });
+      const mr = await req.get(master, { headers: { 'User-Agent': UA, Referer: referer || '', Origin: 'https://pornavhd.com' }, timeout: 15000, responseType: 'text', validateStatus: () => true });
       const tx = String((mr && mr.data) || '');
       if (mr && mr.status === 200 && tx.indexOf('#EXTM3U') >= 0) { mt = tx; break; }
     } catch (e) { /* 重试或下一腿 */ }
