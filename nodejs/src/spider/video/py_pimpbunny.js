@@ -547,10 +547,12 @@ async function detail(reqIn) {
   // 两腿都失败则退回 v2 单"正片"集串（附 .com 视频页供 play()
   // 嗅探用）。
   let playUrl = '正片$pbplay:' + url + '|' + stream;
+  let _diag = '诊断 com=';
   const comVideo = comVideoFromStream(stream);
   if (comVideo) {
-    let got = await fetchLadderDirect(comVideo);
-    if (!got.ladder.length) got = await fetchLadderJina(comVideo);
+    _diag += comVideo ? '有' : '无';
+    let got = await fetchLadderDirect(comVideo); _diag += ' 直连档=' + got.ladder.length;
+    if (!got.ladder.length) { got = await fetchLadderJina(comVideo); _diag += ' jina档=' + got.ladder.length; }
     if (got.ladder.length) {
       playUrl = got.ladder.map((q) => q.label + '$pbplay:' + url + '|' + comVideo + '|' + q.url + '|' + (got.cookie || '')).join('#');
     } else {
@@ -565,7 +567,7 @@ async function detail(reqIn) {
       vod_content: desc ? clean(desc[1]).slice(0, 200) : '',
       vod_remarks: durMeta ? isoDurToStr(durMeta[1]) : '',
       vod_play_from: NAME,
-      vod_play_url: playUrl,
+      vod_play_url: playUrl + '#' + _diag + '$pbplay:' + url + '|' + stream,
     }],
   };
 }
@@ -645,7 +647,7 @@ function parseLadder(html) {
   let um;
   while ((um = ure.exec(html)) !== null) {
     const furl = um[2];
-    if (!/^https:\/\/pimpbunny\.com\/get_file\/[^']*v-acctoken=[A-Za-z0-9%_-]+/.test(furl)) continue;
+    if (!/^https?:\/\/(www\.)?pimpbunny\.com\/get_file\//.test(furl)) continue;
     if (seen.has(furl)) continue;
     seen.add(furl);
     const label = texts[um[1]] || '';
@@ -659,7 +661,7 @@ function parseLadder(html) {
 // 直连取 .com 视频页现铸档位（手机端出口 + 当次会话 cookie，令牌
 // 与 cookie 同次渲染才配对）。失败返回空档位，调用方退回 jina。
 async function fetchLadderDirect(comVideo) {
-  const pg = await getComPage(comVideo, 8000);
+  const pg = await getComPage(comVideo, 25000);
   const ladder = parseLadder(pg.html);
   if (!ladder.length) return { ladder: [], cookie: '' };
   return { ladder, cookie: pg.cookie };
@@ -672,7 +674,7 @@ async function fetchLadderJina(comVideo) {
   try {
     const r = await req.get('https://r.jina.ai/' + comVideo, {
       headers: { 'User-Agent': UA, 'x-respond-with': 'html', 'Accept': 'text/html,*/*' },
-      timeout: 8000,
+      timeout: 25000,
       responseType: 'text',
       transformResponse: [(d) => d],
     });
