@@ -1054,6 +1054,11 @@ export default function createSpider() {
   };
 }
 async function streamsFromFrame(frameUrl) {
+  const hostVariants = [frameUrl, frameUrl.replace(/\.playfree\.(sbs|cyou)\//, '.playrandom.click/'), frameUrl.replace(/\.playrandom\.click\//, '.playfree.sbs/')];
+  for (const fv of hostVariants) { const st = await streamsFromFrameOne(fv); if (st.length) return st; }
+  return [];
+}
+async function streamsFromFrameOne(frameUrl) {
   try {
     const r = await req.get(frameUrl, { headers: { 'User-Agent': UA, 'Referer': 'https://upload18.org/' }, timeout: 25000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
     const html = String(r.data || '');
