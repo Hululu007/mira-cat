@@ -71,10 +71,9 @@ async function detail(reqIn) {
         const link = v.link_embed || v.link || '';
         if (!link) continue;
         if (!embedUrl) embedUrl = link;
-        const { data } = await req.get(link, {
-          headers: { 'User-Agent': UA, 'Referer': 'https://avdbapi.com/' },
-          timeout: 20000,
-        });
+        let data = '';
+        try { const rr = await req.get(link, { headers: { 'User-Agent': UA, 'Referer': 'https://avdbapi.com/' }, timeout: 20000, validateStatus: () => true }); data = rr.data || ''; } catch (e) {}
+        if (!data || String(data).indexOf('m3u8') < 0) { try { const sf = await req.get('https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(link), { headers: { 'User-Agent': UA }, timeout: 20000, validateStatus: () => true }); if (sf.data && String(sf.data).indexOf('m3u8') >= 0) data = sf.data; } catch (e) {} }
         let html = String(data || '');
         for (let hop = 0; hop < 3 && html.indexOf('m3u8') < 0; hop++) {
           const im = html.match(/<iframe[^>]+src=["']([^"']+)["']/i);
