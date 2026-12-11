@@ -533,7 +533,7 @@ async function detail(reqIn) {
   try {
     const ur = await req.get('https://site-fetch.li768435813.workers.dev/njav?slug=' + encodeURIComponent(slug), { headers: { 'User-Agent': UA }, timeout: 60000, validateStatus: () => true });
     const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data;
-    if (uj && uj.ok) { let st = uj.streams || []; if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame); if (!st.length && uj.frame) { try { const server = reqIn && reqIn.server; if (server && typeof server.messageToDart === 'function') { const sn = await server.messageToDart({ action: 'sniff', opt: { url: 'https://www.njav.com/vv/' + slug, timeout: 30000, rule: '(\\.m3u8|helvid\\.com/m/)' } }); if (sn && sn.url) st = await streamsFromFrame(sn.url).catch(() => []), st = st.length ? st : [{ label: '1080P', url: sn.url }]; } } catch (e) {} } for (const e of st) eps.push(e.label.toUpperCase() + '$' + e.url); }
+    if (uj && uj.ok) { let st = uj.streams || []; if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame, uj.cookie); if (!st.length && uj.frame) { try { const server = reqIn && reqIn.server; if (server && typeof server.messageToDart === 'function') { const sn = await server.messageToDart({ action: 'sniff', opt: { url: 'https://www.njav.com/vv/' + slug, timeout: 30000, rule: '(\\.m3u8|helvid\\.com/m/)' } }); if (sn && sn.url) st = await streamsFromFrame(sn.url).catch(() => []), st = st.length ? st : [{ label: '1080P', url: sn.url }]; } } catch (e) {} } for (const e of st) eps.push(e.label.toUpperCase() + '$' + e.url); }
   } catch (e) {}
   try {
     const r = eps.length ? null : await Promise.race([
@@ -549,7 +549,7 @@ async function detail(reqIn) {
       }
     }
   } catch (e) {}
-  if (!eps.length) { try { const ur = await req.get('https://site-fetch.li768435813.workers.dev/njav?slug=' + encodeURIComponent(slug), { headers: { 'User-Agent': UA }, timeout: 60000, validateStatus: () => true }); const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data; if (uj && uj.ok) { let st = uj.streams || []; if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame); for (const e of st) eps.push(e.label.toUpperCase() + '$' + e.url); } } catch (e) {} }
+  if (!eps.length) { try { const ur = await req.get('https://site-fetch.li768435813.workers.dev/njav?slug=' + encodeURIComponent(slug), { headers: { 'User-Agent': UA }, timeout: 60000, validateStatus: () => true }); const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data; if (uj && uj.ok) { let st = uj.streams || []; if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame, uj.cookie); for (const e of st) eps.push(e.label.toUpperCase() + '$' + e.url); } } catch (e) {} }
   if (!eps.length) { eps.push('1080P$njav:' + slug + '@@1080P'); eps.push('720P$njav:' + slug + '@@720P'); }
   // 字幕：片名带番号才接（subExtractCode 能抠出号才登记＋预热），不带不接。
   if (subExtractCode(title)) {
@@ -593,7 +593,7 @@ async function play(reqIn) {
     const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data;
     if (uj && uj.ok) {
       let st = uj.streams || [];
-      if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame);
+      if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame, uj.cookie);
       if (!st.length && uj.frame) { const server = reqIn && reqIn.server; if (server && typeof server.messageToDart === 'function') { const sn = await server.messageToDart({ action: 'sniff', opt: { url: 'https://www.njav.com/vv/' + slug, timeout: 30000, rule: '(\.m3u8|helvid\.com/m/)' } }); if (sn && sn.url) { const st2 = await streamsFromFrame(sn.url); const hit2 = st2.find((e) => e.label.toUpperCase() === want) || st2[0]; const pu = proxyM3u8Url(reqIn, hit2 ? hit2.url : sn.url, ''); return { parse: 0, url: pu || (hit2 ? hit2.url : sn.url), header: { 'User-Agent': UA } }; } } }
       if (st.length) { const hit = st.find((e) => e.label.toUpperCase() === want) || st[0]; const pu = proxyM3u8Url(reqIn, hit.url, ''); return { parse: 0, url: pu || hit.url, header: { 'User-Agent': UA } }; }
     }
@@ -1023,14 +1023,14 @@ async function crossMissAV(code) {
   } catch (e) { return []; }
 }
 function codeOf(s) { const m = String(s || '').toLowerCase().match(/([a-z]{2,})-?(\d{3,})/); return m ? m[1] + '-' + m[2] : ''; }
-async function streamsFromFrame(frameUrl) {
+async function streamsFromFrame(frameUrl, cookie) {
   const hostVariants = [frameUrl, frameUrl.replace(/\.playfree\.(sbs|cyou)\//, '.playrandom.click/'), frameUrl.replace(/\.playrandom\.click\//, '.playfree.sbs/')];
-  for (const fv of hostVariants) { const st = await streamsFromFrameOne(fv); if (st.length) return st; }
+  for (const fv of hostVariants) { const st = await streamsFromFrameOne(fv, cookie); if (st.length) return st; }
   return [];
 }
-async function streamsFromFrameOne(frameUrl) {
+async function streamsFromFrameOne(frameUrl, cookie) {
   try {
-    const r = await req.get(frameUrl, { headers: { 'User-Agent': UA, 'Referer': 'https://upload18.org/' }, timeout: 8000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+    const r = await req.get(frameUrl, { headers: Object.assign({ 'User-Agent': UA, 'Referer': 'https://upload18.org/' }, cookie ? { Cookie: cookie } : {}), timeout: 8000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
     const html = String(r.data || '');
     const m = html.match(/"m3u8"\s*:\s*"([^"]+)"/) || html.match(/(https?:\\?\/\\?\/[^\s"'<>]+\.m3u8[^\s"'<>]*)/);
     if (!m) return [];
