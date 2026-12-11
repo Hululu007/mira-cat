@@ -491,7 +491,7 @@ async function play(reqIn) {
       url = API + '/videos/' + vid + '/manifest/' + file;
     }
   }
-  if (/\.m3u8(\?|#|$)/i.test(url)) await primeVariant(url);
+  if (/\.m3u8(\?|#|$)/i.test(url)) { await primeVariant(url); const purl = proxyM3u8Url(reqIn, url); if (purl) url = purl; }
   // 字幕：detail 预热过则命中缓存/在途；无命中不带 subs 键
   // 只有登记片名含可抽番号才查字幕（见 detail 处注释：播放地址的 av01.media
   // 域名会被 core 的 URL 兜底抽成 "AV01" 假番号，误挂无关字幕）
@@ -872,6 +872,40 @@ export default function spider() {
       fastify.post('/detail', detail);
       fastify.post('/play', play);
       fastify.post('/search', search);
+      fastify.get('/proxy/m3u8', m3u8Proxy);
     },
   };
+}
+
+function b64url(s) { return Buffer.from(String(s || ''), 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+function proxyM3u8Url(reqIn, m3u8Url) {
+  try {
+    const server = reqIn && reqIn.server;
+    const dynamic = (server && server.address && server.address() && server.address().dynamic) || 'js2p://_WEB_';
+    const prefix = (server && server.prefix) || ('/spider/' + KEY + '/3');
+    return dynamic + prefix + '/proxy/m3u8?u=' + b64url(m3u8Url);
+  } catch (e) { return ''; }
+}
+async function m3u8Proxy(reqIn, reply) {
+  const q = (reqIn && reqIn.query) || {};
+  const dec = (s) => { try { return Buffer.from(String(s || '').replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'); } catch (e) { return ''; } };
+  const m3u8Url = dec(q.u);
+  if (!m3u8Url) { reply.code(400).send('bad'); return; }
+  const headers = { 'User-Agent': UA, 'Referer': HOST + '/cn' };
+  let raw = '';
+  try {
+    const r = await req.get(m3u8Url, { headers, timeout: 20000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+    if (r && r.status >= 200 && r.status < 300 && r.data) raw = typeof r.data === 'string' ? r.data : String(r.data);
+  } catch (e) {}
+  if (!raw || raw.indexOf('#EXTM3U') < 0) { reply.redirect(m3u8Url); return; }
+  const lines = raw.split('\n').map((line) => {
+    const t2 = line.trim();
+    if (!t2 || t2.charAt(0) === '#') {
+      return line.replace(/URI="([^"]+)"/g, (m, u) => { try { return 'URI="' + new URL(u, m3u8Url).toString() + '"'; } catch (e) { return m; } });
+    }
+    try { return new URL(t2, m3u8Url).toString(); } catch (e) { return line; }
+  });
+  reply.header('Content-Type', 'application/vnd.apple.mpegurl');
+  reply.header('Cache-Control', 'no-cache');
+  reply.send(lines.join('\n'));
 }
