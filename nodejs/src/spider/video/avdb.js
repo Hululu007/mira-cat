@@ -104,12 +104,42 @@ async function detail(reqIn) {
   // 2026-12-11 九修：embed 页（playrandom.click）被 CF 拦（403），m3u8
   // 提不到时详情回空地址、播不了。改：提不到就回 embed 地址本身，play()
   // 嗅探它（播放器网页会话自己取流，手机住宅 IP 可能过 CF）。
+  if (!playUrl && embedUrl) {
+    try {
+      const server = reqIn && reqIn.server;
+      if (server && typeof server.messageToDart === 'function') {
+        const sn = await server.messageToDart({ action: 'sniff', opt: { url: embedUrl, timeout: 25000, rule: '(\\.m3u8|helvid\\.com/m/)' } });
+        if (sn && sn.url) playUrl = sn.url;
+      }
+    } catch (e) {}
+  }
+  let eps = [];
+  if (playUrl && /\.m3u8/.test(playUrl)) {
+    try {
+      const mr = await req.get(playUrl, { headers: { 'User-Agent': UA }, timeout: 20000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+      const mt = String(mr.data || '');
+      const lines = mt.split('\n');
+      for (let i = 0; i < lines.length; i++) {
+        if (lines[i].indexOf('#EXT-X-STREAM-INF') !== 0) continue;
+        const rm = lines[i].match(/RESOLUTION=(\d+)x(\d+)/);
+        const h = rm ? parseInt(rm[2], 10) : 0;
+        let u = '';
+        for (let j = i + 1; j < lines.length; j++) { const t2 = lines[j].trim(); if (t2 && t2.charAt(0) !== '#') { u = t2; break; } }
+        if (!u) continue;
+        try { u = new URL(u, playUrl).toString(); } catch (e) {}
+        eps.push({ h, label: h ? h + 'p' : '正片', url: u });
+      }
+      eps.sort((a, b) => b.h - a.h);
+      const hi = eps.filter((e) => e.h >= 720);
+      if (hi.length) eps = hi;
+    } catch (e) {}
+  }
   const vod = {
     vod_id: id,
     vod_name: item.name || id,
     vod_pic: item.poster_url || item.pic || '',
-    vod_play_from: NAME,
-    vod_play_url: `播放$${playUrl || embedUrl}`,
+    vod_play_from: eps.length ? eps.map((e) => e.label).join('$$$') : NAME,
+    vod_play_url: eps.length ? eps.map((e) => e.label + '$' + e.url).join('$$$') : ('播放$' + (playUrl || embedUrl)),
   };
   if (vod.vod_name && vod.vod_play_url) subRegister(id, vod);
   return { list: [vod] };
