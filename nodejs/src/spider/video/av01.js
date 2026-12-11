@@ -445,6 +445,7 @@ async function detail(reqIn) {
       }
     })().catch(() => {});
   }
+  const _diag = await diagAv01(vid, eps); eps.push(_diag + '$' + (eps[0] ? eps[0].split('$').pop() : masterUrl));
   return {
     list: [{
       vod_id: vid,
@@ -935,4 +936,29 @@ async function segProxyHandler(reqIn, reply) {
     if (r.headers && r.headers['content-range']) reply.header('Content-Range', r.headers['content-range']);
     reply.send(Buffer.from(r.data));
   } catch (e) { reply.redirect(u); }
+}
+
+async function diagAv01(vid, eps) {
+  try {
+    const geo = await getGeo(true);
+    let s = '诊断 geo=' + (geo ? '有' : '无') + ' ip6=' + (geo && String(geo.ip).indexOf(':') >= 0 ? '是' : '否');
+    delete _cdnCache[vid];
+    const cdn = await getCdnToken(vid);
+    s += ' cdn=' + (cdn && cdn.token ? '有' : '无') + ' hot=' + (cdn ? !!cdn.isHot : '-');
+    const first = eps && eps[0] ? eps[0].split('$').pop() : '';
+    const lm = /^av01:(\d+):([^:$#]+)$/.exec(first);
+    if (lm && cdn && cdn.token) {
+      const file = lm[2].replace('%3F', '?').replace('%26', '&');
+      const vurl = API + '/videos/' + vid + '/manifest/' + file + (file.indexOf('?') >= 0 ? '&' : '?') + 'access_token=' + encodeURIComponent(cdn.token);
+      const vr = await reqRaw(vurl, { 'User-Agent': UA, 'Referer': HOST + '/cn' }, 15000);
+      s += ' 变体=' + vr.status + ' 长=' + (vr.body || '').length + ' EXTINF=' + ((vr.body || '').indexOf('#EXTINF') >= 0 ? '有' : '无');
+      const segLine = (vr.body || '').split('\n').find((l) => l.trim() && l.trim().charAt(0) !== '#');
+      if (segLine) {
+        let seg = segLine.trim(); try { seg = new URL(seg, vurl).toString(); } catch (e) {}
+        const sr = await req.get(seg, { headers: { 'User-Agent': UA, 'Referer': HOST + '/cn', Range: 'bytes=0-1023' }, timeout: 15000, responseType: 'arraybuffer', validateStatus: () => true });
+        s += ' 分片=' + sr.status + ' host=' + new URL(seg).hostname;
+      }
+    }
+    return s;
+  } catch (e) { return '诊断 异常 ' + String(e && e.message || e).slice(0, 60); }
 }
