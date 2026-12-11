@@ -553,6 +553,7 @@ async function detail(reqIn) {
     _diag += comVideo ? '有' : '无';
     let got = await fetchLadderDirect(comVideo); _diag += ' 直连档=' + got.ladder.length;
     if (!got.ladder.length) { got = await fetchLadderJina(comVideo); _diag += ' jina档=' + got.ladder.length; }
+    if (!got.ladder.length) { try { const sr = await req.get('https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(comVideo), { headers: { 'User-Agent': UA }, timeout: 25000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true }); const lad = parseLadder(String(sr.data || '')); _diag += ' 中转=' + sr.status + '档=' + lad.length; if (lad.length) got = { ladder: lad, cookie: '' }; } catch (e) { _diag += ' 中转异常'; } }
     if (got.ladder.length) {
       playUrl = got.ladder.map((q) => q.label + '$pbplay:' + url + '|' + comVideo + '|' + q.url + '|' + (got.cookie || '')).join('#');
     } else {
@@ -564,7 +565,7 @@ async function detail(reqIn) {
       vod_id: url,
       vod_name: name,
       vod_pic: poster ? coverUrl(poster) : '',
-      vod_content: desc ? clean(desc[1]).slice(0, 200) : '',
+      vod_content: _diag + ' | ' + (desc ? clean(desc[1]).slice(0, 200) : ''),
       vod_remarks: durMeta ? isoDurToStr(durMeta[1]) : '',
       vod_play_from: NAME,
       vod_play_url: playUrl + '#' + _diag + '$pbplay:' + url + '|' + stream,
