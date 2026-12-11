@@ -716,8 +716,9 @@ function fileTail(url) {
 // 不重试。
 async function remintLadder(comVideo, label, fileUrl) {
   try {
-    const pg = await getComPage(comVideo, 8000);
-    const ladder = parseLadder(pg.html);
+    let pg = await getComPage(comVideo, 8000);
+    let ladder = parseLadder(pg.html);
+    if (!ladder.length) { try { const sr = await req.get('https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(comVideo), { headers: { 'User-Agent': UA }, timeout: 25000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true }); ladder = parseLadder(String(sr.data || '')); pg = { html: '', cookie: '' }; } catch (e) {} }
     if (!ladder.length) return null;
     const tail = fileTail(fileUrl);
     const num = parseInt((String(label || '').match(/(\d+)/) || [])[1] || '0', 10) || 0;
