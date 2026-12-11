@@ -82,12 +82,14 @@ async function getHtml(url, referer) {
       if (data && data.length > 200) return data;
     } catch (e) { /* 换腿 */ }
     try {
-      const r = await fetch(u, { headers });
-      if (r && r.ok) { const txt = await r.text(); if (txt && txt.length > 200) return txt; }
+      const r = await req.get(u, { headers, timeout: 25000 });
+      const txt = r && r.data != null ? String(r.data) : '';
+      if (txt && txt.length > 200 && txt.indexOf('Just a moment') < 0) return txt;
     } catch (e) { /* ignore */ }
     try {
-      const sf = await fetch('https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(u), { headers });
-      if (sf && sf.ok) { const txt = await sf.text(); if (txt && txt.length > 200) return txt; }
+      const sf = await req.get('https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(u), { headers, timeout: 25000 });
+      const txt = sf && sf.data != null ? String(sf.data) : '';
+      if (txt && txt.length > 200 && txt.indexOf('Just a moment') < 0) return txt;
     } catch (e) { /* ignore */ }
   }
   return '';
