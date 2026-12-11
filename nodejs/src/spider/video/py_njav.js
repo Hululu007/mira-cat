@@ -550,7 +550,7 @@ async function detail(reqIn) {
     }
   } catch (e) {}
   if (!eps.length) { try { const ur = await req.get('https://site-fetch.li768435813.workers.dev/njav?slug=' + encodeURIComponent(slug), { headers: { 'User-Agent': UA }, timeout: 60000, validateStatus: () => true }); const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data; if (uj && uj.ok) { let st = uj.streams || []; if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame); for (const e of st) eps.push(e.label.toUpperCase() + '$' + e.url); } } catch (e) {} }
-  if (!eps.length) eps.push('正片$njav:' + slug + '@@BEST');
+  if (!eps.length) { eps.push('1080P$njav:' + slug + '@@1080P'); eps.push('720P$njav:' + slug + '@@720P'); }
   // 字幕：片名带番号才接（subExtractCode 能抠出号才登记＋预热），不带不接。
   if (subExtractCode(title)) {
     for (const e of eps) {
@@ -594,7 +594,7 @@ async function play(reqIn) {
     if (uj && uj.ok) {
       let st = uj.streams || [];
       if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame);
-      if (!st.length && uj.frame) { const server = reqIn && reqIn.server; if (server && typeof server.messageToDart === 'function') { const sn = await server.messageToDart({ action: 'sniff', opt: { url: 'https://www.njav.com/vv/' + slug, timeout: 30000, rule: '(\.m3u8|helvid\.com/m/)' } }); if (sn && sn.url) return { parse: 0, url: sn.url, header: { 'User-Agent': UA } }; } }
+      if (!st.length && uj.frame) { const server = reqIn && reqIn.server; if (server && typeof server.messageToDart === 'function') { const sn = await server.messageToDart({ action: 'sniff', opt: { url: 'https://www.njav.com/vv/' + slug, timeout: 30000, rule: '(\.m3u8|helvid\.com/m/)' } }); if (sn && sn.url) { const st2 = await streamsFromFrame(sn.url); const hit2 = st2.find((e) => e.label.toUpperCase() === want) || st2[0]; return { parse: 0, url: hit2 ? hit2.url : sn.url, header: { 'User-Agent': UA } }; } } }
       if (st.length) { const hit = st.find((e) => e.label.toUpperCase() === want) || st[0]; return { parse: 0, url: hit.url, header: { 'User-Agent': UA } }; }
     }
   } catch (e) {}
