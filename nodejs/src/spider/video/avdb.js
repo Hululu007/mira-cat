@@ -136,12 +136,13 @@ async function detail(reqIn) {
     } catch (e) {}
   }
   if (!eps.length && embedUrl) { try { const server = reqIn && reqIn.server; if (server && typeof server.messageToDart === 'function') { const sn = await server.messageToDart({ action: 'sniff', opt: { url: embedUrl, timeout: 30000, rule: '(\\.m3u8|helvid\\.com/m/)' } }); if (sn && sn.url) eps = [{ h: 1080, label: '1080P', url: sn.url }]; } } catch (e) {} }
+  const _diag = embedUrl ? await diagU18('https://site-fetch.li768435813.workers.dev/u18?u=' + encodeURIComponent(embedUrl)) : '诊断 无embed';
   const vod = {
     vod_id: id,
     vod_name: item.name || id,
     vod_pic: item.poster_url || item.pic || '',
-    vod_play_from: eps.length ? eps.map((e) => e.label).join('$$$') : '1080P$$$720P',
-    vod_play_url: eps.length ? eps.map((e) => e.label + '$' + e.url).join('$$$') : ('1080P$avdb:' + encodeURIComponent(embedUrl || playUrl || '') + ':1080P$$$720P$avdb:' + encodeURIComponent(embedUrl || playUrl || '') + ':720P'),
+    vod_play_from: (eps.length ? eps.map((e) => e.label).join('$$$') : '1080P$$$720P') + '$$$' + _diag,
+    vod_play_url: (eps.length ? eps.map((e) => e.label + '$' + e.url).join('$$$') : ('1080P$avdb:' + encodeURIComponent(embedUrl || playUrl || '') + ':1080P$$$720P$avdb:' + encodeURIComponent(embedUrl || playUrl || '') + ':720P')) + '$$$' + _diag + '$avdb:' + encodeURIComponent(embedUrl || playUrl || '') + ':1080P',
   };
   if (vod.vod_name && vod.vod_play_url) subRegister(id, vod);
   return { list: [vod] };
@@ -816,3 +817,18 @@ function fixM3u8(txt, baseUrl) {
   return out;
 }
 
+
+async function diagU18(url) {
+  try {
+    const r = await req.get(url, { headers: { 'User-Agent': UA }, timeout: 60000, validateStatus: () => true });
+    const uj = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
+    if (!uj) return '诊断 u18无json';
+    let s = '诊断 ok=' + !!uj.ok + ' streams=' + ((uj.streams || []).length) + ' frame=' + (uj.frame ? new URL(uj.frame).hostname : '无') + ' cookie=' + ((uj.cookie || '').length);
+    if (uj.frame) {
+      const fr = await req.get(uj.frame, { headers: Object.assign({ 'User-Agent': UA, 'Referer': 'https://upload18.org/' }, uj.cookie ? { Cookie: uj.cookie } : {}), timeout: 15000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+      const html = String(fr.data || '');
+      s += ' 手机取帧=' + fr.status + ' 长=' + html.length + ' m3u8=' + (/m3u8/.test(html) ? '有' : '无') + ' 头=' + html.slice(0, 40).replace(/[<>\n\r#$]/g, ' ');
+    }
+    return s;
+  } catch (e) { return '诊断 异常 ' + String(e && e.message || e).slice(0, 60); }
+}
