@@ -961,7 +961,7 @@ async function diagAv01(vid, eps) {
         const sr2 = await req.get(seg2, { headers: { 'User-Agent': UA, 'Referer': HOST + '/cn', Range: 'bytes=0-1023' }, timeout: 15000, responseType: 'arraybuffer', validateStatus: () => true });
         s += ' files分片=' + sr2.status;
         const sr3 = await req.get(seg.replace('customers.iw01.xyz', 'files.iw01.xyz'), { headers: { 'User-Agent': UA, 'Referer': HOST + '/cn', Range: 'bytes=0-1023', Authorization: 'Bearer ' + cdn.token }, timeout: 15000, responseType: 'arraybuffer', validateStatus: () => true });
-        s += ' auth分片=' + sr3.status;
+        s += ' auth分片=' + sr3.status + ' seg路径=' + new URL(seg).pathname.slice(-40) + ' seg参数=' + Array.from(new URL(seg).searchParams.keys()).join(',');
       }
     }
     return s;
