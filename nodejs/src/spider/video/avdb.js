@@ -104,6 +104,7 @@ async function detail(reqIn) {
   // 2026-12-11 九修：embed 页（playrandom.click）被 CF 拦（403），m3u8
   // 提不到时详情回空地址、播不了。改：提不到就回 embed 地址本身，play()
   // 嗅探它（播放器网页会话自己取流，手机住宅 IP 可能过 CF）。
+  if (!eps.length && embedUrl) { try { const ur = await req.get('https://site-fetch.li768435813.workers.dev/u18?u=' + encodeURIComponent(embedUrl), { headers: { 'User-Agent': UA }, timeout: 60000, validateStatus: () => true }); const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data; if (uj && uj.ok && uj.streams) eps = uj.streams.map((e) => ({ h: parseInt(e.label, 10) || 0, label: e.label.toUpperCase(), url: e.url })); } catch (e) {} }
   if (!playUrl && embedUrl) {
     try {
       const server = reqIn && reqIn.server;
@@ -134,7 +135,6 @@ async function detail(reqIn) {
       if (hi.length) eps = hi;
     } catch (e) {}
   }
-  if (!eps.length) { const cross = await crossMissAV(codeOf(item.name || '')); eps = cross.map((e) => ({ h: parseInt(e.label, 10) || 0, label: e.label, url: e.url })); }
   const vod = {
     vod_id: id,
     vod_name: item.name || id,
