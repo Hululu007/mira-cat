@@ -642,7 +642,15 @@ async function getComPage(url, timeoutMs) {
 // token 原样透传，不截不断（v-acctoken 解开是 ASCII 前缀 + 12 字节
 // 二进制尾，截掉尾部即废令牌）。
 function parseLadder(html) {
-  if (!html || html.indexOf('video_url:') < 0 || html.indexOf('get_file/') < 0) return [];
+  if (!html) return [];
+  if (html.indexOf('get_video/') >= 0) {
+    const h = html.replace(/&quot;/g, '"').replace(/\\u0026/g, '&');
+    const out2 = []; const seen2 = new Set();
+    const re2 = /"name":\[0,"(\d+p)"\][^}]*?"src":\[0,"(https:\/\/pimpbunny\.com\/get_video\/[^"]+)"\]/g;
+    let m2; while ((m2 = re2.exec(h)) !== null) { if (!seen2.has(m2[2])) { seen2.add(m2[2]); out2.push({ label: m2[1], num: parseInt(m2[1], 10) || 0, url: m2[2] }); } }
+    if (out2.length) { out2.sort((a, b) => b.num - a.num); return out2; }
+  }
+  if (html.indexOf('video_url:') < 0 || html.indexOf('get_file/') < 0) return [];
   const texts = {};
   const tre = /(video_url|video_alt_url\d*)_text\s*:\s*'([^']+)'/g;
   let tm;
