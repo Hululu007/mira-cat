@@ -212,8 +212,6 @@ async function detail(reqIn) {
     if (!label) label = '线路' + idx;
     eps.push(label + '$' + dm[1]);
   }
-  const cross = await crossMissAV(codeOf(name));
-  for (let i = cross.length - 1; i >= 0; i--) eps.unshift(cross[i].label + '$' + cross[i].url);
   if (!eps.length) eps.push('正片$' + durl);
   const catNames = [];
   const catRe = /href="https?:\/\/supjav\.(?:xxx|com)\/category\/([^"]+)"[^>]*>([^<]+)</g;
@@ -445,6 +443,7 @@ async function play(reqIn) {
       }
     }
     if (embedUrl) {
+      try { const ur = await req.get('https://site-fetch.li768435813.workers.dev/u18?u=' + encodeURIComponent(embedUrl), { headers, timeout: 60000, validateStatus: () => true }); const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data; if (uj && uj.ok && uj.streams && uj.streams.length) return subAttach({ parse: 0, url: uj.streams[0].url, header: headers }, subsP); } catch (e) {}
       const sn0 = await sniffM3u8(reqIn, embedUrl);
       if (sn0 && sn0.url) { const p0 = proxyM3u8Url(reqIn, sn0.url, embedUrl); return subAttach({ parse: 0, url: p0 || sn0.url, header: headers }, subsP); }
       const m3u8 = await resolveUpload18(embedUrl);
