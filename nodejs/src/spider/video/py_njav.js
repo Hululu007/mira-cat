@@ -533,7 +533,7 @@ async function detail(reqIn) {
   try {
     const r = await Promise.race([
       resolveTiers(slug),
-      new Promise((res) => setTimeout(() => res(null), 10000)),
+      new Promise((res) => setTimeout(() => res(null), 25000)),
     ]);
     if (r) {
       tiers = r.tiers || [];
