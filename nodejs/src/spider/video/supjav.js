@@ -442,6 +442,8 @@ async function play(reqIn) {
       }
     }
     if (embedUrl) {
+      const sn0 = await sniffM3u8(reqIn, embedUrl);
+      if (sn0 && sn0.url) { const p0 = proxyM3u8Url(reqIn, sn0.url, embedUrl); return subAttach({ parse: 0, url: p0 || sn0.url, header: headers }, subsP); }
       const m3u8 = await resolveUpload18(embedUrl);
       if (m3u8) {
         const rows = await rowsOfMaster(m3u8, embedUrl);
