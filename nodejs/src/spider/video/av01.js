@@ -957,6 +957,9 @@ async function diagAv01(vid, eps) {
         let seg = segLine.trim(); try { seg = new URL(seg, vurl).toString(); } catch (e) {}
         const sr = await req.get(seg, { headers: { 'User-Agent': UA, 'Referer': HOST + '/cn', Range: 'bytes=0-1023' }, timeout: 15000, responseType: 'arraybuffer', validateStatus: () => true });
         s += ' 分片=' + sr.status + ' host=' + new URL(seg).hostname;
+        const seg2 = seg.replace('customers.iw01.xyz', 'files.iw01.xyz') + (seg.indexOf('?') >= 0 ? '&' : '?') + 'access_token=' + encodeURIComponent(cdn.token);
+        const sr2 = await req.get(seg2, { headers: { 'User-Agent': UA, 'Referer': HOST + '/cn', Range: 'bytes=0-1023' }, timeout: 15000, responseType: 'arraybuffer', validateStatus: () => true });
+        s += ' files分片=' + sr2.status;
       }
     }
     return s;
