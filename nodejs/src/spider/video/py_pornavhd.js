@@ -662,10 +662,7 @@ export default function createSpider() {
               if (pick) url = pick.url;
             }
             // 2026-12-11：HLS 走本机 /proxy（5LXTV 已验模式），建不出地址时回直链。
-            if (url && !res.mp4) {
-              const px = proxyUrl(reqIn, '/proxy/m3u8', url, header.Referer || embedUrl);
-              if (px) url = px;
-            }
+            // 直交档位地址，不走本机代理（代理改写分片相对地址易断）
             return subAttach({ parse: 0, url, header }, subsP);
           }
           return { parse: 0, url: '', header: { 'User-Agent': UA } };
