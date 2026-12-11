@@ -174,6 +174,7 @@ async function getTextWithUa(url, ua, referer) {
 // upload18 播放页 -> window.PLAYER_CONFIG.m3u8（helvid.com 直链，单档媒体清单）。
 // 必须用手机 UA 取页（helvid 按 UA 签发 token，d=apple）；token 约 30 分钟，播放时现取。
 async function resolveUpload18(embedUrl) {
+  const _lm = await u18LoginMaster(embedUrl); if (_lm) return _lm;
   for (let attempt = 0; attempt < 2; attempt++) {
     const html = await getTextWithUa(embedUrl, UA_MOB, HOST + '/');
     if (!html || html.indexOf('window.PLAYER_CONFIG') < 0) continue;
@@ -926,4 +927,37 @@ export default function createSpider() {
       fastify.post('/search', search);
     },
   };
+}
+async function streamsFromFrame(frameUrl) {
+  try {
+    const r = await req.get(frameUrl, { headers: { 'User-Agent': UA, 'Referer': 'https://upload18.org/' }, timeout: 25000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+    const html = String(r.data || '');
+    const m = html.match(/"m3u8"\s*:\s*"([^"]+)"/) || html.match(/(https?:\\?\/\\?\/[^\s"'<>]+\.m3u8[^\s"'<>]*)/);
+    if (!m) return [];
+    const master = m[1].replace(/\\\//g, '/').replace(/&amp;/g, '&');
+    const mr = await req.get(master, { headers: { 'User-Agent': UA }, timeout: 20000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+    const mt = String(mr.data || '');
+    const out = []; const lines = mt.split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].indexOf('#EXT-X-STREAM-INF') !== 0) continue;
+      const rm = lines[i].match(/RESOLUTION=(\d+)x(\d+)/); const nm = lines[i].match(/NAME="([^"]+)"/);
+      let u = ''; for (let j = i + 1; j < lines.length; j++) { const t2 = lines[j].trim(); if (t2 && t2.charAt(0) !== '#') { u = t2; break; } }
+      if (!u) continue; try { u = new URL(u, master).toString(); } catch (e) {}
+      out.push({ label: nm ? nm[1].toUpperCase() : (rm ? rm[2] + 'P' : '正片'), url: u });
+    }
+    return out.length ? out : [{ label: '正片', url: master }];
+  } catch (e) { return []; }
+}
+
+async function u18LoginMaster(embedUrl) {
+  try {
+    const r = await req.get('https://site-fetch.li768435813.workers.dev/u18?u=' + encodeURIComponent(embedUrl), { headers: { 'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X)' }, timeout: 60000, validateStatus: () => true });
+    const uj = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
+    if (uj && uj.ok) {
+      if (uj.master) return uj.master;
+      if (uj.streams && uj.streams.length) return uj.streams[0].url;
+      if (uj.frame && typeof streamsFromFrame === 'function') { const st = await streamsFromFrame(uj.frame); if (st.length) return st[0].url; }
+    }
+  } catch (e) {}
+  return '';
 }
