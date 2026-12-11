@@ -70,7 +70,7 @@ async function getHtml(url, referer) {
   // 多镜像：把 url 里的 host 换成另一镜像再试（路径不变）。
   const urls = [url];
   for (const s of SITES) {
-    if (url.indexOf(s) !== 0) {
+    if (/^https:\/\/supjav\.(xxx|com)\//.test(url) && url.indexOf(s) !== 0) {
       const alt = url.replace(/^https:\/\/[^\/]+/, s);
       if (urls.indexOf(alt) < 0) urls.push(alt);
     }
