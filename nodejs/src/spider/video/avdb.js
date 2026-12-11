@@ -105,7 +105,7 @@ async function detail(reqIn) {
   // 提不到时详情回空地址、播不了。改：提不到就回 embed 地址本身，play()
   // 嗅探它（播放器网页会话自己取流，手机住宅 IP 可能过 CF）。
   let eps = [];
-  if (!eps.length && embedUrl) { try { const ur = await req.get('https://site-fetch.li768435813.workers.dev/u18?u=' + encodeURIComponent(embedUrl), { headers: { 'User-Agent': UA }, timeout: 60000, validateStatus: () => true }); const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data; if (uj && uj.ok) { let st = uj.streams || []; if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame, uj.cookie); eps = st.map((e) => ({ h: parseInt(e.label, 10) || 0, label: e.label.toUpperCase(), url: e.url })); } } catch (e) {} }
+  if (!eps.length && embedUrl) { try { const ur = await req.get('https://site-fetch.li768435813.workers.dev/u18?u=' + encodeURIComponent(embedUrl), { headers: { 'User-Agent': UA }, timeout: 60000, validateStatus: () => true }); const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data; if (uj && uj.ok) { _frame = uj.frame || ''; let st = uj.streams || []; if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame, uj.cookie); eps = st.map((e) => ({ h: parseInt(e.label, 10) || 0, label: e.label.toUpperCase(), url: e.url })); } } catch (e) {} }
   if (!playUrl && embedUrl) {
     try {
       const server = reqIn && reqIn.server;
@@ -167,9 +167,9 @@ async function play(reqIn) {
   let playUrl = url;
   const tm = /^avdb:(.+):(1080P|720P)$/.exec(url);
   if (tm) {
-    const embed = decodeURIComponent(tm[1]); const want = tm[2];
+    const embed = decodeURIComponent(tm[1]); const want = tm[2]; let _frame = '';
     try { const ur = await req.get('https://site-fetch.li768435813.workers.dev/u18?u=' + encodeURIComponent(embed), { headers: { 'User-Agent': UA }, timeout: 60000, validateStatus: () => true }); const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data; if (uj && uj.ok) { let st = uj.streams || []; if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame, uj.cookie); if (st.length) { const hit = st.find((e) => e.label.toUpperCase() === want) || st[0]; const pu = proxyM3u8Url(reqIn, hit.url, ''); return subAttach({ parse: 0, url: pu || hit.url, header: { 'User-Agent': UA } }, subsP); } } } catch (e) {}
-    try { const server = reqIn && reqIn.server; if (server && typeof server.messageToDart === 'function') { const sn = await server.messageToDart({ action: 'sniff', opt: { url: embed, timeout: 30000, rule: '(\.m3u8|helvid\.com/m/)' } }); if (sn && sn.url) { const st = await streamsFromFrame(sn.url); const hit = st.find((e) => e.label.toUpperCase() === want) || st[0]; const pu2 = proxyM3u8Url(reqIn, hit ? hit.url : sn.url, ''); return subAttach({ parse: 0, url: pu2 || (hit ? hit.url : sn.url), header: { 'User-Agent': UA } }, subsP); } } } catch (e) {}
+    try { const server = reqIn && reqIn.server; if (server && typeof server.messageToDart === 'function') { const sn = await server.messageToDart({ action: 'sniff', opt: { url: _frame || embed, timeout: 30000, rule: '(\.m3u8|helvid\.com/m/)' } }); if (sn && sn.url) { const st = await streamsFromFrame(sn.url); const hit = st.find((e) => e.label.toUpperCase() === want) || st[0]; const pu2 = proxyM3u8Url(reqIn, hit ? hit.url : sn.url, ''); return subAttach({ parse: 0, url: pu2 || (hit ? hit.url : sn.url), header: { 'User-Agent': UA } }, subsP); } } } catch (e) {}
     return subAttach({ parse: 1, url: embed, header: { 'User-Agent': UA, 'Referer': 'https://avdbapi.com/' } }, subsP);
   }
   let header = { 'User-Agent': UA, 'Referer': 'https://avdbapi.com/' };
