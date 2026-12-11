@@ -408,10 +408,12 @@ async function detail(reqIn) {
   const vars = parseMaster(masterText, masterUrl);
   const eps = [];
   if (vars.length) {
-    // 取 CDN token（失败则回落裸地址，保证详情仍出线）
-    const cdn = await getCdnToken(vid);
     // 2026-12-11 用户令：只留 720p 及以上（360p 不上）；1080p/720p 全出、
     // 不再按 token 热度限 720（热度只决定 token 是否新鲜，不决定档位）。
+    // 2026-12-11 现铸修：CDN token（JWT）绑铸造 IP 且 TTL 短，详情时
+    // 签名、用户晚点再点播即过期/失效。改详情只给懒标记 av01:<vid>:<file>，
+    // play() 点播时现铸 token 再签名，保证 token 新鲜。master 取不到时
+    // 仍给自动线兜底。
     let kept = [];
     for (const x of vars) {
       if (x.h >= 720) kept.push(x);
@@ -423,8 +425,8 @@ async function detail(reqIn) {
     }
     kept.sort(function (a, b) { return b.h - a.h; });
     for (const x of kept) {
-      const u = (cdn && cdn.token) ? signVariantUrl(vid, x.raw, cdn.token) : x.url;
-      eps.push(x.label + '$' + u);
+      const file = String(x.raw || '').split('/').pop().split('?')[0];
+      eps.push(x.label + '$av01:' + vid + ':' + file);
     }
   } else {
     // master 取不到或无档位：仍给一条自动线（设备侧可能通）
@@ -470,12 +472,30 @@ async function primeVariant(vurl) {
 
 async function play(reqIn) {
   const body = reqIn?.body || {};
-  const url = String(body.id || '');
+  let url = String(body.id || '');
+  // 2026-12-11 现铸：详情给的懒标记 av01:<vid>:<file>，play() 在此现铸
+  // CDN token 再签名（token 绑 IP 且 TTL 短，详情时签名必过期）。
+  const lm = /^av01:(\d+):([^:$#]+)$/.exec(url);
+  if (lm) {
+    const vid = lm[1];
+    const file = lm[2];
+    try {
+      await getGeo(false);
+      const cdn = await getCdnToken(vid);
+      if (cdn && cdn.token) {
+        url = API + '/videos/' + vid + '/manifest/' + file + '?access_token=' + encodeURIComponent(cdn.token);
+      } else {
+        url = API + '/videos/' + vid + '/manifest/' + file;
+      }
+    } catch (e) {
+      url = API + '/videos/' + vid + '/manifest/' + file;
+    }
+  }
   if (/\.m3u8(\?|#|$)/i.test(url)) await primeVariant(url);
   // 字幕：detail 预热过则命中缓存/在途；无命中不带 subs 键
   // 只有登记片名含可抽番号才查字幕（见 detail 处注释：播放地址的 av01.media
   // 域名会被 core 的 URL 兜底抽成 "AV01" 假番号，误挂无关字幕）
-  const regTitle = subNameCache.get(url) || '';
+  const regTitle = subNameCache.get(url) || subNameCache.get(String(body.id || '')) || '';
   const subs = subExtractCode(regTitle) ? await subSearchAll(url).catch(() => []) : [];
   const result = {
     parse: 0,
