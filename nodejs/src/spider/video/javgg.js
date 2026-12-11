@@ -515,7 +515,7 @@ async function tryF4(embedUrl, durl, timeoutMs) {
     const origin = new URL(embedUrl).origin;
     const apiUrl = origin + '/api/play/' + vid + '?ab=0';
     const resp = await getJson(apiUrl, { 'Referer': embedUrl, 'Accept': 'application/json' }, timeoutMs || 8000);
-    const v = resp && t(resp.src || resp.url || '');
+    const v = resp && t(resp.url || resp.src || '');
     if (!v) return null;
     const full = v.startsWith('http') ? v : origin + v;
     return {
