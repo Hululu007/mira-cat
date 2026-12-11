@@ -960,6 +960,8 @@ async function diagAv01(vid, eps) {
         const seg2 = seg.replace('customers.iw01.xyz', 'files.iw01.xyz') + (seg.indexOf('?') >= 0 ? '&' : '?') + 'access_token=' + encodeURIComponent(cdn.token);
         const sr2 = await req.get(seg2, { headers: { 'User-Agent': UA, 'Referer': HOST + '/cn', Range: 'bytes=0-1023' }, timeout: 15000, responseType: 'arraybuffer', validateStatus: () => true });
         s += ' files分片=' + sr2.status;
+        const sr3 = await req.get(seg.replace('customers.iw01.xyz', 'files.iw01.xyz'), { headers: { 'User-Agent': UA, 'Referer': HOST + '/cn', Range: 'bytes=0-1023', Authorization: 'Bearer ' + cdn.token }, timeout: 15000, responseType: 'arraybuffer', validateStatus: () => true });
+        s += ' auth分片=' + sr3.status;
       }
     }
     return s;
