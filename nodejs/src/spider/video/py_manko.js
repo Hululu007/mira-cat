@@ -486,34 +486,14 @@ async function detail(reqIn) {
     from.push(NAME);
     urls.push('720p$manko:' + id + ':wasabi');
   }
-  // 分组 2：MissAV 自动 + 数据档。档位取自详情数据原给的地址
-  // （/1080p/、/720p/ 等逐部不同，写死 720p 会标错——MUDR-405
-  // 数据里就是 1080p）；自动是同 uuid 的 playlist.m3u8 主播单
-  // （仓内 missav.js 同款构造），播放器自选最高可用档；
-  // 其他档不硬编（VM 侧 surrit 全档位皆 CF 403，逐档存在性无法证实）。
-  if (d.missav_video) {
-    from.push('MissAV');
-    const mv = t(d.missav_video);
-    const resM = mv.match(/\/(1080p|720p|480p|360p)\/video\.m3u8$/i);
-    const resLabel = resM ? resM[1] : '720p';
-    const auto = resM ? mv.replace(/\/\d+p\/video\.m3u8$/i, '/playlist.m3u8') : '';
-    urls.push((auto ? '自动$manko:' + id + ':missav-auto' : '') + (auto ? '#' : '') + resLabel + '$manko:' + id + ':missav');
-  }
-  // 分组 3：7MMTV（mmtv_m3u8 直链；分片须带 7mmtv.sx Referer，
-  // 部分条目分片已过期，先验活，死的直接不出线，验不出则保留）。
-  if (d.mmtv_m3u8) {
-    if (await mmtvAlive(t(d.mmtv_m3u8))) {
-      from.push('7MMTV');
-      urls.push('播放$manko:' + id + ':mmtv');
-    }
-  }
   // 分组 4：Upload18（播放器页，parse:1 嗅探线；站方已下架的先验活，
   // 死的直接不出线，验不出则保留）。
   if (Array.isArray(d.upload18_player) && d.upload18_player[0]) {
-    if (await u18Alive(t(d.upload18_player[0]))) {
-      from.push('Upload18');
-      urls.push('播放$manko:' + id + ':u18');
-    }
+    const u18url = t(d.upload18_player[0]);
+    let st = [];
+    try { const ur = await req.get('https://site-fetch.li768435813.workers.dev/u18?u=' + encodeURIComponent(u18url), { headers: { 'User-Agent': UA }, timeout: 60000, validateStatus: () => true }); const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data; if (uj && uj.ok) { st = uj.streams || []; if (!st.length) { const server = reqIn && reqIn.server; if (server && typeof server.messageToDart === 'function') { const sn = await server.messageToDart({ action: 'sniff', opt: { url: u18url, timeout: 30000, rule: '(\\.m3u8|helvid\\.com/m/)' } }); if (sn && sn.url) st = [{ label: '1080P', url: sn.url }]; } } } } catch (e) {}
+    if (st.length) { from.push('Upload18'); urls.push(st.map((e) => e.label.toUpperCase() + '$' + e.url).join('#')); }
+    else if (await u18Alive(u18url)) { from.push('Upload18'); urls.push('播放$manko:' + id + ':u18'); }
   }
   const vod = {
     vod_id: 'manko:' + id,
@@ -579,6 +559,8 @@ async function play(reqIn) {
   // u18：Upload18 播放器页，交播放器嗅探。
   const u = Array.isArray(d.upload18_player) ? t(d.upload18_player[0]) : '';
   if (!u) return { parse: 0, url: '' };
+  try { const ur = await req.get('https://site-fetch.li768435813.workers.dev/u18?u=' + encodeURIComponent(u), { headers: { 'User-Agent': UA }, timeout: 60000, validateStatus: () => true }); const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data; if (uj && uj.ok && uj.streams && uj.streams.length) return subAttach({ parse: 0, url: uj.streams[0].url, header: { 'User-Agent': UA } }, subsP); } catch (e) {}
+  try { const server = reqIn && reqIn.server; if (server && typeof server.messageToDart === 'function') { const sn = await server.messageToDart({ action: 'sniff', opt: { url: u, timeout: 30000, rule: '(\.m3u8|helvid\.com/m/)' } }); if (sn && sn.url) return subAttach({ parse: 0, url: sn.url, header: { 'User-Agent': UA } }, subsP); } } catch (e) {}
   return subAttach({ parse: 1, url: u, header: { 'User-Agent': UA, 'Referer': SITE + '/' } }, subsP);
 }
 
