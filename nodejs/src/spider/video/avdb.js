@@ -165,8 +165,8 @@ async function play(reqIn) {
   const tm = /^avdb:(.+):(1080P|720P)$/.exec(url);
   if (tm) {
     const embed = decodeURIComponent(tm[1]); const want = tm[2];
-    try { const ur = await req.get('https://site-fetch.li768435813.workers.dev/u18?u=' + encodeURIComponent(embed), { headers: { 'User-Agent': UA }, timeout: 60000, validateStatus: () => true }); const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data; if (uj && uj.ok) { let st = uj.streams || []; if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame); if (st.length) { const hit = st.find((e) => e.label.toUpperCase() === want) || st[0]; return subAttach({ parse: 0, url: hit.url, header: { 'User-Agent': UA } }, subsP); } } } catch (e) {}
-    try { const server = reqIn && reqIn.server; if (server && typeof server.messageToDart === 'function') { const sn = await server.messageToDart({ action: 'sniff', opt: { url: embed, timeout: 30000, rule: '(\.m3u8|helvid\.com/m/)' } }); if (sn && sn.url) { const st = await streamsFromFrame(sn.url); const hit = st.find((e) => e.label.toUpperCase() === want) || st[0]; return subAttach({ parse: 0, url: hit ? hit.url : sn.url, header: { 'User-Agent': UA } }, subsP); } } } catch (e) {}
+    try { const ur = await req.get('https://site-fetch.li768435813.workers.dev/u18?u=' + encodeURIComponent(embed), { headers: { 'User-Agent': UA }, timeout: 60000, validateStatus: () => true }); const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data; if (uj && uj.ok) { let st = uj.streams || []; if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame); if (st.length) { const hit = st.find((e) => e.label.toUpperCase() === want) || st[0]; const pu = proxyM3u8Url(reqIn, hit.url, ''); return subAttach({ parse: 0, url: pu || hit.url, header: { 'User-Agent': UA } }, subsP); } } } catch (e) {}
+    try { const server = reqIn && reqIn.server; if (server && typeof server.messageToDart === 'function') { const sn = await server.messageToDart({ action: 'sniff', opt: { url: embed, timeout: 30000, rule: '(\.m3u8|helvid\.com/m/)' } }); if (sn && sn.url) { const st = await streamsFromFrame(sn.url); const hit = st.find((e) => e.label.toUpperCase() === want) || st[0]; const pu2 = proxyM3u8Url(reqIn, hit ? hit.url : sn.url, ''); return subAttach({ parse: 0, url: pu2 || (hit ? hit.url : sn.url), header: { 'User-Agent': UA } }, subsP); } } } catch (e) {}
     return subAttach({ parse: 1, url: embed, header: { 'User-Agent': UA, 'Referer': 'https://avdbapi.com/' } }, subsP);
   }
   let header = { 'User-Agent': UA, 'Referer': 'https://avdbapi.com/' };
@@ -689,6 +689,7 @@ export default function spider() {
       fastify.post('/detail', detail);
       fastify.post('/play', play);
       fastify.post('/search', search);
+      fastify.get('/proxy/m3u8', m3u8Proxy);
     },
   };
 }
@@ -734,7 +735,7 @@ async function streamsFromFrame(frameUrl) {
 }
 async function streamsFromFrameOne(frameUrl) {
   try {
-    const r = await req.get(frameUrl, { headers: { 'User-Agent': UA, 'Referer': 'https://upload18.org/' }, timeout: 25000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+    const r = await req.get(frameUrl, { headers: { 'User-Agent': UA, 'Referer': 'https://upload18.org/' }, timeout: 8000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
     const html = String(r.data || '');
     const m = html.match(/"m3u8"\s*:\s*"([^"]+)"/) || html.match(/(https?:\\?\/\\?\/[^\s"'<>]+\.m3u8[^\s"'<>]*)/);
     if (!m) return [];
@@ -752,3 +753,66 @@ async function streamsFromFrameOne(frameUrl) {
     return out.length ? out : [{ label: '正片', url: master }];
   } catch (e) { return []; }
 }
+function b64url(s) {
+  try {
+    return Buffer.from(String(s), 'utf8').toString('base64')
+      .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+  } catch (e) { return ''; }
+}
+
+function proxyM3u8Url(reqIn, m3u8Url, referer) {
+  try {
+    const server = reqIn?.server;
+    const dynamic = server?.address?.()?.dynamic || 'js2p://_WEB_';
+    const prefix = server?.prefix || ('/spider/' + KEY + '/3');
+    return `${dynamic}${prefix}/proxy/m3u8?u=${b64url(m3u8Url)}&r=${b64url(referer || '')}`;
+  } catch (e) { return ''; }
+}
+
+async function m3u8Proxy(reqIn, reply) {
+  const q = reqIn?.query || {};
+  const dec = (s) => { try { return Buffer.from(String(s || '').replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'); } catch (e) { return ''; } };
+  const m3u8Url = dec(q.u);
+  const referer = dec(q.r);
+  if (!m3u8Url) { reply.code(400).send('bad'); return; }
+  // helvid 配方（njav 真机版）：只带 iPhone UA、不带 Referer。
+  const headers = { 'User-Agent': UA };
+  let raw = '';
+  try {
+    const r = await req.get(m3u8Url, { headers, timeout: 20000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+    if (r && r.status >= 200 && r.status < 300 && r.data) raw = typeof r.data === 'string' ? r.data : String(r.data);
+  } catch (e) { /* 换通道2 */ }
+  if (!raw) {
+    try {
+      const resp = await fetch(m3u8Url, { headers });
+      if (resp && resp.ok) raw = await resp.text();
+    } catch (e) { /* ignore */ }
+  }
+  if (!raw || !raw.includes('#EXTM3U')) { reply.redirect(m3u8Url); return; }
+  reply.header('Content-Type', 'application/vnd.apple.mpegurl');
+  reply.header('Cache-Control', 'no-cache');
+  reply.send(fixM3u8(raw, m3u8Url));
+}
+
+function fixM3u8(txt, baseUrl) {
+  let out = String(txt || '');
+  out = out.replace(/^#U18-CANARY:.*$/gm, '');
+  out = out.replace(/^#EXT-X-ALLOW-CACHE:.*$/gm, '');
+  out = out.replace(/^#EXT-X-MEDIA-SEQUENCE:\s*\d+\s*$/gm, '#EXT-X-MEDIA-SEQUENCE:0');
+  // 相对行补全为绝对地址：播单经本地代理下发，相对行会被播放器按代理地址解析而 400。
+  const abs = (u) => {
+    try { return new URL(u, baseUrl).toString(); } catch (e) { return u; }
+  };
+  out = out.split('\n').map((line) => {
+    const s = line.trim();
+    if (!s) return line;
+    if (s.startsWith('#')) {
+      if (s.includes('URI="')) return line.replace(/URI="([^"]+)"/g, (a, uri) => 'URI="' + abs(uri) + '"');
+      return line;
+    }
+    return abs(s);
+  }).join('\n');
+  out = out.replace(/\n{3,}/g, '\n\n');
+  return out;
+}
+
