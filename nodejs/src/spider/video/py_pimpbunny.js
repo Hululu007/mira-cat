@@ -565,10 +565,10 @@ async function detail(reqIn) {
       vod_id: url,
       vod_name: name,
       vod_pic: poster ? coverUrl(poster) : '',
-      vod_content: _diag + ' | ' + (desc ? clean(desc[1]).slice(0, 200) : ''),
+      vod_content: desc ? clean(desc[1]).slice(0, 200) : '',
       vod_remarks: durMeta ? isoDurToStr(durMeta[1]) : '',
       vod_play_from: NAME,
-      vod_play_url: playUrl + '#' + _diag + '$pbplay:' + url + '|' + stream,
+      vod_play_url: playUrl,
     }],
   };
 }
