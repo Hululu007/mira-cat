@@ -104,7 +104,7 @@ async function detail(reqIn) {
   // 2026-12-11 九修：embed 页（playrandom.click）被 CF 拦（403），m3u8
   // 提不到时详情回空地址、播不了。改：提不到就回 embed 地址本身，play()
   // 嗅探它（播放器网页会话自己取流，手机住宅 IP 可能过 CF）。
-  if (!eps.length && embedUrl) { try { const ur = await req.get('https://site-fetch.li768435813.workers.dev/u18?u=' + encodeURIComponent(embedUrl), { headers: { 'User-Agent': UA }, timeout: 60000, validateStatus: () => true }); const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data; if (uj && uj.ok && uj.streams) eps = uj.streams.map((e) => ({ h: parseInt(e.label, 10) || 0, label: e.label.toUpperCase(), url: e.url })); } catch (e) {} }
+  if (!eps.length && embedUrl) { try { const ur = await req.get('https://site-fetch.li768435813.workers.dev/u18?u=' + encodeURIComponent(embedUrl), { headers: { 'User-Agent': UA }, timeout: 60000, validateStatus: () => true }); const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data; if (uj && uj.ok) { let st = uj.streams || []; if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame); eps = st.map((e) => ({ h: parseInt(e.label, 10) || 0, label: e.label.toUpperCase(), url: e.url })); } } catch (e) {} }
   if (!playUrl && embedUrl) {
     try {
       const server = reqIn && reqIn.server;
@@ -719,3 +719,23 @@ async function crossMissAV(code) {
   } catch (e) { return []; }
 }
 function codeOf(s) { const m = String(s || '').toLowerCase().match(/([a-z]{2,})-?(\d{3,})/); return m ? m[1] + '-' + m[2] : ''; }
+async function streamsFromFrame(frameUrl) {
+  try {
+    const r = await req.get(frameUrl, { headers: { 'User-Agent': UA, 'Referer': 'https://upload18.org/' }, timeout: 25000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+    const html = String(r.data || '');
+    const m = html.match(/"m3u8"\s*:\s*"([^"]+)"/) || html.match(/(https?:\\?\/\\?\/[^\s"'<>]+\.m3u8[^\s"'<>]*)/);
+    if (!m) return [];
+    const master = m[1].replace(/\\\//g, '/').replace(/&amp;/g, '&');
+    const mr = await req.get(master, { headers: { 'User-Agent': UA }, timeout: 20000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+    const mt = String(mr.data || '');
+    const out = []; const lines = mt.split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].indexOf('#EXT-X-STREAM-INF') !== 0) continue;
+      const rm = lines[i].match(/RESOLUTION=(\d+)x(\d+)/); const nm = lines[i].match(/NAME="([^"]+)"/);
+      let u = ''; for (let j = i + 1; j < lines.length; j++) { const t2 = lines[j].trim(); if (t2 && t2.charAt(0) !== '#') { u = t2; break; } }
+      if (!u) continue; try { u = new URL(u, master).toString(); } catch (e) {}
+      out.push({ label: nm ? nm[1].toUpperCase() : (rm ? rm[2] + 'P' : '正片'), url: u });
+    }
+    return out.length ? out : [{ label: '正片', url: master }];
+  } catch (e) { return []; }
+}
