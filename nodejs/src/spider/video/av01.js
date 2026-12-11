@@ -911,7 +911,7 @@ async function m3u8Proxy(reqIn, reply) {
   if (!raw || raw.indexOf('#EXTM3U') < 0) { reply.redirect(m3u8Url); return; }
   const lines = raw.split('\n').map((line) => {
     const t2 = line.trim();
-    const segProxy = (u) => { try { let abs = new URL(u, m3u8Url).toString(); const tk = (m3u8Url.match(/access_token=([^&]+)/) || [])[1]; if (tk && abs.indexOf('access_token=') < 0) abs += (abs.indexOf('?') >= 0 ? '&' : '?') + 'access_token=' + tk; const server = reqIn && reqIn.server; const dynamic = (server && server.address && server.address() && server.address().dynamic) || 'js2p://_WEB_'; const prefix = (server && server.prefix) || ('/spider/' + KEY + '/3'); return dynamic + prefix + '/proxy/seg?u=' + b64url(abs); } catch (e) { return u; } };
+    const segProxy = (u) => { try { let abs = new URL(u, m3u8Url).toString().replace('customers.iw01.xyz', 'files.iw01.xyz'); const tk = (m3u8Url.match(/access_token=([^&]+)/) || [])[1]; if (tk && abs.indexOf('access_token=') < 0) abs += (abs.indexOf('?') >= 0 ? '&' : '?') + 'access_token=' + tk; const server = reqIn && reqIn.server; const dynamic = (server && server.address && server.address() && server.address().dynamic) || 'js2p://_WEB_'; const prefix = (server && server.prefix) || ('/spider/' + KEY + '/3'); return dynamic + prefix + '/proxy/seg?u=' + b64url(abs); } catch (e) { return u; } };
     if (!t2 || t2.charAt(0) === '#') {
       return line.replace(/URI="([^"]+)"/g, (m, u) => 'URI="' + segProxy(u) + '"');
     }
