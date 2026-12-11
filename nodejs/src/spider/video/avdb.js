@@ -104,6 +104,7 @@ async function detail(reqIn) {
   // 2026-12-11 九修：embed 页（playrandom.click）被 CF 拦（403），m3u8
   // 提不到时详情回空地址、播不了。改：提不到就回 embed 地址本身，play()
   // 嗅探它（播放器网页会话自己取流，手机住宅 IP 可能过 CF）。
+  let eps = [];
   if (!eps.length && embedUrl) { try { const ur = await req.get('https://site-fetch.li768435813.workers.dev/u18?u=' + encodeURIComponent(embedUrl), { headers: { 'User-Agent': UA }, timeout: 60000, validateStatus: () => true }); const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data; if (uj && uj.ok) { let st = uj.streams || []; if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame); eps = st.map((e) => ({ h: parseInt(e.label, 10) || 0, label: e.label.toUpperCase(), url: e.url })); } } catch (e) {} }
   if (!playUrl && embedUrl) {
     try {
@@ -114,8 +115,7 @@ async function detail(reqIn) {
       }
     } catch (e) {}
   }
-  let eps = [];
-  if (playUrl && /\.m3u8/.test(playUrl)) {
+  if (!eps.length && playUrl && /\.m3u8/.test(playUrl)) {
     try {
       const mr = await req.get(playUrl, { headers: { 'User-Agent': UA }, timeout: 20000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
       const mt = String(mr.data || '');
