@@ -135,6 +135,7 @@ async function detail(reqIn) {
       if (hi.length) eps = hi;
     } catch (e) {}
   }
+  if (!eps.length && embedUrl) { try { const server = reqIn && reqIn.server; if (server && typeof server.messageToDart === 'function') { const sn = await server.messageToDart({ action: 'sniff', opt: { url: embedUrl, timeout: 30000, rule: '(\\.m3u8|helvid\\.com/m/)' } }); if (sn && sn.url) eps = [{ h: 1080, label: '1080P', url: sn.url }]; } } catch (e) {} }
   const vod = {
     vod_id: id,
     vod_name: item.name || id,
