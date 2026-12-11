@@ -1031,7 +1031,7 @@ async function streamsFromFrame(frameUrl, cookie) {
 }
 async function streamsFromFrameOne(frameUrl, cookie) {
   try {
-    const r = await req.get(frameUrl, { headers: Object.assign({ 'User-Agent': UA, 'Referer': 'https://upload18.org/' }, cookie ? { Cookie: cookie } : {}), timeout: 8000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+    const r = await req.get(frameUrl, { headers: Object.assign({ 'User-Agent': UA, 'Referer': 'https://upload18.org/', 'Sec-Fetch-Dest': 'iframe', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Site': 'cross-site' }, cookie ? { Cookie: cookie } : {}), timeout: 8000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
     const html = String(r.data || '');
     const m = html.match(/"m3u8"\s*:\s*"([^"]+)"/) || html.match(/(https?:\\?\/\\?\/[^\s"'<>]+\.m3u8[^\s"'<>]*)/);
     if (!m) return [];
