@@ -220,7 +220,7 @@ async function getCdnToken(vid) {
   for (let attempt = 0; attempt < 2; attempt++) {
     const geo = await getGeo(attempt > 0);
     if (!geo) break;
-    const q = 'token_v2=' + encodeURIComponent(String(geo.token_v2))
+    const q = (attempt > 0 ? 'comp=true&' : '') + 'token_v2=' + encodeURIComponent(String(geo.token_v2))
       + '&expires=' + encodeURIComponent(String(geo.expires))
       + '&ip=' + encodeURIComponent(String(geo.ip));
     // 注意：不要加 comp=true，实测加了会 403 "This video is not available"
@@ -491,7 +491,16 @@ async function play(reqIn) {
       url = API + '/videos/' + vid + '/manifest/' + file;
     }
   }
-  if (/\.m3u8(\?|#|$)/i.test(url)) { await primeVariant(url); const purl = proxyM3u8Url(reqIn, url); if (purl) url = purl; }
+  if (/\.m3u8(\?|#|$)/i.test(url)) {
+    try {
+      const vr = await reqRaw(url, { 'User-Agent': UA, 'Referer': HOST + '/cn' }, 15000);
+      if (!vr.body || vr.body.indexOf('#EXTINF') < 0) {
+        const lm2 = /^av01:(\d+):([^:$#]+)$/.exec(String(body.id || ''));
+        if (lm2) { delete _cdnCache[lm2[1]]; const cdn2 = await getCdnToken(lm2[1]); if (cdn2 && cdn2.token) { const file2 = lm2[2].replace('%3F', '?').replace('%26', '&'); url = API + '/videos/' + lm2[1] + '/manifest/' + file2 + (file2.indexOf('?') >= 0 ? '&' : '?') + 'access_token=' + encodeURIComponent(cdn2.token); } }
+      }
+    } catch (e) {}
+    await primeVariant(url); const purl = proxyM3u8Url(reqIn, url); if (purl) url = purl;
+  }
   // 字幕：detail 预热过则命中缓存/在途；无命中不带 subs 键
   // 只有登记片名含可抽番号才查字幕（见 detail 处注释：播放地址的 av01.media
   // 域名会被 core 的 URL 兜底抽成 "AV01" 假番号，误挂无关字幕）
