@@ -483,7 +483,7 @@ async function play(reqIn) {
       await getGeo(false);
       const cdn = await getCdnToken(vid);
       if (cdn && cdn.token) {
-        url = API + '/videos/' + vid + '/manifest/' + file + '?access_token=' + encodeURIComponent(cdn.token);
+        url = API + '/videos/' + vid + '/manifest/' + file + '?ro=0&access_token=' + encodeURIComponent(cdn.token);
       } else {
         url = API + '/videos/' + vid + '/manifest/' + file;
       }
