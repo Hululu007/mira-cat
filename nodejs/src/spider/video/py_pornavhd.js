@@ -573,7 +573,7 @@ async function resolveDetail(durl) {
   }
   if (!lines.length && firstHls) lines.push.apply(lines, firstHls);
   const out = { title, pic, lines };
-  mintCache.set(durl, { ts: Date.now(), out });
+  if (lines.length) mintCache.set(durl, { ts: Date.now(), out });
   return out;
 }
 
