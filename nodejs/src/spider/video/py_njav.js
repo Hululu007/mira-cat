@@ -531,7 +531,12 @@ async function detail(reqIn) {
   const eps = [];
   let tiers = [];
   try {
-    const r = await Promise.race([
+    const ur = await req.get('https://site-fetch.li768435813.workers.dev/njav?slug=' + encodeURIComponent(slug), { headers: { 'User-Agent': UA }, timeout: 60000, validateStatus: () => true });
+    const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data;
+    if (uj && uj.ok) { let st = uj.streams || []; if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame); for (const e of st) eps.push(e.label.toUpperCase() + '$' + e.url); }
+  } catch (e) {}
+  try {
+    const r = eps.length ? null : await Promise.race([
       resolveTiers(slug),
       new Promise((res) => setTimeout(() => res(null), 25000)),
     ]);
