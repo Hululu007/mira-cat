@@ -544,7 +544,7 @@ async function detail(reqIn) {
       }
     }
   } catch (e) {}
-  if (!eps.length) { const cross = await crossMissAV(codeOf(slug)); for (const e of cross) eps.push(e.label + '$' + e.url); }
+  if (!eps.length) { try { const ur = await req.get('https://site-fetch.li768435813.workers.dev/njav?slug=' + encodeURIComponent(slug), { headers: { 'User-Agent': UA }, timeout: 60000, validateStatus: () => true }); const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data; if (uj && uj.ok && uj.streams) for (const e of uj.streams) eps.push(e.label.toUpperCase() + '$' + e.url); } catch (e) {} }
   if (!eps.length) eps.push('正片$njav:' + slug + '@@BEST');
   // 字幕：片名带番号才接（subExtractCode 能抠出号才登记＋预热），不带不接。
   if (subExtractCode(title)) {
