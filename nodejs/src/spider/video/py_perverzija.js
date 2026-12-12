@@ -238,18 +238,17 @@ async function resolveStream(url, d) {
     } catch (e) {}
     return '';
   };
-  let masterText = '';
-  // ① Worker /m，重试 2 次（共 3 次）
-  for (let i = 0; i < 3 && !masterText; i++) masterText = await tryMaster(workerMasterUrl);
-  let fromWorker = !!masterText;
-  // ② 手机直取主单（每 host 各试一次）
-  if (!masterText) {
-    for (const b of xsHosts) {
-      const directUrl = b + '/player/xs1.php?data=' + d.videoId;
-      masterText = await tryMaster(directUrl);
-      if (masterText) { fromWorker = false; break; }
-    }
-  }
+  // 2026-12-13：串行 3 次 Worker 重试 + 逐 host 直取最坏 >100 秒，详情超时
+  // 只剩自适应兜底。改全腿并行竞速：Worker /m ×2 + 各 host 直取，首个
+  // 真主单胜出，总耗时 = 最慢一条腿（25 秒封顶）。
+  const raceJobs = [
+    tryMaster(workerMasterUrl).then((x) => ({ x, fromWorker: true })),
+    tryMaster(workerMasterUrl).then((x) => ({ x, fromWorker: true })),
+  ].concat(xsHosts.map((b) => tryMaster(b + '/player/xs1.php?data=' + d.videoId).then((x) => ({ x, fromWorker: false }))));
+  const raceResults = await Promise.all(raceJobs);
+  const raceHit = raceResults.find((r) => r.x) || { x: '', fromWorker: true };
+  let masterText = raceHit.x;
+  let fromWorker = raceHit.fromWorker;
   if (masterText) {
     const quals = parseMaster(masterText, WORKER);
     if (quals.length) {
