@@ -912,7 +912,25 @@ async function play(reqIn) {
       if (comVideo) {
         const fresh = await remintLadder(comVideo, label, fileUrl);
         if (fresh) {
-          if (/get_video\//.test(fresh.url)) return { parse: 0, url: 'https://site-fetch.li768435813.workers.dev/pbstream?u=' + encodeURIComponent(fresh.url), header: { 'User-Agent': UA } };
+          if (/get_video\//.test(fresh.url)) {
+            // 2026-12-13：pbstream 中转回 CF 挑战 403。先探手机直连
+            // get_video（带 Referer+cookie），通走直连；不通探 dfetch
+            // 中转；最后才落 pbstream。
+            const probePb = async (u, hdrs) => {
+              try {
+                const r = await req.get(u, { headers: Object.assign({ 'User-Agent': UA, 'Referer': comVideo, Range: 'bytes=0-1023' }, hdrs || {}), timeout: 8000, responseType: 'arraybuffer', validateStatus: () => true });
+                return r && (r.status === 200 || r.status === 206);
+              } catch (e) { return false; }
+            };
+            if (await probePb(fresh.url, fresh.cookie ? { Cookie: fresh.cookie } : {})) {
+              return { parse: 0, url: fresh.url, header: { 'User-Agent': UA, 'Referer': comVideo } };
+            }
+            const dfUrl = 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=' + encodeURIComponent(fresh.url);
+            if (await probePb(dfUrl)) {
+              return { parse: 0, url: dfUrl, header: { 'User-Agent': UA } };
+            }
+            return { parse: 0, url: 'https://site-fetch.li768435813.workers.dev/pbstream?u=' + encodeURIComponent(fresh.url), header: { 'User-Agent': UA } };
+          }
           const chained = await resolveChain(fresh.url, comVideo, fresh.cookie);
           if (chained) {
             return {
