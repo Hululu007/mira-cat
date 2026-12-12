@@ -891,7 +891,7 @@ async function play(reqIn) {
     // 五腿（按序，任一腿命中即回，不再往下走）：
     //   腿 1 重铸+链 → 腿 2 Worker 备选 → 腿 3 详情令牌+链 →
     //   腿 4 详情令牌直交 → 腿 5 parse:1 嗅 .com 页。
-    if (parts.length >= 3 && /^https:\/\/pimpbunny\.com\/get_file\//.test(parts[2])) {
+    if (parts.length >= 3 && /^https:\/\/pimpbunny\.com\/get_(file|video)\//.test(parts[2])) {
       const detailUrl = parts[0] || '';
       const comVideo = parts[1] || '';
       const fileUrl = parts[2];
