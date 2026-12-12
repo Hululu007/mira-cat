@@ -539,8 +539,8 @@ async function resolveEmbed(emb, durl) {
 }
 
 // 集 id 壳：PA:<family>|<embedUrl>|<height>，播放时现铸选档（令牌会过期）
-function shellId(family, embedUrl, h) {
-  return 'PA:' + family + '|' + embedUrl + '|' + (h || 0);
+function shellId(family, embedUrl, h, durl) {
+  return 'PA:' + family + '|' + embedUrl + '|' + (h || 0) + '|' + (durl || '');
 }
 
 async function resolveDetail(durl) {
@@ -565,10 +565,10 @@ async function resolveDetail(durl) {
     // 才回落第一条 HLS 线（总比空详情强）。
     const hasRes = tiers.some((v) => v && v.h > 0);
     if (!hasRes) {
-      if (!firstHls) firstHls = tiers.map((v) => [tierLabelWH(v.w, v.h), shellId(res.family, res.embedUrl, v.h)]);
+      if (!firstHls) firstHls = tiers.map((v) => [tierLabelWH(v.w, v.h), shellId(res.family, res.embedUrl, v.h, durl)]);
       continue;
     }
-    for (const v of tiers) lines.push([tierLabelWH(v.w, v.h), shellId(res.family, res.embedUrl, v.h)]);
+    for (const v of tiers) lines.push([tierLabelWH(v.w, v.h), shellId(res.family, res.embedUrl, v.h, durl)]);
     if (lines.length) break;
   }
   if (!lines.length && firstHls) lines.push.apply(lines, firstHls);
@@ -651,7 +651,7 @@ export default function createSpider() {
           const wantH = parseInt(parts[2], 10) || 0;
           const subsP = subSearchAll(id).catch(() => []);
           let res = null;
-          try { res = await resolveEmbed({ family, url: embedUrl }); } catch (e) { res = null; }
+          try { res = await resolveEmbed({ family, url: embedUrl }, parts[3] || ''); } catch (e) { res = null; }
           if (res) {
             const header = { 'User-Agent': UA, Referer: family === 'playerrecord' ? PLAYER_ORIGIN + '/' : family === 'playrecord' ? 'https://vidhigh-play.com/' : embedUrl };
             // playerrecord/playrecord 主单带独立音频轨，交主单；recordplay/wishfast 档位已混流，交档位地址
