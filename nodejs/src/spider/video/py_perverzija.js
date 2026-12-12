@@ -48,6 +48,24 @@ function H(referer, extra) {
   return h;
 }
 async function getText(url, referer, extra, timeoutMs) {
+  // 2026-12-13：站点页直连被拦时列表全空（暂无数据）。站点域名走
+  // 直连/dfetch/jina 三腿并行竞速，首个真页面胜出；播放器域名保持直连。
+  if (/tube\.perverzija\.com/.test(url)) {
+    const legs = [
+      url,
+      'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=' + encodeURIComponent(url),
+      'https://r.jina.ai/' + url,
+    ];
+    const results = await Promise.all(legs.map(async (u) => {
+      try {
+        const { data, status } = await req.get(u, { headers: Object.assign(H(referer, extra), { 'x-respond-with': 'html' }), timeout: timeoutMs || 25000, responseType: 'text', validateStatus: () => true });
+        const s = typeof data === 'string' ? data : '';
+        return (status === 200 && s.length > 2000 && !/Just a moment|Attention Required/.test(s.slice(0, 4000))) ? s : '';
+      } catch (e) { return ''; }
+    }));
+    for (const s of results) if (s) return s;
+    return '';
+  }
   const { data } = await req.get(url, { headers: H(referer, extra), timeout: timeoutMs || 25000 });
   return typeof data === 'string' ? data : JSON.stringify(data || '');
 }
