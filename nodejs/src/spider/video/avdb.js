@@ -732,8 +732,13 @@ async function crossMissAV(code) {
 }
 function codeOf(s) { const m = String(s || '').toLowerCase().match(/([a-z]{2,})-?(\d{3,})/); return m ? m[1] + '-' + m[2] : ''; }
 async function streamsFromFrame(frameUrl, cookie) {
-  const hostVariants = [frameUrl, frameUrl.replace(/\.playfree\.(sbs|cyou)\//, '.playrandom.click/'), frameUrl.replace(/\.playrandom\.click\//, '.playfree.sbs/')];
-  for (const fv of hostVariants) { const st = await streamsFromFrameOne(fv, cookie); if (st.length) return st; }
+  const hostVariants = [frameUrl,
+    frameUrl.replace(/\.(playfree\.(sbs|cyou)|playrandom\.click)\//, '.playfree.sbs/'),
+    frameUrl.replace(/\.(playfree\.(sbs|cyou)|playrandom\.click)\//, '.playfree.cyou/'),
+    frameUrl.replace(/\.(playfree\.(sbs|cyou)|playrandom\.click)\//, '.playrandom.click/')];
+  const uniq = [...new Set(hostVariants)];
+  const all = await Promise.all(uniq.map((fv) => streamsFromFrameOne(fv, cookie).catch(() => [])));
+  for (const st of all) if (st.length) return st;
   return [];
 }
 async function streamsFromFrameOne(frameUrl, cookie) {
