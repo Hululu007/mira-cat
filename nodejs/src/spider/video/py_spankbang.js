@@ -72,9 +72,9 @@ async function fetchParsed(path, parser) {
   jobs.push(['Worker', HOSTS[0], () => fetchOnce(SITEFETCH + encodeURIComponent(h0), '')]);
   jobs.push(['Vercel', HOSTS[0], () => fetchOnce(DFETCH + encodeURIComponent(h0), '')]);
   jobs.push(['jina', HOSTS[0], () => fetchOnce('https://r.jina.ai/' + h0, '', true)]);
-  // 2026-12-13：dfetch 真浏览器腿（sbdom，过 CF 后回 DOM，服务端缓存 10 分钟）
-  jobs.push(['sbdom', 'https://spankbang.com', async () => {
-    const r = await req.get('https://f4-sess-acme-a76e1.vercel.app/api/dfetch?mode=sbdom&u=' + encodeURIComponent('https://spankbang.com' + path), { headers: { 'User-Agent': UA }, timeout: 55000, responseType: 'text', validateStatus: () => true });
+  // 2026-12-13：全出口 CF 403（含真浏览器中转），Wayback 快照腿兜底列表/详情
+  jobs.push(['wayback', 'https://spankbang.com', async () => {
+    const r = await req.get('https://web.archive.org/web/2026id_/https://spankbang.com' + path, { headers: { 'User-Agent': UA }, timeout: 30000, responseType: 'text', validateStatus: () => true });
     return { status: (r && r.status) || 0, html: String((r && r.data) || '') };
   }]);
   const results = await Promise.all(jobs.map(async ([name, host, fn]) => {
@@ -117,12 +117,9 @@ function parseCards(html, host) {
 // 用它作默认列表的并行兜底（与真实列表同跑，真实列表优先，不增加总耗时）。
 async function fetchListWithEmbed(path, allowEmbed) {
   if (!allowEmbed) return fetchParsed(path, parseCards);
-  const [real, emb] = await Promise.all([
-    fetchParsed(path, parseCards),
-    fetchParsed('/test/embed/', parseCards),
-  ]);
+  const real = await fetchParsed(path, parseCards);
   if (real && real.length) return real;
-  return emb;
+  return fetchParsed('/test/embed/', parseCards);
 }
 function listPath(id, page, filters) {
   const p = page > 1 ? page + '/' : '';
