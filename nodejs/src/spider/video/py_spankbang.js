@@ -72,6 +72,11 @@ async function fetchParsed(path, parser) {
   jobs.push(['Worker', HOSTS[0], () => fetchOnce(SITEFETCH + encodeURIComponent(h0), '')]);
   jobs.push(['Vercel', HOSTS[0], () => fetchOnce(DFETCH + encodeURIComponent(h0), '')]);
   jobs.push(['jina', HOSTS[0], () => fetchOnce('https://r.jina.ai/' + h0, '', true)]);
+  // 2026-12-13：dfetch 真浏览器腿（sbdom，过 CF 后回 DOM，服务端缓存 10 分钟）
+  jobs.push(['sbdom', 'https://spankbang.com', async () => {
+    const r = await req.get('https://f4-sess-acme-a76e1.vercel.app/api/dfetch?mode=sbdom&u=' + encodeURIComponent('https://spankbang.com' + path), { headers: { 'User-Agent': UA }, timeout: 55000, responseType: 'text', validateStatus: () => true });
+    return { status: (r && r.status) || 0, html: String((r && r.data) || '') };
+  }]);
   const results = await Promise.all(jobs.map(async ([name, host, fn]) => {
     try {
       const { status, html } = await fn();
