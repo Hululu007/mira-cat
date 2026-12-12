@@ -119,14 +119,20 @@ async function getHtml(url) {
     }
   } catch (e) { /* 走中转 */ }
   // 2026-12-10：直连无内容时走 site-fetch 中转（www.0817hyjx.com 已在白名单）
-  try {
-    const r = await req.get('https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(full), {
-      headers: { 'User-Agent': UA, 'Referer': HOST + '/cn' },
-      timeout: 25000,
-    });
-    const raw = typeof r.data === 'string' ? r.data : '';
-    if (r.status === 200 && raw) return tryParse(raw);
-  } catch (e) { /* ignore */ }
+  // 2026-12-13：site-fetch 502、直连 CF 墙，补 dfetch（Vercel 出口）腿并行竞速
+  const relayLegs = [
+    'https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(full),
+    'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=' + encodeURIComponent(full),
+    'https://r.jina.ai/' + full,
+  ];
+  const relayResults = await Promise.all(relayLegs.map(async (u) => {
+    try {
+      const r = await req.get(u, { headers: { 'User-Agent': UA, 'Referer': HOST + '/cn', 'x-respond-with': 'html' }, timeout: 25000, validateStatus: () => true });
+      const raw = typeof r.data === 'string' ? r.data : '';
+      return (r.status === 200 && raw) ? tryParse(raw) : '';
+    } catch (e) { return ''; }
+  }));
+  for (const out of relayResults) if (out) return out;
   return '';
 }
 
