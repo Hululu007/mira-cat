@@ -738,11 +738,11 @@ async function streamsFromFrame(frameUrl, cookie) {
 }
 async function streamsFromFrameOne(frameUrl, cookie) {
   try {
-    const r = await req.get(frameUrl, { headers: Object.assign({ 'User-Agent': UA, 'Referer': 'https://upload18.org/', 'Sec-Fetch-Dest': 'iframe', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Site': 'cross-site' }, cookie ? { Cookie: cookie } : {}), timeout: 8000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+    const r = await req.get(frameUrl, { headers: Object.assign({ 'User-Agent': UA, 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'en-US,en;q=0.9', 'Referer': 'https://upload18.org/' }, cookie ? { Cookie: cookie } : {}), timeout: 8000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
     const html = String(r.data || '');
     const m = html.match(/"m3u8"\s*:\s*"([^"]+)"/) || html.match(/(https?:\\?\/\\?\/[^\s"'<>]+\.m3u8[^\s"'<>]*)/);
     if (!m) return [];
-    const master = m[1].replace(/\\\//g, '/').replace(/&amp;/g, '&');
+    const master = m[1].replace(/\\\//g, '/').replace(/\\u0026/g, '&').replace(/&amp;/g, '&');
     const mr = await req.get(master, { headers: { 'User-Agent': UA }, timeout: 20000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
     const mt = String(mr.data || '');
     const out = []; const lines = mt.split('\n');
