@@ -145,8 +145,13 @@ async function fixCovers(list, dropDead) {
         const dmm = 'https://pics.dmm.co.jp/digital/video/' + code + '/' + code + 'pl.jpg';
         if (await probeImgOk(dmm)) { it.vod_pic = dmm; kept.push(it); continue; }
       }
-      // 最终无真图：dropDead 时去掉（不留白卡），否则保留原 URL（等站方生成）
-      if (!dropDead) kept.push(it);
+      // 2026-12-13：探活全灭不再丢条目（用户报最新/新作封面缺失）——
+      // 番号条目换 MissAV 封面地址直接出（不探活，图床生成后自愈），
+      // 非番号保留原图；条目一条不丢。
+      if (dashCode && isJavCode(dashCode)) {
+        it.vod_pic = 'https://missav-cover.li768435813.workers.dev/?u=' + encodeURIComponent('https://d.surrit.com/' + dashCode + '/cover-t.jpg');
+      }
+      kept.push(it);
     } catch (e) { if (!dropDead) kept.push(it); }
   }
   return kept;
@@ -1026,16 +1031,17 @@ async function crossMissAV(code) {
 function codeOf(s) { const m = String(s || '').toLowerCase().match(/([a-z]{2,})-?(\d{3,})/); return m ? m[1] + '-' + m[2] : ''; }
 async function streamsFromFrame(frameUrl, cookie) {
   const hostVariants = [frameUrl, frameUrl.replace(/\.playfree\.(sbs|cyou)\//, '.playrandom.click/'), frameUrl.replace(/\.playrandom\.click\//, '.playfree.sbs/')];
-  for (const fv of hostVariants) { const st = await streamsFromFrameOne(fv, cookie); if (st.length) return st; }
+  const all = await Promise.all(hostVariants.map((fv) => streamsFromFrameOne(fv, cookie).catch(() => [])));
+  for (const st of all) if (st.length) return st;
   return [];
 }
 async function streamsFromFrameOne(frameUrl, cookie) {
   try {
-    const r = await req.get(frameUrl, { headers: Object.assign({ 'User-Agent': UA, 'Referer': 'https://upload18.org/', 'Sec-Fetch-Dest': 'iframe', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Site': 'cross-site' }, cookie ? { Cookie: cookie } : {}), timeout: 8000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+    const r = await req.get(frameUrl, { headers: Object.assign({ 'User-Agent': UA, 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'en-US,en;q=0.9', 'Referer': 'https://upload18.org/' }, cookie ? { Cookie: cookie } : {}), timeout: 8000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
     const html = String(r.data || '');
     const m = html.match(/"m3u8"\s*:\s*"([^"]+)"/) || html.match(/(https?:\\?\/\\?\/[^\s"'<>]+\.m3u8[^\s"'<>]*)/);
     if (!m) return [];
-    const master = m[1].replace(/\\\//g, '/').replace(/&amp;/g, '&');
+    const master = m[1].replace(/\\\//g, '/').replace(/&amp;/g, '&').replace(/\\u0026/g, '&');
     const mr = await req.get(master, { headers: { 'User-Agent': UA }, timeout: 20000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
     const mt = String(mr.data || '');
     const out = []; const lines = mt.split('\n');
