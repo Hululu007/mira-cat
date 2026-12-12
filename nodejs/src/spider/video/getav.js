@@ -162,8 +162,8 @@ async function taxOptions(kind) {
   if (taxCache[kind] && now - taxCache.at < 30 * 60 * 1000) return taxCache[kind];
   const out = [];
   // 2026-12-13：home 同步拉 30 页×2 串行，手机超时整源加载不出。
-  // 改并行拉前 6 页（600 项筛选卡足够），home 不再被拖死。
-  const pages = await Promise.all([1, 2, 3, 4, 5, 6].map((page) => apiJson(`/api/${kind}?locale=zh&limit=100&page=${page}`).catch(() => null)));
+  // 改并行拉前 2 页（200 项筛选卡足够，home 10 秒级仍拖手机超时），home 不再被拖死。
+  const pages = await Promise.all([1, 2].map((page) => apiJson(`/api/${kind}?locale=zh&limit=100&page=${page}`).catch(() => null)));
   for (const d of pages) {
     const arr = (d && d.data && (d.data[kind] || d.data.items)) || [];
     for (const x of arr) out.push({ n: x.name, v: String(x.id) });
