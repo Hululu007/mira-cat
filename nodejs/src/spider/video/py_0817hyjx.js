@@ -519,17 +519,27 @@ async function home() {
   return { class: classes, filters: {}, list };
 }
 
+// 2026-12-13：站方时通时断（CF 墙/源站 500 交替），刷新即空。
+// 列表成功即缓存，失败时回上一份好列表，不回空。
+const LIST_CACHE = {};
 async function category(reqIn) {
   const body = reqIn?.body || {};
   const tid = String(Array.isArray(body.id) ? body.id[0] : body.id || body.tid || '');
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   if (tid === 'home' || !tid) {
-    return { page: 1, pagecount: 1, list: parseCards(await getHtml('/cn')) };
+    let list = parseCards(await getHtml('/cn'));
+    if (list.length) LIST_CACHE.home = list;
+    else if (LIST_CACHE.home) list = LIST_CACHE.home;
+    return { page: 1, pagecount: 1, list };
   }
   const path = catPath(tid);
   const url = page === 1 ? path : (path + '?page=' + page);
-  const html = await getHtml(url);
-  const list = parseCards(html);
+  let html = await getHtml(url);
+  let list = parseCards(html);
+  if (!list.length) { html = await getHtml(url); list = parseCards(html); }
+  const key = tid + ':' + page;
+  if (list.length) LIST_CACHE[key] = list;
+  else if (LIST_CACHE[key]) list = LIST_CACHE[key];
   const next = page < 50 && list.length > 0 && html.includes('?page=' + (page + 1));
   return { page, pagecount: next ? page + 1 : page, list };
 }
