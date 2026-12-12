@@ -64,6 +64,22 @@ function cleanText(s) {
   return String(s || '').replace(/\s+/g, ' ').trim();
 }
 
+// 2026-12-12 用户令：标题番号在前、简介在后，一眼看到番号。
+// 敏感标题只存番号（既有规矩保留）；标题已以番号开头不重复拼。
+function codeTitle(title, code) {
+  const c = String(code || '').trim().toUpperCase();
+  const tt = cleanText(title);
+  if (/高中生|未成年|初中生|小学生|幼女|萝莉|ロリ|未满|未滿/i.test(tt)) return c || tt;
+  if (!c) return tt;
+  if (!tt) return c;
+  if (tt.toUpperCase().indexOf(c) === 0) return tt;
+  return c + ' ' + tt;
+}
+function codeOfHref(href) {
+  const m = String(href || '').match(/\/cn\/([^/?#]+)/) || String(href || '').match(/\/([a-z0-9]+(?:-[a-z0-9]+)+)(?:[/?#]|$)/i);
+  return m ? m[1].replace(/-chinese-subtitle$/, '').replace(/-uncensored-leak$/, '') : '';
+}
+
 function absUrl(u, base) {
   u = String(u || '').trim();
   if (!u) return '';
@@ -218,7 +234,7 @@ function parseCards(html, host) {
     const duration = cleanText(el.find('.right-1').text());
     cards.push({
       vod_id: absUrl(href, host),
-      vod_name: title,
+      vod_name: codeTitle(title, codeOfHref(href)),
       vod_pic: cover,
       vod_remarks: [remarks, duration].filter(Boolean).join(' '),
     });
@@ -364,7 +380,7 @@ async function fetchJavdbList() {
       const c = String(it.code || '').toLowerCase();
       return {
         vod_id: HOST + '/cn/' + c,
-        vod_name: it.title,
+        vod_name: codeTitle(it.title, it.code),
         vod_pic: it.poster,
         vod_remarks: it.date || '',
       };
@@ -446,7 +462,7 @@ async function category(reqIn) {
           seen.add(c);
           list.push({
             vod_id: it.detail || (HOST + '/cn/' + c),
-            vod_name: it.title || it.code || c,
+            vod_name: codeTitle(it.title, it.code || c),
             vod_pic: COVER_PROXY + encodeURIComponent('https://d.surrit.com/' + c + '/cover-t.jpg'),
             vod_remarks: it.code || '',
           });
@@ -472,7 +488,7 @@ async function category(reqIn) {
       const c = String(it.code || '').toLowerCase();
       return {
         vod_id: it.detail || (HOST + '/cn/' + c),
-        vod_name: it.title || it.code || c,
+        vod_name: codeTitle(it.title, it.code || c),
         vod_pic: COVER_PROXY + encodeURIComponent('https://d.surrit.com/' + c + '/cover-t.jpg'),
         vod_remarks: it.code || '',
       };
@@ -604,7 +620,7 @@ async function detail(reqIn) {
   }
   const vod = {
     vod_id: detailUrl,
-    vod_name: name,
+    vod_name: codeTitle(name, codeOfHref(detailUrl)),
     vod_pic: cover,
     vod_content: content,
     vod_play_from: NAME,
@@ -682,7 +698,7 @@ async function search(reqIn) {
           seen[c] = true;
           list.push({
             vod_id: it.detail || (HOST + '/cn/' + c),
-            vod_name: it.title || it.code || c,
+            vod_name: codeTitle(it.title, it.code || c),
             vod_pic: COVER_PROXY + encodeURIComponent('https://d.surrit.com/' + c + '/cover-t.jpg'),
             vod_remarks: it.code || '',
           });
@@ -710,7 +726,7 @@ async function search(reqIn) {
           seen[c] = true;
           list.push({
             vod_id: it.detail || (HOST + '/cn/' + c),
-            vod_name: it.title || it.code || c,
+            vod_name: codeTitle(it.title, it.code || c),
             vod_pic: COVER_PROXY + encodeURIComponent('https://d.surrit.com/' + c + '/cover-t.jpg'),
             vod_remarks: it.code || '',
           });
