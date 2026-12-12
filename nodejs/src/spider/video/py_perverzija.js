@@ -277,7 +277,20 @@ async function resolveStream(url, d) {
         if (!fromWorker && u.indexOf(WORKER + '/v?u=') !== 0) u = toWorkerV(u);
         return { name: q.label, desc: q.label, url: u };
       });
-      return cacheLines(lines);
+      // 2026-12-13 深挖：分片宿主 pervl10 的标题能播，其余宿主分片
+      // 全 404（直连/中转/换宿主/换扩展名都 404，站方文件不在）。
+      // 详情里探每档首分片，活档排前、死档沉底，不再让死档当第一行转圈。
+      const probed = await Promise.all(lines.map(async (ln) => {
+        try {
+          const pl = await getText(ln.url, url, {}, 12000);
+          const seg = pl.split('\n').map((s) => s.trim()).filter((s) => s && s.charAt(0) !== '#')[0];
+          if (!seg) return { ln, alive: false };
+          const r = await req.get(seg, { headers: { 'User-Agent': UA, Range: 'bytes=0-99' }, timeout: 8000, responseType: 'arraybuffer', validateStatus: () => true });
+          return { ln, alive: !!(r && (r.status === 200 || r.status === 206)) };
+        } catch (e) { return { ln, alive: false }; }
+      }));
+      probed.sort((a, b) => (b.alive ? 1 : 0) - (a.alive ? 1 : 0));
+      return cacheLines(probed.map((p) => p.ln));
     }
   }
   const workerLine = { name: '自适应', desc: '自适应', url: workerMasterUrl };
