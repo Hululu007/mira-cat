@@ -161,12 +161,12 @@ async function taxOptions(kind) {
   const now = Date.now();
   if (taxCache[kind] && now - taxCache.at < 30 * 60 * 1000) return taxCache[kind];
   const out = [];
-  for (let page = 1; page <= 30; page++) {
-    const d = await apiJson(`/api/${kind}?locale=zh&limit=100&page=${page}`);
+  // 2026-12-13：home 同步拉 30 页×2 串行，手机超时整源加载不出。
+  // 改并行拉前 6 页（600 项筛选卡足够），home 不再被拖死。
+  const pages = await Promise.all([1, 2, 3, 4, 5, 6].map((page) => apiJson(`/api/${kind}?locale=zh&limit=100&page=${page}`).catch(() => null)));
+  for (const d of pages) {
     const arr = (d && d.data && (d.data[kind] || d.data.items)) || [];
-    if (!arr.length) break;
     for (const x of arr) out.push({ n: x.name, v: String(x.id) });
-    if (arr.length < 100) break;
   }
   taxCache[kind] = out;
   taxCache.at = now;
@@ -175,14 +175,18 @@ async function taxOptions(kind) {
 
 async function home() {
   const classes = Object.keys(CATS).map((k) => ({ type_id: k, type_name: CATS[k].name }));
-  const [seriesOpts, studioOpts] = await Promise.all([taxOptions('series'), taxOptions('studios')]);
+  const [seriesOpts, studioOpts, homeList] = await Promise.all([
+    taxOptions('series').catch(() => []),
+    taxOptions('studios').catch(() => []),
+    category({ body: { id: 'new', page: 1 } }).then((r) => r.list || []).catch(() => []),
+  ]);
   return {
     class: classes,
     filters: {
       series: [{ key: 'series', name: '系列', value: seriesOpts }],
       studios: [{ key: 'studio', name: '片商', value: studioOpts }],
     },
-    list: [],
+    list: homeList,
   };
 }
 
