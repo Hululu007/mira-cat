@@ -589,24 +589,30 @@ async function resolveDooplayer(embedUrl, durl) {
 // 播放前探活：票据绑出口/上游拒服时，现铸地址也可能是死的——直接回给播放器只会
 // 一直转圈。视频流 Range 取首字节验真（拒 "Stream proxy error"/HTML 500）；
 // HLS 主单取最高档变体并验主单含 #EXTM3U。探不过的地址绝不回，落到下一腿。
+// 2026-12-12 照 REX 1.0.15（真机已证可播）三态探活：url=探通，''=确诊死，
+// null=超时等未知。未知绝不丢票——旧版探活超时就丢掉好票落 dooplayer/parse:1，
+// 真机表现为无法播放；REX 版未知照常回行，播放器自己试。
 async function probePlayable(url, type, referer) {
   if (!url) return '';
   try {
     if (type === 'hls' || /\.m3u8(\?|$)/i.test(url)) {
-      // 调用方已取过顶档变体；这里只验该变体单是真媒体播单（#EXTM3U + #EXTINF）。
       const r = await req.get(url, { headers: { 'User-Agent': UA, 'Referer': referer || HOST + '/' }, timeout: 10000, responseType: 'text', validateStatus: () => true });
       const mt = String((r && r.data) || '');
       if (r && r.status === 200 && mt.indexOf('#EXTM3U') >= 0 && mt.indexOf('#EXTINF') >= 0) return url;
-      return '';
+      if (r && r.status >= 400) return '';
+      if (mt && /Stream proxy error|<!DOCTYPE|<html/i.test(mt.slice(0, 64))) return '';
+      return null;
     }
     const r = await req.get(url, { headers: { 'User-Agent': UA, 'Referer': referer || HOST + '/', 'Range': 'bytes=0-1023' }, timeout: 12000, responseType: 'arraybuffer', validateStatus: () => true });
-    if (!r || (r.status !== 200 && r.status !== 206) || !r.data) return '';
+    if (!r) return null;
+    if (r.status >= 400) return '';
+    if ((r.status !== 200 && r.status !== 206) || !r.data) return null;
     const b = Buffer.from(r.data);
-    if (b.length < 16) return '';
+    if (b.length < 16) return null;
     const head = b.slice(0, 64).toString('latin1');
     if (/Stream proxy error|<!DOCTYPE|<html/i.test(head)) return '';
     return url;
-  } catch (e) { return ''; }
+  } catch (e) { return null; }
 }
 
 async function play(reqIn) {
@@ -646,15 +652,28 @@ async function play(reqIn) {
       } catch (e) { /* 落到 dooplayer */ }
     }
     if (res.url) {
-      // HLS 先取顶档变体再探活；视频流直接探活。探不过的票不回播放器（否则一直转圈）。
+      // HLS 先取顶档变体再探活；三态：探通/未知回行，确诊死才重铸一次（照 REX）。
       let playUrl = res.url;
       if (res.type === 'hls' || /\.m3u8(\?|$)/i.test(playUrl)) playUrl = await topVariant(playUrl, durl);
-      const ok = await probePlayable(playUrl, res.type, durl);
-      if (ok) {
+      let ok = await probePlayable(playUrl, res.type, durl);
+      if (ok === '') {
+        try {
+          const r2 = await getFull(durl, HOST + '/');
+          let res2 = r2.text ? await resolvePlay(durl, r2.text, cookieFromHeaders(r2.headers)) : { url: '', embedUrl: '', type: '' };
+          if (!res2.url) res2 = await resolveViaWorker(durl);
+          if (!embedUrl) embedUrl = res2.embedUrl || '';
+          if (res2.url) {
+            playUrl = res2.url;
+            if (res2.type === 'hls' || /\.m3u8(\?|$)/i.test(playUrl)) playUrl = await topVariant(playUrl, durl);
+            ok = await probePlayable(playUrl, res2.type, durl);
+          }
+        } catch (e) { /* 落 dooplayer */ }
+      }
+      if (ok !== '') {
         const subs = await subSearchAll(durl).catch(() => []);
         const result = {
           parse: 0,
-          url: ok,
+          url: ok || playUrl,
           header: { 'User-Agent': UA, 'Referer': durl },
         };
         if (subs && subs.length) result.subs = subs;
