@@ -527,6 +527,27 @@ function embedOrigin(embed) {
 // - streamtape (STP) and anything else: not attempted (direct stream unverified).
 async function resolveEmbed(embed, durl, serverName) {
   if (!embed) return null;
+  if (embed.includes('abyssplayer.com') || embed.includes('abyss.to')) {
+    // 2026-12-12 站方新增 Abyss 线（旧 VIP/LLV/SHG 已不在）：dfetch abyssinfo
+    // 给真实档位，播放走 dfetch mode=abyss 全链中转（分片解密在服务端）。
+    try {
+      const r = await req.get('https://f4-sess-acme-a76e1.vercel.app/api/dfetch?mode=abyssinfo&u=' + encodeURIComponent(embed), { headers: { 'User-Agent': UA }, timeout: 25000, validateStatus: () => true });
+      const j = r && r.data ? (typeof r.data === 'string' ? JSON.parse(r.data) : r.data) : null;
+      if (j && j.ok && Array.isArray(j.sources) && j.sources.length) {
+        const seen = {};
+        const rows = [];
+        const sorted = j.sources.slice().sort((a, b) => (b.res_id || 0) - (a.res_id || 0));
+        for (const s of sorted) {
+          const lab = String(s.label || '');
+          if (!lab || seen[lab]) continue;
+          seen[lab] = 1;
+          rows.push({ url: 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?mode=abyss&res=' + encodeURIComponent(lab) + '&u=' + encodeURIComponent(embed), embed, label: 'ABY·' + lab });
+        }
+        if (rows.length) return { rows, embed, label: rows[0].label, url: rows[0].url };
+      }
+    } catch (e) {}
+    return null;
+  }
   if (embed.includes('vid-snap-player.com/embed/')) {
     const uuid = embed.split('/').filter(Boolean).pop().split('?')[0];
     if (!uuid) return null;
@@ -557,7 +578,7 @@ async function resolveEmbed(embed, durl, serverName) {
     if (!spage) return null;
     let surl = '';
     for (const el of ['robotlink', 'botlink', 'ideoolink']) {
-      const rm = spage.match(new RegExp("getElementById\\('" + el + "'\\)\\.innerHTML\\s*=\\s*'([^']*)'\\s*(?:\\+\\s*\\(\\s*'([^']*)'\\s*\\)\\s*((?:\\.substring\\(\\d+\\))*))?"));
+      const rm = spage.match(new RegExp("getElementById\\('" + el + "'\\)\\.innerHTML\\s*=\\s*[\"']([^\"']*)[\"']\\s*(?:\\+\\s*''\\s*)?(?:\\+\\s*\\(\\s*'([^']*)'\\s*\\)\\s*((?:\\.substring\\(\\d+\\))*))?"));
       if (!rm) continue;
       let out = rm[1];
       if (rm[2]) { let d = rm[2]; const sre = /\.substring\((\d+)\)/g; let smm; while ((smm = sre.exec(rm[3] || '')) !== null) d = d.substring(parseInt(smm[1], 10)); out += d; }
@@ -629,6 +650,7 @@ async function resolveOneServer(sv, durl) {
   if (!embed) return null;
   const res = await resolveEmbed(embed, durl, sv.name);
   if (!res) return null;
+  if (res.rows && res.rows.length) return res.rows.map((r) => ({ url: r.url, embed: r.embed, label: r.label, server: sv.server, episode: sv.episode, sniff: false }));
   return { url: res.url, embed: res.embed, label: res.label, server: sv.server, episode: sv.episode, sniff: !!res.sniff };
 }
 
@@ -646,7 +668,8 @@ async function resolveAllServers(servers, durl) {
   const out = [];
   for (const sv of servers) {
     const res = await resolveOneServer(sv, durl).catch(() => null);
-    if (res) out.push(res);
+    if (Array.isArray(res)) out.push.apply(out, res);
+    else if (res) out.push(res);
   }
   return out;
 }
@@ -789,6 +812,11 @@ async function play(reqIn) {
   }
   if (!fresh && durl) {
     try { fresh = await resolveStream(durl); } catch (e) { fresh = null; }
+  }
+  if (Array.isArray(fresh)) {
+    const wantM = String(target).match(/[?&]res=([^&]+)/);
+    const want = wantM ? decodeURIComponent(wantM[1]) : '';
+    fresh = fresh.find((r) => want && r.label.endsWith(want)) || fresh[0] || null;
   }
   const url = fresh ? fresh.url : target;
   if (!url) return { parse: 0, url: '' };
