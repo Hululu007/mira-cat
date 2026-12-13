@@ -138,7 +138,7 @@ async function detail(reqIn) {
   if (!eps.length && embedUrl) { try { const server = reqIn && reqIn.server; if (server && typeof server.messageToDart === 'function') { const sn = await server.messageToDart({ action: 'sniff', opt: { url: embedUrl, timeout: 30000, rule: '(\\.m3u8|helvid\\.com/m/)' } }); if (sn && sn.url) eps = [{ h: 1080, label: '1080P', url: sn.url }]; } } catch (e) {} }
   const vod = {
     vod_id: id,
-    vod_name: (item.name || id) + ' | 诊断 eps=' + eps.length + ' frame=' + String(_frame || '').slice(0, 50),
+    vod_name: '诊断 eps=' + eps.length + ' frame=' + String(_frame || '').slice(0, 50) + ' | ' + (item.name || id),
     vod_content: '',
     vod_remarks: '',
     vod_pic: item.poster_url || item.pic || '',
