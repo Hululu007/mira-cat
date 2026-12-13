@@ -440,7 +440,7 @@ function buildList(url, page, limit) {
     // 列表预热：前 8 条后台现铸跨源嵌页，点进详情/播放直接命中缓存
     for (const it of list.slice(0, 8)) {
       const u = it && it.vod_id ? (/^https?:\/\//.test(it.vod_id) ? it.vod_id : fixUrl(it.vod_id)) : '';
-      if (u) crossEmbeds(u, '').catch(() => {});
+      
     }
     return { page, pagecount: Math.max(pc, page), limit, total: list.length, list };
   });
@@ -457,7 +457,7 @@ async function home(reqIn) {
   const list = html ? parseCards(html) : [];
   for (const it of list.slice(0, 8)) {
     const u = it && it.vod_id ? (/^https?:\/\//.test(it.vod_id) ? it.vod_id : fixUrl(it.vod_id)) : '';
-    if (u) crossEmbeds(u, '').catch(() => {});
+    
   }
   // v19：演员分类配筛选小卡片（女优 89 位，点卡片切女优看她的全部作品）
   return {
@@ -503,7 +503,7 @@ async function category(reqIn) {
       const list = html ? parseCards(html) : [];
       for (const it of list.slice(0, 8)) {
         const u = it && it.vod_id ? (/^https?:\/\//.test(it.vod_id) ? it.vod_id : fixUrl(it.vod_id)) : '';
-        if (u) crossEmbeds(u, '').catch(() => {});
+        
       }
       return { page: 1, pagecount: list.length ? 2 : 1, limit: list.length || 30, total: list.length, list };
     }
@@ -521,7 +521,7 @@ async function category(reqIn) {
     }
     for (const it of merged.slice(0, 8)) {
       const u = it && it.vod_id ? (/^https?:\/\//.test(it.vod_id) ? it.vod_id : fixUrl(it.vod_id)) : '';
-      if (u) crossEmbeds(u, '').catch(() => {});
+      
     }
     return { page, pagecount: merged.length ? page + 1 : page, limit: 30, total: merged.length, list: merged };
   }
@@ -856,7 +856,7 @@ async function detail(reqIn) {
   const body = reqIn?.body || {};
   let id = t(body.id);
   if (!id) return { list: [] };
-  const durl = /^https?:\/\//.test(id) ? id : fixUrl(id);
+  const durl = (/^https?:\/\//.test(id) ? id : fixUrl(id)).replace('sextb.cc', 'sextb.xyz').replace('sextb.net', 'sextb.xyz');
 
   let html = '';
   // 快速判定：单跳 4 秒直连（不暖会话、不走 jina）——撞墙立刻回兜底详情，线路秒出。
@@ -888,7 +888,7 @@ async function detail(reqIn) {
       vod_play_url: ['SW', 'F4', 'FL', 'DD', 'ST'].map((n) => n + '$' + durl + '@' + n).join('#'),
     };
     subRegister(id, vod);
-    crossEmbeds(durl, '').catch(() => {});
+    
     return { list: [vod] };
   }
 
@@ -943,7 +943,7 @@ async function detail(reqIn) {
       vod_play_url: ['SW', 'F4', 'FL', 'DD', 'ST'].map((n) => n + '$' + durl + '@' + n).join('#'),
     };
     subRegister(id, vod2);
-    crossEmbeds(durl, '').catch(() => {});
+    
     return { list: [vod2] };
   }
   const vod = {
@@ -1496,7 +1496,7 @@ async function playFromEmbed(embed) {
   try {
     for (let round = 0; round < 2; round++) {
       if (round > 0) SX_CROSS_CACHE.delete(durl);
-      const cems = await crossEmbeds(durl, hint);
+      const cems = [];
       for (const cem of cems) {
         const out = await playFromEmbed(cem);
         if (out && out.parse === 0 && out.url) { sxStage('CROSS_OK'); return out; }
