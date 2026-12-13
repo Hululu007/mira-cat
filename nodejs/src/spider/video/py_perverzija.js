@@ -119,7 +119,8 @@ function pageUrl(path, page) {
   if (base.charAt(0) !== '/') base = '/' + base;
   if (!/\/$/.test(base)) base += '/';
   if (p <= 1) return SITE + base + query;
-  return SITE + base + 'page/' + p + '/' + query;
+  // 2026-12-13：站方翻页是 ?page=N，/page/N/ 回空页致所有分类滑不动。
+  return SITE + base + query + (query ? '&' : '?') + 'page=' + p;
 }
 
 function slugifyActor(name) {
@@ -134,13 +135,59 @@ async function home() {
   return { class: CATS, list };
 }
 
+
+async function restText(url) {
+  const legs = [url, 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=' + encodeURIComponent(url)];
+  const results = await Promise.all(legs.map(async (u) => {
+    try {
+      const r = await req.get(u, { headers: H(SITE + '/'), timeout: 20000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+      const s = typeof r.data === 'string' ? r.data : JSON.stringify(r.data || '');
+      return (r.status === 200 && s.charAt(0) === '[') ? s : '';
+    } catch (e) { return ''; }
+  }));
+  for (const s of results) if (s) return s;
+  return '';
+}
+
+async function restList(tid, page) {
+  // 2026-12-13：站方 HTML 翻页参数失效（?page=N 回同一页），
+  // 第 2 页起走 WP REST posts 真翻页，封面批量取 featured media。
+  let q = 'per_page=36&page=' + page + '&_fields=link,title,featured_media';
+  const catM = tid.match(/^\/([^/]+)\/$/);
+  const studioM = tid.match(/^\/studio\/([^/]+)\/$/);
+  const tagM = tid.match(/^\/tag\/([^/]+)\/$/);
+  const TAX = { 'featured-scenes': 10530, 'full-movie': 18894, vr: 40509, brazzers: 1886, realitykings: 8528, bangbros: 8540, teamskeet: 8672, naughtyamerica: 8624 };
+  if (tagM) q += '&tags=5964';
+  else if (studioM && TAX[studioM[1]]) q += '&categories=' + TAX[studioM[1]];
+  else if (catM && tid.indexOf('orderby') < 0 && TAX[catM[1]]) q += '&categories=' + TAX[catM[1]];
+  const txt = await restText(SITE + '/wp-json/wp/v2/posts?' + q);
+  let posts = [];
+  try { posts = JSON.parse(txt); } catch (e) { posts = []; }
+  if (!Array.isArray(posts) || !posts.length) return [];
+  const mediaIds = posts.map((p) => p.featured_media).filter(Boolean);
+  const covers = {};
+  if (mediaIds.length) {
+    try {
+      const mt = await restText(SITE + '/wp-json/wp/v2/media?include=' + mediaIds.join(',') + '&per_page=100&_fields=id,source_url');
+      for (const m of JSON.parse(mt)) covers[m.id] = m.source_url;
+    } catch (e) {}
+  }
+  return posts.map((p) => ({
+    vod_id: 'perv:' + p.link,
+    vod_name: clean(p.title && p.title.rendered || ''),
+    vod_pic: covers[p.featured_media] || '',
+    vod_remarks: '',
+  })).filter((x) => x.vod_name);
+}
+
 async function category(reqIn) {
   const body = reqIn?.body || {};
   let tid = String(Array.isArray(body.id) ? body.id[0] : body.id || body.tid || '/?orderby=date');
   const page = Math.max(1, parseInt(body.page, 10) || 1);
   let list = [];
   try {
-    list = parseCards(await getText(pageUrl(tid, page), SITE + '/'));
+    if (page > 1) list = await restList(tid, page);
+    if (!list.length && page === 1) list = parseCards(await getText(pageUrl(tid, page), SITE + '/'));
   } catch (e) { list = []; }
   return { page, pagecount: list.length ? page + 1 : page, list };
 }
