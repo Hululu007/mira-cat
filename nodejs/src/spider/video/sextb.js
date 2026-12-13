@@ -856,7 +856,7 @@ async function detail(reqIn) {
   const body = reqIn?.body || {};
   let id = t(body.id);
   if (!id) return { list: [] };
-  const durl = /^https?:\/\//.test(id) ? id : fixUrl(id);
+  const durl = (/^https?:\/\//.test(id) ? id : fixUrl(id)).replace('sextb.cc', 'sextb.xyz').replace('sextb.net', 'sextb.xyz');
 
   let html = '';
   // 快速判定：单跳 4 秒直连（不暖会话、不走 jina）——撞墙立刻回兜底详情，线路秒出。
