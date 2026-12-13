@@ -69,7 +69,8 @@ function parseList(html) {
     const name = clean(img[1].indexOf('http') === 0 ? img[2] : img[1]);
     if (!name) continue;
     seen[m[1]] = 1;
-    list.push({ vod_id: COM + m[1], vod_name: name, vod_pic: pic.replace(/&amp;/g, '&'), vod_remarks: '' });
+    var picUrl = pic.replace(/&amp;/g, '&');
+    list.push({ vod_id: COM + m[1], vod_name: name, vod_pic: 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?mode=img&u=' + encodeURIComponent(picUrl), vod_remarks: '' });
   }
   return list;
 }
@@ -115,7 +116,7 @@ async function category(reqIn) {
   if (id === 'popular') url = COM + '/videos/?sort_by=video_viewed';
   else if (id === 'cats') url = COM + '/categories/' + (sub || CAT_CARDS[0].v) + '/';
   else if (id === 'tags') url = COM + '/tags/' + (sub || TAG_CARDS[0].v) + '/';
-  if (page > 1) url += (url.indexOf('?') >= 0 ? '&' : '?') + 'page=' + page;
+  if (page > 1) url = url.replace(/\/$/, '') + '/' + page + '/' + (url.indexOf('?') >= 0 ? url.slice(url.indexOf('?')) : '');
   const list = parseList(await getPage(url));
   return { page, pagecount: list.length ? page + 1 : page, limit: list.length, total: 0, list };
 }
@@ -133,24 +134,10 @@ async function detail(reqIn) {
   let eps = ladder.length
     ? ladder.map((q) => q.label + '$pb:' + url + '|' + q.label + '|' + q.url).join('#')
     : '正片$pb:' + url + '|正片|';
-  let diag = '';
-  try {
-    const dr = await req.get(url, { headers: { 'User-Agent': UA, Referer: COM + '/' }, timeout: 15000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
-    const dl = parseLadder(String(dr.data || ''));
-    let probe = '-';
-    const target = (dl[0] || ladder[0] || {}).url || '';
-    if (target) {
-      const pr = await req.get(target, { headers: { 'User-Agent': UA, Referer: url, Range: 'bytes=0-1023' }, timeout: 12000, responseType: 'arraybuffer', validateStatus: () => true });
-      probe = pr.status;
-    }
-    diag = '诊断 直连页=' + dr.status + ' 长=' + String(dr.data || '').length + ' 直连档=' + dl.length + ' 中转档=' + ladder.length + ' 探活=' + probe;
-  } catch (e) {
-    diag = '诊断 异常 ' + String(e && e.message || e).slice(0, 40);
-  }
   return {
     list: [{
-      vod_id: url, vod_name: name + ' | ' + diag, vod_pic: ogI ? ogI[1].replace(/&amp;/g, '&') : '',
-      vod_remarks: diag, vod_content: diag, vod_play_from: NAME, vod_play_url: eps,
+      vod_id: url, vod_name: name, vod_pic: ogI ? ogI[1].replace(/&amp;/g, '&') : '',
+      vod_remarks: '', vod_content: '', vod_play_from: NAME, vod_play_url: eps,
     }],
   };
 }
