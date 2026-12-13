@@ -433,7 +433,9 @@ function parseList(html) {
     const href = $a.attr('href') || '';
     const title = $a.text().trim() || $el.find('div.mbimg img').attr('alt') || '';
     if (!href || !title) return;
-    const pic = $el.find('div.mbimg img').attr('src') || '';
+    const _img = $el.find('div.mbimg img');
+    let pic = _img.attr('data-src') || _img.attr('src') || '';
+    if (pic.indexOf('data:') === 0) pic = _img.attr('data-src') || '';
     const quality = $el.find('div.mvhdico span').text().trim() || '';
     const duration = $el.find('div.mvtime').text().trim() || '';
     list.push({
@@ -483,7 +485,8 @@ async function detail(reqIn) {
   const title = $('h1').first().text().trim() || $('meta[property="og:title"]').attr('content') || '';
   const pic = $('meta[property="og:image"]').attr('content') || '';
 
-  // 提取多清晰度 mp4 直链（只保留 720P 及以下，高清多为 AV1 编码 iOS 播不了）
+  // 提取多清晰度 mp4 直链（2026-12-13 用户令：只留 720P 及以上，
+  // 没有 720P 以上的就留最高一档）
   const quals = [];
   const seen = new Set();
   const re = /(\/dload\/[^"']+\.mp4)/g;
@@ -495,14 +498,15 @@ async function detail(reqIn) {
     // 从路径提取清晰度，如 /dload/xxx/1080/xxx-1080p.mp4
     const qm = dl.match(/\/(\d+)\/[^/]*-(\d+)p/);
     const qnum = qm ? parseInt(qm[2], 10) : 0;
-    if (qnum > 720) continue; // 跳过 720P 以上的
     const q = qm ? qm[2] + 'P' : 'MP4';
     quals.push({ q: qnum, name: q, url: HOST + dl });
   }
   // 按清晰度降序
   quals.sort((a, b) => b.q - a.q);
-  const playUrl = quals.map(x => `${x.name}$${x.url}`).join('#') || '';
-  if (playUrl && title) subWarmUrls(quals.map((x) => x.url), title);
+  const hi = quals.filter((x) => x.q >= 720);
+  const useQuals = hi.length ? hi : quals.slice(0, 1);
+  const playUrl = useQuals.map(x => `${x.name}$${x.url}`).join('#') || '';
+  if (playUrl && title) subWarmUrls(useQuals.map((x) => x.url), title);
 
   if (!title && !playUrl) return { list: [] };
   return {
