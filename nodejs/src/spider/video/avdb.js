@@ -140,9 +140,9 @@ async function detail(reqIn) {
     vod_id: id,
     vod_name: '诊断 eps=' + eps.length + ' frame=' + String(_frame || '').slice(0, 50) + ' | ' + (item.name || id),
     vod_content: '',
-    vod_remarks: '',
+    vod_remarks: '诊断 eps=' + eps.length + ' frame=' + String(_frame || '').slice(0, 50),
     vod_pic: item.poster_url || item.pic || '',
-    vod_play_from: '1080P$$$720P',
+    vod_play_from: ('诊断eps' + eps.length) + '$$$720P',
     vod_play_url: ('1080P$avdb:' + encodeURIComponent(embedUrl || playUrl || '') + ':1080P$$$720P$avdb:' + encodeURIComponent(embedUrl || playUrl || '') + ':720P'),
   };
   if (vod.vod_name && vod.vod_play_url) subRegister(id, vod);
