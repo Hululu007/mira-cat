@@ -150,7 +150,14 @@ async function play(reqIn) {
   let fileUrl = m ? m[3] : id;
   // 点播现铸同档新令牌（令牌绑出口，详情时铸的可能已过期）
   if (pageUrl) {
-    const ladder = parseLadder(await getPage(pageUrl));
+    // 令牌绑铸造出口：先手机直连取页现铸（手机出口令牌手机能播），
+    // 直连拿不到档位再走中转页。
+    let ladder = [];
+    try {
+      const dr = await req.get(pageUrl, { headers: { 'User-Agent': UA, Referer: COM + '/' }, timeout: 15000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+      ladder = parseLadder(String(dr.data || ''));
+    } catch (e) {}
+    if (!ladder.length) ladder = parseLadder(await getPage(pageUrl));
     const hit = ladder.find((q) => q.label === label) || ladder[0];
     if (hit) fileUrl = hit.url;
   }
