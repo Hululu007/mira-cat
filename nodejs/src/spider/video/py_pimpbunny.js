@@ -479,6 +479,26 @@ async function home() {
   };
 }
 
+
+function parseComList(html) {
+  const list = []; const seen = {};
+  if (!html) return list;
+  const re = /<a[^>]+href="(?:https:\/\/pimpbunny\.com)?(\/videos\/[a-z0-9-]+\/)"[^>]*>([\s\S]{0,1200}?)<\/a>/gi;
+  let m;
+  while ((m = re.exec(html)) !== null) {
+    const slug = m[1];
+    if (seen[slug]) continue;
+    const img = m[2].match(/<img[^>]+src="([^"]+)"[^>]*alt="([^"]*)"/i) || m[2].match(/<img[^>]+alt="([^"]*)"[^>]*src="([^"]+)"/i);
+    if (!img) continue;
+    const pic = img[1].indexOf('http') === 0 ? img[1] : img[2];
+    const name = clean(img[1].indexOf('http') === 0 ? img[2] : img[1]);
+    if (!name) continue;
+    seen[slug] = 1;
+    list.push({ vod_id: COM + slug, vod_name: name, vod_pic: pic.replace(/&amp;/g, '&'), vod_remarks: '' });
+  }
+  return list;
+}
+
 async function category(reqIn) {
   const body = reqIn?.body || {};
   const page = Math.max(1, parseInt(body.page, 10) || 1);
@@ -491,6 +511,23 @@ async function category(reqIn) {
   else if (id === 'tags') base = SITE + '/tag/' + (sub || TAG_CARDS[0].v) + '/';
   else if (id === 'actors') base = SITE + '/actor/' + (sub || ACTOR_CARDS[0].v) + '/';
   else return { page, pagecount: page, limit: 0, total: 0, list: [] };
+  // 2026-12-13：.net 镜像内容冻结在 2026 年 6 月，不再更新。
+  // 最新分类改走 .com /videos/（jina/dfetch 双腿），解析实时列表；
+  // 失败回落 .net 旧列表。
+  if (id === 'latest') {
+    const comUrl = COM + '/videos/' + (page > 1 ? '?page=' + page : '');
+    const legs = ['https://r.jina.ai/' + comUrl, 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=' + encodeURIComponent(comUrl)];
+    const results = await Promise.all(legs.map(async (u) => {
+      try {
+        const r = await req.get(u, { headers: { 'User-Agent': UA, 'x-respond-with': 'html' }, timeout: 25000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+        return (r && r.status === 200 && r.data) ? String(r.data) : '';
+      } catch (e) { return ''; }
+    }));
+    for (const html of results) {
+      const list = parseComList(html);
+      if (list.length) return { page, pagecount: page + 1, limit: list.length, total: 0, list };
+    }
+  }
   const html = await getText(listUrl(base, page));
   return listResult(html, page);
 }
@@ -501,6 +538,24 @@ async function detail(reqIn) {
   const id = t(raw);
   if (!id) return { list: [] };
   const url = /^https?:\/\//i.test(id) ? id : SITE + '/' + id.replace(/^\/+/, '') + '/';
+  // 2026-12-13：最新列表已改 .com 实时列表，详情 id 即 .com 视频页。
+  // 直接现铸档位出集，不走 .net 详情页。
+  if (url.indexOf(COM + '/videos/') === 0) {
+    let got = await fetchLadderDirect(url);
+    if (!got.ladder.length) got = await fetchLadderJina(url);
+    if (!got.ladder.length) {
+      try {
+        const sr = await req.get('https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=' + encodeURIComponent(url), { headers: { 'User-Agent': UA }, timeout: 25000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+        const lad = parseLadder(String(sr.data || ''));
+        if (lad.length) got = { ladder: lad, cookie: '' };
+      } catch (e) {}
+    }
+    const slugName = url.replace(/\/$/, '').split('/').pop().replace(/-/g, ' ');
+    const playUrl = got.ladder.length
+      ? got.ladder.map((q) => q.label + '$pbplay:' + url + '|' + url + '|' + q.url + '|' + (got.cookie || '')).join('#')
+      : '正片$pbplay:' + url + '|' + url + '|' + url;
+    return { list: [{ vod_id: url, vod_name: slugName, vod_pic: '', vod_content: '', vod_remarks: '', vod_play_from: NAME, vod_play_url: playUrl }] };
+  }
   const html = await getText(url);
   if (!html) return { list: [] };
   const h1 = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/);
