@@ -191,15 +191,22 @@ async function home() {
 }
 
 async function apiJson(path) {
-  const urls = [HOST + path, 'https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(HOST + path)];
-  for (const u of urls) {
+  // 2026-12-13：getav.me 直连回 CF 挑战页，列表全空。
+  // 直连/site-fetch/dfetch 三腿并行，首个真 JSON 胜出。
+  const urls = [
+    HOST + path,
+    'https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(HOST + path),
+    'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=' + encodeURIComponent(HOST + path),
+  ];
+  const results = await Promise.all(urls.map(async (u) => {
     try {
-      const { data, status } = await req.get(u, { headers: { Accept: 'application/json', 'User-Agent': UA }, timeout: 20000 });
-      if (status !== 200) continue;
+      const { data, status } = await req.get(u, { headers: { Accept: 'application/json', 'User-Agent': UA }, timeout: 20000, validateStatus: () => true });
+      if (status !== 200) return null;
       const j = typeof data === 'string' ? JSON.parse(data) : data;
-      if (j && (j.success !== undefined || j.data)) return j;
-    } catch { /* next leg */ }
-  }
+      return (j && j.success && j.data) ? j : null;
+    } catch { return null; }
+  }));
+  for (const j of results) if (j) return j;
   return null;
 }
 
