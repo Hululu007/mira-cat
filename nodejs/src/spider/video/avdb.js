@@ -142,8 +142,8 @@ async function detail(reqIn) {
     vod_content: '',
     vod_remarks: '',
     vod_pic: item.poster_url || item.pic || '',
-    vod_play_from: (eps.length ? eps.map((e) => e.label).join('$$$') : '1080P$$$720P'),
-    vod_play_url: (eps.length ? eps.map((e) => e.label + '$' + e.url).join('$$$') : ('1080P$avdb:' + encodeURIComponent(embedUrl || playUrl || '') + ':1080P$$$720P$avdb:' + encodeURIComponent(embedUrl || playUrl || '') + ':720P')),
+    vod_play_from: '1080P$$$720P',
+    vod_play_url: ('1080P$avdb:' + encodeURIComponent(embedUrl || playUrl || '') + ':1080P$$$720P$avdb:' + encodeURIComponent(embedUrl || playUrl || '') + ':720P'),
   };
   if (vod.vod_name && vod.vod_play_url) subRegister(id, vod);
   return { list: [vod] };
