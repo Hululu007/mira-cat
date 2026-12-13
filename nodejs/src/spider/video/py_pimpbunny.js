@@ -130,9 +130,23 @@ async function detail(reqIn) {
   const ogT = html.match(/og:title" content="([^"]+)"/);
   const ogI = html.match(/og:image" content="([^"]+)"/);
   const name = ogT ? clean(ogT[1]) : url.replace(/\/$/, '').split('/').pop().replace(/-/g, ' ');
-  const eps = ladder.length
+  let eps = ladder.length
     ? ladder.map((q) => q.label + '$pb:' + url + '|' + q.label + '|' + q.url).join('#')
     : '正片$pb:' + url + '|正片|';
+  // 诊断行：手机直连取页状态 + 直连探活状态，截图定卡点
+  try {
+    const dr = await req.get(url, { headers: { 'User-Agent': UA, Referer: COM + '/' }, timeout: 15000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+    const dl = parseLadder(String(dr.data || ''));
+    let probe = '-';
+    const target = (dl[0] || ladder[0] || {}).url || '';
+    if (target) {
+      const pr = await req.get(target, { headers: { 'User-Agent': UA, Referer: url, Range: 'bytes=0-1023' }, timeout: 12000, responseType: 'arraybuffer', validateStatus: () => true });
+      probe = pr.status;
+    }
+    eps += '#诊断 直连页=' + dr.status + ' 长=' + String(dr.data || '').length + ' 直连档=' + dl.length + ' 中转档=' + ladder.length + ' 探活=' + probe + '$pb:' + url + '|诊断|';
+  } catch (e) {
+    eps += '#诊断 异常 ' + String(e && e.message || e).slice(0, 40) + '$pb:' + url + '|诊断|';
+  }
   return {
     list: [{
       vod_id: url, vod_name: name, vod_pic: ogI ? ogI[1].replace(/&amp;/g, '&') : '',
