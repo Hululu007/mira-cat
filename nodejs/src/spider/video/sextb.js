@@ -1436,7 +1436,7 @@ async function play(reqIn) {
   if (/\.m3u8(\?|$)/i.test(id)) {
     return subAttach({ parse: 0, url: id, header: { 'User-Agent': UA } }, subsP);
   }
-  const durl = /^https?:\/\//.test(id) ? id : fixUrl(id);
+  const durl = (/^https?:\/\//.test(id) ? id : fixUrl(id)).replace('sextb.cc', 'sextb.xyz').replace('sextb.net', 'sextb.xyz');
   const uaHead = { 'User-Agent': UA };
 
   function isF4Host(u) {
