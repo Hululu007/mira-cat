@@ -3,7 +3,7 @@ import req from '../../util/req.js';
 const KEY = 'py_avdb';
 const NAME = 'Avdb';
 const API = 'https://avdbapi.com/api.php/provide/vod';
-const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/604.1.14 (KHTML, like Gecko)';
+const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X) AppleWebKit/604.1.14 (KHTML, like Gecko) Version/18.2 Mobile/15E148 Safari/604.1';
 
 async function fetchJson(url) {
   try {
@@ -171,7 +171,7 @@ async function play(reqIn) {
     try { const server = reqIn && reqIn.server; if (server && typeof server.messageToDart === 'function') { const sn = await server.messageToDart({ action: 'sniff', opt: { url: 'https://upload18.org/play/index/' + (embed.split('/play/index/')[1] || '').split('?')[0], timeout: 30000, rule: '(\.m3u8|helvid\.com/m/)' } }); if (sn && sn.url) { const st = await streamsFromFrame(sn.url); const hit = st.find((e) => e.label.toUpperCase() === want) || st[0]; const pu2 = proxyM3u8Url(reqIn, hit ? hit.url : sn.url, ''); return subAttach({ parse: 0, url: pu2 || (hit ? hit.url : sn.url), header: { 'User-Agent': UA } }, subsP); } } } catch (e) {}
     return subAttach({ parse: 1, url: embed, header: { 'User-Agent': UA, 'Referer': 'https://avdbapi.com/' } }, subsP);
   }
-  let header = { 'User-Agent': UA, 'Referer': 'https://avdbapi.com/' };
+  let header = { 'User-Agent': UA };
   if (/\.m3u8(\?|$)/i.test(url)) {
     if (M3U8_PROXY && /helvid\.com\/m\//.test(url)) {
       playUrl = `${M3U8_PROXY}/playlist.m3u8?url=${encodeURIComponent(url)}`;
