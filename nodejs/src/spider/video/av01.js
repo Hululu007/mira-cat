@@ -499,7 +499,7 @@ async function play(reqIn) {
         if (lm2) { delete _cdnCache[lm2[1]]; const cdn2 = await getCdnToken(lm2[1]); if (cdn2 && cdn2.token) { const file2 = lm2[2].replace('%3F', '?').replace('%26', '&'); url = API + '/videos/' + lm2[1] + '/manifest/' + file2 + (file2.indexOf('?') >= 0 ? '&' : '?') + 'access_token=' + encodeURIComponent(cdn2.token); } }
       }
     } catch (e) {}
-    await primeVariant(url);
+    await primeVariant(url); const purl = proxyM3u8Url(reqIn, url); if (purl) url = purl;
   }
   // 字幕：detail 预热过则命中缓存/在途；无命中不带 subs 键
   // 只有登记片名含可抽番号才查字幕（见 detail 处注释：播放地址的 av01.media
@@ -911,7 +911,7 @@ async function m3u8Proxy(reqIn, reply) {
   if (!raw || raw.indexOf('#EXTM3U') < 0) { reply.redirect(m3u8Url); return; }
   const lines = raw.split('\n').map((line) => {
     const t2 = line.trim();
-    const segProxy = (u) => { try { let abs = new URL(u, m3u8Url).toString().replace('customers.iw01.xyz', 'www.av01.media'); const tk = (m3u8Url.match(/access_token=([^&]+)/) || [])[1]; if (tk && abs.indexOf('access_token=') < 0) abs += (abs.indexOf('?') >= 0 ? '&' : '?') + 'access_token=' + tk; const server = reqIn && reqIn.server; const dynamic = (server && server.address && server.address() && server.address().dynamic) || 'js2p://_WEB_'; const prefix = (server && server.prefix) || ('/spider/' + KEY + '/3'); var ext = /\.mp4(\?|$)/.test(abs) ? '.mp4' : '.m4s'; return dynamic + prefix + '/proxy/seg/' + b64url(abs) + ext; } catch (e) { return u; } };
+    const segProxy = (u) => { try { let abs = new URL(u, m3u8Url).toString().replace('customers.iw01.xyz', 'www.av01.media'); const tk = (m3u8Url.match(/access_token=([^&]+)/) || [])[1]; if (tk && abs.indexOf('access_token=') < 0) abs += (abs.indexOf('?') >= 0 ? '&' : '?') + 'access_token=' + tk; return abs; } catch (e) { return u; } };
     if (!t2 || t2.charAt(0) === '#') {
       return line.replace(/URI="([^"]+)"/g, (m, u) => 'URI="' + segProxy(u) + '"');
     }
