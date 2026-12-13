@@ -424,9 +424,27 @@ async function detail(reqIn) {
       kept = [sorted[0]];
     }
     kept.sort(function (a, b) { return b.h - a.h; });
+    let diag = 'm' + vars.length;
+    try {
+      const cdnD = await getCdnToken(vid);
+      diag += 'tk' + (cdnD && cdnD.token ? 1 : 0);
+      const top = kept[0];
+      const fileD = String(top.raw || '').split('/').pop();
+      const vurlD = API + '/videos/' + vid + '/manifest/' + fileD + (cdnD && cdnD.token ? '?access_token=' + encodeURIComponent(cdnD.token) : '');
+      const vrD = await reqRaw(vurlD, { 'User-Agent': UA, 'Referer': HOST + '/cn' }, 15000);
+      diag += 'v' + vrD.status;
+      const segM = String(vrD.body || '').match(/https?:\/\/[^\s]+\.m4s/);
+      if (segM) {
+        const segU = segM[0] + (cdnD && cdnD.token ? '?access_token=' + encodeURIComponent(cdnD.token) : '');
+        try {
+          const sr = await req.get(segU, { headers: { 'User-Agent': UA, 'Referer': HOST + '/cn', Range: 'bytes=0-1023' }, timeout: 15000, responseType: 'arraybuffer', validateStatus: () => true });
+          diag += 's' + sr.status;
+        } catch (e) { diag += 'sE'; }
+      } else diag += 'sN';
+    } catch (e) { diag += 'E'; }
     for (const x of kept) {
       const file = String(x.raw || '').split('/').pop().replace('?', '%3F').replace('&', '%26');
-      eps.push(x.label + '$av01:' + vid + ':' + file);
+      eps.push(('诊断' + diag + ' ' + x.label) + '$av01:' + vid + ':' + file);
     }
   } else {
     // master 取不到或无档位：仍给一条自动线（设备侧可能通）
