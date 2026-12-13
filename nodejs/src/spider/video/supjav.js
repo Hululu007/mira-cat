@@ -213,6 +213,39 @@ async function detail(reqIn) {
     eps.push(label + '$' + dm[1]);
   }
   if (!eps.length) eps.push('正片$' + durl);
+  // 2026-12-13 用户令：详情出分辨率选择。并行解析各服务器按钮到
+  // master 变体档位，档位行排前；解析不到档位时保留原服务器行，
+  // 播放链不变、不弄坏。
+  try {
+    const serverEps = eps.slice();
+    const tierRows = [];
+    const seenTier = {};
+    const resolved = await Promise.all(serverEps.map(async (ep) => {
+      try {
+        const playUrl = ep.slice(ep.indexOf('$') + 1);
+        if (!/\/play\//.test(playUrl)) return [];
+        const playPage = await getHtml(playUrl, durl);
+        const im = playPage.match(/<iframe[^>]+src="([^"]+)"/i);
+        if (!im) return [];
+        const embedUrl = im[1].startsWith('//') ? 'https:' + im[1] : im[1];
+        const m3u8 = await resolveUpload18(embedUrl);
+        if (!m3u8) return [];
+        return await rowsOfMaster(m3u8, embedUrl);
+      } catch (e) { return []; }
+    }));
+    for (const rows of resolved) {
+      for (const r of rows) {
+        const label = String(r.name || '').replace(/[#\$]/g, ' ').trim();
+        if (!label || seenTier[label]) continue;
+        seenTier[label] = 1;
+        tierRows.push(label + '$' + r.url);
+      }
+    }
+    if (tierRows.length > 1) {
+      eps.length = 0;
+      for (const tr of tierRows) eps.push(tr);
+    }
+  } catch (e) { /* 保留原服务器行 */ }
   const catNames = [];
   const catRe = /href="https?:\/\/supjav\.(?:xxx|com)\/category\/([^"]+)"[^>]*>([^<]+)</g;
   let cm;
