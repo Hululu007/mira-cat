@@ -108,7 +108,7 @@ import req from '../../util/req.js';
 //       embed 页嗅探起不了播），三轮真机均无法播放。v4 改逐宿主解析。
 const KEY = 'py_sextb';
 const NAME = 'SexTB';
-const HOSTS = ['https://sextb.xyz', 'https://sextb.cc', 'https://sextb.net'];
+const HOSTS = ['https://sextb.cc', 'https://sextb.net'];
 const SITE = HOSTS[0];
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36';
 const REFERER = SITE + '/';
