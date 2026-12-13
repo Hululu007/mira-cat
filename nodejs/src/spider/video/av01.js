@@ -435,11 +435,14 @@ async function detail(reqIn) {
       diag += 'v' + vrD.status;
       const segM = String(vrD.body || '').match(/https?:\/\/[^\s]+\.m4s/);
       if (segM) {
-        const segU = segM[0] + (cdnD && cdnD.token ? '?access_token=' + encodeURIComponent(cdnD.token) : '');
-        try {
-          const sr = await req.get(segU, { headers: { 'User-Agent': UA, 'Referer': HOST + '/cn', Range: 'bytes=0-1023' }, timeout: 15000, responseType: 'arraybuffer', validateStatus: () => true });
-          diag += 's' + sr.status;
-        } catch (e) { diag += 'sE'; }
+        const hosts = ['streaming.av01.media', 'www.av01.media', 'customers.iw01.xyz', 'files.iw01.xyz'];
+        for (const hh of hosts) {
+          const segU = segM[0].replace(/https?:\/\/[^/]+/, 'https://' + hh) + (cdnD && cdnD.token ? '?access_token=' + encodeURIComponent(cdnD.token) : '');
+          try {
+            const sr = await req.get(segU, { headers: { 'User-Agent': UA, 'Referer': HOST + '/cn', Range: 'bytes=0-1023' }, timeout: 10000, responseType: 'arraybuffer', validateStatus: () => true, maxRedirects: 0 });
+            diag += hh.split('.')[0].slice(0, 2) + sr.status;
+          } catch (e) { diag += hh.split('.')[0].slice(0, 2) + (e && e.response ? e.response.status : 'E'); }
+        }
       } else diag += 'sN';
     } catch (e) { diag += 'E'; }
     for (const x of kept) {
