@@ -883,6 +883,7 @@ export default function spider() {
       fastify.post('/search', search);
       fastify.get('/proxy/m3u8', m3u8Proxy);
       fastify.get('/proxy/seg', segProxyHandler);
+      fastify.get('/proxy/seg/*', segProxyHandler);
     },
   };
 }
@@ -910,7 +911,7 @@ async function m3u8Proxy(reqIn, reply) {
   if (!raw || raw.indexOf('#EXTM3U') < 0) { reply.redirect(m3u8Url); return; }
   const lines = raw.split('\n').map((line) => {
     const t2 = line.trim();
-    const segProxy = (u) => { try { let abs = new URL(u, m3u8Url).toString().replace('customers.iw01.xyz', 'www.av01.media'); const tk = (m3u8Url.match(/access_token=([^&]+)/) || [])[1]; if (tk && abs.indexOf('access_token=') < 0) abs += (abs.indexOf('?') >= 0 ? '&' : '?') + 'access_token=' + tk; const server = reqIn && reqIn.server; const dynamic = (server && server.address && server.address() && server.address().dynamic) || 'js2p://_WEB_'; const prefix = (server && server.prefix) || ('/spider/' + KEY + '/3'); return dynamic + prefix + '/proxy/seg?u=' + b64url(abs); } catch (e) { return u; } };
+    const segProxy = (u) => { try { let abs = new URL(u, m3u8Url).toString().replace('customers.iw01.xyz', 'www.av01.media'); const tk = (m3u8Url.match(/access_token=([^&]+)/) || [])[1]; if (tk && abs.indexOf('access_token=') < 0) abs += (abs.indexOf('?') >= 0 ? '&' : '?') + 'access_token=' + tk; const server = reqIn && reqIn.server; const dynamic = (server && server.address && server.address() && server.address().dynamic) || 'js2p://_WEB_'; const prefix = (server && server.prefix) || ('/spider/' + KEY + '/3'); var ext = /\.mp4(\?|$)/.test(abs) ? '.mp4' : '.m4s'; return dynamic + prefix + '/proxy/seg/' + b64url(abs) + ext; } catch (e) { return u; } };
     if (!t2 || t2.charAt(0) === '#') {
       return line.replace(/URI="([^"]+)"/g, (m, u) => 'URI="' + segProxy(u) + '"');
     }
@@ -924,14 +925,20 @@ async function m3u8Proxy(reqIn, reply) {
 async function segProxyHandler(reqIn, reply) {
   const q = (reqIn && reqIn.query) || {};
   const dec = (s) => { try { return Buffer.from(String(s || '').replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'); } catch (e) { return ''; } };
-  const u = dec(q.u);
+  let u = dec(q.u);
+  if (!u) {
+    const pm = String((reqIn && (reqIn.url || (reqIn.raw && reqIn.raw.url))) || '').match(/\/proxy\/seg\/([A-Za-z0-9_-]+)\.(?:m4s|mp4)/);
+    if (pm) u = dec(pm[1]);
+  }
   if (!u) { reply.code(400).send('bad'); return; }
   try {
     const headers = { 'User-Agent': UA, 'Referer': HOST + '/cn' };
     if (reqIn.headers && reqIn.headers.range) headers.Range = reqIn.headers.range;
     const r = await req.get(u, { headers, timeout: 30000, responseType: 'arraybuffer', validateStatus: () => true });
     reply.code(r.status || 200);
-    if (r.headers && r.headers['content-type']) reply.header('Content-Type', r.headers['content-type']);
+    reply.header('Content-Type', 'video/mp4');
+    reply.header('Accept-Ranges', 'bytes');
+    if (r.headers && r.headers['content-length']) reply.header('Content-Length', r.headers['content-length']);
     if (r.headers && r.headers['content-range']) reply.header('Content-Range', r.headers['content-range']);
     reply.send(Buffer.from(r.data));
   } catch (e) { reply.redirect(u); }
