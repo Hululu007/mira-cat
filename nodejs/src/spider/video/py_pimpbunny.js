@@ -133,7 +133,7 @@ async function detail(reqIn) {
   let eps = ladder.length
     ? ladder.map((q) => q.label + '$pb:' + url + '|' + q.label + '|' + q.url).join('#')
     : '正片$pb:' + url + '|正片|';
-  // 诊断行：手机直连取页状态 + 直连探活状态，截图定卡点
+  let diag = '';
   try {
     const dr = await req.get(url, { headers: { 'User-Agent': UA, Referer: COM + '/' }, timeout: 15000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
     const dl = parseLadder(String(dr.data || ''));
@@ -143,14 +143,14 @@ async function detail(reqIn) {
       const pr = await req.get(target, { headers: { 'User-Agent': UA, Referer: url, Range: 'bytes=0-1023' }, timeout: 12000, responseType: 'arraybuffer', validateStatus: () => true });
       probe = pr.status;
     }
-    eps += '#诊断 直连页=' + dr.status + ' 长=' + String(dr.data || '').length + ' 直连档=' + dl.length + ' 中转档=' + ladder.length + ' 探活=' + probe + '$pb:' + url + '|诊断|';
+    diag = '诊断 直连页=' + dr.status + ' 长=' + String(dr.data || '').length + ' 直连档=' + dl.length + ' 中转档=' + ladder.length + ' 探活=' + probe;
   } catch (e) {
-    eps += '#诊断 异常 ' + String(e && e.message || e).slice(0, 40) + '$pb:' + url + '|诊断|';
+    diag = '诊断 异常 ' + String(e && e.message || e).slice(0, 40);
   }
   return {
     list: [{
       vod_id: url, vod_name: name, vod_pic: ogI ? ogI[1].replace(/&amp;/g, '&') : '',
-      vod_remarks: '', vod_content: '', vod_play_from: NAME, vod_play_url: eps,
+      vod_remarks: diag, vod_content: diag, vod_play_from: NAME, vod_play_url: eps,
     }],
   };
 }
