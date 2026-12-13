@@ -91,10 +91,10 @@ const CATS = {
   'leak': { api: 'genre:232', name: '无码流出' },
   'bigass': { api: 'genre:230', name: '大屁股' },
   'bigboobs': { api: 'genre:1', name: '巨乳' },
-  'hot': { path: '/zh/hot', name: '热门' },
-  'uncensored': { path: '/zh/uncensored', name: '无码' },
-  'censored': { path: '/zh/censored', name: '有码' },
-  'subtitle': { path: '/zh/subtitle', name: '字幕' },
+  'hot': { api: 'movies:sortBy=views', name: '热门' },
+  'uncensored': { api: 'movies:category=uncensored', name: '无码' },
+  'censored': { api: 'movies:category=censored', name: '有码' },
+  'subtitle': { api: 'movies:subtitle=true', name: '字幕' },
   'series': { api: 'seriesIndex', name: '系列' },
   'studios': { api: 'studioIndex', name: '片商' },
 };
@@ -211,8 +211,9 @@ async function category(reqIn) {
   const cat = CATS[tid] || CATS['new'];
   if (cat.api) {
     let list = [];
-    if (cat.api === 'movies') {
-      const d = await apiJson(`/api/movies?locale=zh&page=${page}&limit=24`);
+    if (cat.api === 'movies' || cat.api.startsWith('movies:')) {
+      const extra = cat.api.startsWith('movies:') ? '&' + cat.api.slice(7) : '';
+      const d = await apiJson(`/api/movies?locale=zh&page=${page}&limit=24${extra}`);
       list = apiMoviesToList(d?.data?.movies);
     } else if (cat.api.startsWith('genre:')) {
       const d = await apiJson(`/api/genres/${cat.api.slice(6)}?locale=zh&page=${page}&limit=24`);
