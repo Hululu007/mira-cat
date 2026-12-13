@@ -424,30 +424,9 @@ async function detail(reqIn) {
       kept = [sorted[0]];
     }
     kept.sort(function (a, b) { return b.h - a.h; });
-    let diag = 'm' + vars.length;
-    try {
-      const cdnD = await getCdnToken(vid);
-      diag += 'tk' + (cdnD && cdnD.token ? 1 : 0);
-      const top = kept[0];
-      const fileD = String(top.raw || '').split('/').pop();
-      const vurlD = API + '/videos/' + vid + '/manifest/' + fileD + (cdnD && cdnD.token ? '?access_token=' + encodeURIComponent(cdnD.token) : '');
-      const vrD = await reqRaw(vurlD, { 'User-Agent': UA, 'Referer': HOST + '/cn' }, 15000);
-      diag += 'v' + vrD.status;
-      const segM = String(vrD.body || '').match(/https?:\/\/[^\s]+\.m4s/);
-      if (segM) {
-        const hosts = ['streaming.av01.media', 'www.av01.media', 'customers.iw01.xyz', 'files.iw01.xyz'];
-        for (const hh of hosts) {
-          const segU = segM[0].replace(/https?:\/\/[^/]+/, 'https://' + hh) + (cdnD && cdnD.token ? '?access_token=' + encodeURIComponent(cdnD.token) : '');
-          try {
-            const sr = await req.get(segU, { headers: { 'User-Agent': UA, 'Referer': HOST + '/cn', Range: 'bytes=0-1023' }, timeout: 10000, responseType: 'arraybuffer', validateStatus: () => true, maxRedirects: 0 });
-            diag += hh.split('.')[0].slice(0, 2) + sr.status;
-          } catch (e) { diag += hh.split('.')[0].slice(0, 2) + (e && e.response ? e.response.status : 'E'); }
-        }
-      } else diag += 'sN';
-    } catch (e) { diag += 'E'; }
     for (const x of kept) {
       const file = String(x.raw || '').split('/').pop().replace('?', '%3F').replace('&', '%26');
-      eps.push(('诊断' + diag + ' ' + x.label) + '$av01:' + vid + ':' + file);
+      eps.push(x.label + '$av01:' + vid + ':' + file);
     }
   } else {
     // master 取不到或无档位：仍给一条自动线（设备侧可能通）
@@ -472,7 +451,7 @@ async function detail(reqIn) {
       vod_name: name,
       vod_pic: coverUrl(vid),
       vod_remarks: dur,
-      vod_content: (typeof diag !== 'undefined' ? '诊断 ' + diag + ' | ' : '') + content,
+      vod_content: content,
       vod_play_from: NAME,
       vod_play_url: eps.join('#'),
     }],
@@ -520,7 +499,7 @@ async function play(reqIn) {
         if (lm2) { delete _cdnCache[lm2[1]]; const cdn2 = await getCdnToken(lm2[1]); if (cdn2 && cdn2.token) { const file2 = lm2[2].replace('%3F', '?').replace('%26', '&'); url = API + '/videos/' + lm2[1] + '/manifest/' + file2 + (file2.indexOf('?') >= 0 ? '&' : '?') + 'access_token=' + encodeURIComponent(cdn2.token); } }
       }
     } catch (e) {}
-    await primeVariant(url); const purl = proxyM3u8Url(reqIn, url); if (purl) url = purl;
+    await primeVariant(url);
   }
   // 字幕：detail 预热过则命中缓存/在途；无命中不带 subs 键
   // 只有登记片名含可抽番号才查字幕（见 detail 处注释：播放地址的 av01.media
