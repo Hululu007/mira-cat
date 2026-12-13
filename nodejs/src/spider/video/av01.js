@@ -472,7 +472,7 @@ async function detail(reqIn) {
       vod_name: name,
       vod_pic: coverUrl(vid),
       vod_remarks: dur,
-      vod_content: content,
+      vod_content: (typeof diag !== 'undefined' ? '诊断 ' + diag + ' | ' : '') + content,
       vod_play_from: NAME,
       vod_play_url: eps.join('#'),
     }],
