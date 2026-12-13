@@ -175,6 +175,12 @@ async function play(reqIn) {
     const hit = ladder.find((q) => q.label === label) || ladder[0];
     if (hit) fileUrl = hit.url;
   }
+  // 诊断坐实：App 直连页 403、探活 403，令牌绑中转出口。
+  // 播放全链走中转 pbstream（同出口现铸+取流，Range 透传）。
+  if (pageUrl) {
+    const h = parseInt(label, 10) || 0;
+    return { parse: 0, url: 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?mode=pbstream&q=' + h + '&u=' + encodeURIComponent(pageUrl), header: { 'User-Agent': UA } };
+  }
   if (!fileUrl) return { parse: 1, url: pageUrl, header: { 'User-Agent': UA, Referer: COM + '/' } };
   // 直连探活，通走直连；不通走中转
   try {
