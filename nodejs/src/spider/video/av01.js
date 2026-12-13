@@ -445,7 +445,6 @@ async function detail(reqIn) {
       }
     })().catch(() => {});
   }
-  const _diag = await diagAv01(vid, eps); eps.push(_diag + '$' + (eps[0] ? eps[0].split('$').pop() : masterUrl));
   return {
     list: [{
       vod_id: vid,
@@ -911,7 +910,7 @@ async function m3u8Proxy(reqIn, reply) {
   if (!raw || raw.indexOf('#EXTM3U') < 0) { reply.redirect(m3u8Url); return; }
   const lines = raw.split('\n').map((line) => {
     const t2 = line.trim();
-    const segProxy = (u) => { try { let abs = new URL(u, m3u8Url).toString().replace('customers.iw01.xyz', 'files.iw01.xyz'); const tk = (m3u8Url.match(/access_token=([^&]+)/) || [])[1]; if (tk && abs.indexOf('access_token=') < 0) abs += (abs.indexOf('?') >= 0 ? '&' : '?') + 'access_token=' + tk; const server = reqIn && reqIn.server; const dynamic = (server && server.address && server.address() && server.address().dynamic) || 'js2p://_WEB_'; const prefix = (server && server.prefix) || ('/spider/' + KEY + '/3'); return dynamic + prefix + '/proxy/seg?u=' + b64url(abs); } catch (e) { return u; } };
+    const segProxy = (u) => { try { let abs = new URL(u, m3u8Url).toString().replace('customers.iw01.xyz', 'www.av01.media'); const tk = (m3u8Url.match(/access_token=([^&]+)/) || [])[1]; if (tk && abs.indexOf('access_token=') < 0) abs += (abs.indexOf('?') >= 0 ? '&' : '?') + 'access_token=' + tk; const server = reqIn && reqIn.server; const dynamic = (server && server.address && server.address() && server.address().dynamic) || 'js2p://_WEB_'; const prefix = (server && server.prefix) || ('/spider/' + KEY + '/3'); return dynamic + prefix + '/proxy/seg?u=' + b64url(abs); } catch (e) { return u; } };
     if (!t2 || t2.charAt(0) === '#') {
       return line.replace(/URI="([^"]+)"/g, (m, u) => 'URI="' + segProxy(u) + '"');
     }
@@ -938,32 +937,3 @@ async function segProxyHandler(reqIn, reply) {
   } catch (e) { reply.redirect(u); }
 }
 
-async function diagAv01(vid, eps) {
-  try {
-    const geo = await getGeo(true);
-    let s = '诊断 geo=' + (geo ? '有' : '无') + ' ip6=' + (geo && String(geo.ip).indexOf(':') >= 0 ? '是' : '否');
-    delete _cdnCache[vid];
-    const cdn = await getCdnToken(vid);
-    s += ' cdn=' + (cdn && cdn.token ? '有' : '无') + ' hot=' + (cdn ? !!cdn.isHot : '-');
-    const first = eps && eps[0] ? eps[0].split('$').pop() : '';
-    const lm = /^av01:(\d+):([^:$#]+)$/.exec(first);
-    if (lm && cdn && cdn.token) {
-      const file = lm[2].replace('%3F', '?').replace('%26', '&');
-      const vurl = API + '/videos/' + vid + '/manifest/' + file + (file.indexOf('?') >= 0 ? '&' : '?') + 'access_token=' + encodeURIComponent(cdn.token);
-      const vr = await reqRaw(vurl, { 'User-Agent': UA, 'Referer': HOST + '/cn' }, 15000);
-      s += ' 变体=' + vr.status + ' 长=' + (vr.body || '').length + ' EXTINF=' + ((vr.body || '').indexOf('#EXTINF') >= 0 ? '有' : '无');
-      const segLine = (vr.body || '').split('\n').find((l) => l.trim() && l.trim().charAt(0) !== '#');
-      if (segLine) {
-        let seg = segLine.trim(); try { seg = new URL(seg, vurl).toString(); } catch (e) {}
-        const sr = await req.get(seg, { headers: { 'User-Agent': UA, 'Referer': HOST + '/cn', Range: 'bytes=0-1023' }, timeout: 15000, responseType: 'arraybuffer', validateStatus: () => true });
-        s += ' 分片=' + sr.status + ' host=' + new URL(seg).hostname;
-        const seg2 = seg.replace('customers.iw01.xyz', 'files.iw01.xyz') + (seg.indexOf('?') >= 0 ? '&' : '?') + 'access_token=' + encodeURIComponent(cdn.token);
-        const sr2 = await req.get(seg2, { headers: { 'User-Agent': UA, 'Referer': HOST + '/cn', Range: 'bytes=0-1023' }, timeout: 15000, responseType: 'arraybuffer', validateStatus: () => true });
-        s += ' files分片=' + sr2.status;
-        const sr3 = await req.get(seg.replace('customers.iw01.xyz', 'files.iw01.xyz'), { headers: { 'User-Agent': UA, 'Referer': HOST + '/cn', Range: 'bytes=0-1023', Authorization: 'Bearer ' + cdn.token }, timeout: 15000, responseType: 'arraybuffer', validateStatus: () => true });
-        s += ' auth分片=' + sr3.status + ' seg路径=' + new URL(seg).pathname.slice(-40) + ' seg参数=' + Array.from(new URL(seg).searchParams.keys()).join(',');
-      }
-    }
-    return s;
-  } catch (e) { return '诊断 异常 ' + String(e && e.message || e).slice(0, 60); }
-}
