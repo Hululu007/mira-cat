@@ -149,7 +149,7 @@ async function detail(reqIn) {
   }
   return {
     list: [{
-      vod_id: url, vod_name: name, vod_pic: ogI ? ogI[1].replace(/&amp;/g, '&') : '',
+      vod_id: url, vod_name: name + ' | ' + diag, vod_pic: ogI ? ogI[1].replace(/&amp;/g, '&') : '',
       vod_remarks: diag, vod_content: diag, vod_play_from: NAME, vod_play_url: eps,
     }],
   };
