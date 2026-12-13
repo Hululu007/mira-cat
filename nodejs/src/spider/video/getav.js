@@ -30,7 +30,13 @@ async function fetchHtml(path) {
     'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
     'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
   };
-  // 双通道: 通道1 框架 req (axios, MiraPlayer 内核可用); 通道2 Node 原生 fetch (站点屏蔽 axios 指纹时用)
+  // 2026-12-13：直连 CF 挑战页致 HTML 分类封面全灭。dfetch 腿先行，
+  // 拿到带封面的真页面直接用。
+  try {
+    const dr = await req.get('https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=' + encodeURIComponent(url), { headers, timeout: 25000, responseType: 'text', validateStatus: () => true });
+    const dt = typeof dr.data === 'string' ? dr.data : '';
+    if (dr.status === 200 && dt.length > 5000 && dt.indexOf('worldstatic') >= 0) return dt;
+  } catch {}
   for (let i = 0; i < 2; i++) {
     try {
       const { data, status } = await req.get(url, { headers, timeout: 20000, responseType: 'text' });
@@ -64,57 +70,27 @@ function parseCards(html) {
   const list = [];
   const seen = {};
   if (!html) return list;
-  // Match the card container to get both poster and title
-  const cardRe = /<div class="group cursor-pointer[\s\S]*?<a[^>]*href="(\/zh\/videos\/[\w\-]+)"[^>]*>([\s\S]*?)<\/a>\s*<a[^>]*href="\/zh\/videos\/[\w\-]+"[^>]*>([\s\S]*?)<\/a>/gi;
+  // 2026-12-13：卡片锚点嵌套，改以封面 img 为锚：alt 即番号+标题，
+  // slug 取番号小写。
+  const re = /<img[^>]*src="(https:\/\/static\.worldstatic\.com\/images\/cover\/[^"]+)"[^>]*alt="([^"]+)"/gi;
   let m;
-  while ((m = cardRe.exec(html))) {
-    const href = m[1];
-    const imgBlock = m[2];
-    const titleBlock = m[3];
+  while ((m = re.exec(html))) {
+    const title = decodeHtml(m[2]);
+    const code = (title.match(/^[A-Za-z0-9]+-[A-Za-z0-9]+/) || [])[0];
+    if (!code) continue;
+    const href = '/zh/videos/' + code.toLowerCase();
     if (seen[href]) continue;
-    const tm = titleBlock.match(/title="([^"]+)"/i);
-    const title = tm ? decodeHtml(tm[1]) : '';
-    if (!title) continue;
     seen[href] = 1;
-    // poster from img src in the first <a> (static.worldstatic.com)
-    let pic = '';
-    const im = imgBlock.match(/<img[^>]*src="([^"]+)"/i);
-    if (im) {
-      pic = im[1].replace(/&amp;/g, '&');
-      if (pic.startsWith('//')) pic = 'https:' + pic;
-    }
-    list.push({
-      vod_id: href,
-      vod_name: title,
-      vod_pic: pic,
-      vod_remarks: '',
-    });
-  }
-  // Fallback: old pattern for search pages or different layouts
-  if (!list.length) {
-    const re = /<a href="(\/zh\/videos\/[\w\-]+)">([\s\S]*?)<\/a>/gi;
-    while ((m = re.exec(html))) {
-      const href = m[1];
-      const inner = m[2];
-      if (seen[href]) continue;
-      const tm = inner.match(/title="([^"]+)"/i);
-      const title = tm ? decodeHtml(tm[1]) : '';
-      if (!title) continue;
-      seen[href] = 1;
-      let pic = '';
-      const im = inner.match(/<img[^>]*src="([^"]+)"/i);
-      if (im) pic = im[1].replace(/&amp;/g, '&');
-      list.push({ vod_id: href, vod_name: title, vod_pic: pic, vod_remarks: '' });
-    }
+    list.push({ vod_id: href, vod_name: title, vod_pic: m[1].replace(/&amp;/g, '&'), vod_remarks: '' });
   }
   return list;
 }
 
 const CATS = {
+  'new': { api: 'movies', name: '最新' },
   'leak': { api: 'genre:232', name: '无码流出' },
   'bigass': { api: 'genre:230', name: '大屁股' },
   'bigboobs': { api: 'genre:1', name: '巨乳' },
-  'new': { path: '/zh/new-releases', name: '最新' },
   'hot': { path: '/zh/hot', name: '热门' },
   'uncensored': { path: '/zh/uncensored', name: '无码' },
   'censored': { path: '/zh/censored', name: '有码' },
@@ -235,7 +211,10 @@ async function category(reqIn) {
   const cat = CATS[tid] || CATS['new'];
   if (cat.api) {
     let list = [];
-    if (cat.api.startsWith('genre:')) {
+    if (cat.api === 'movies') {
+      const d = await apiJson(`/api/movies?locale=zh&page=${page}&limit=24`);
+      list = apiMoviesToList(d?.data?.movies);
+    } else if (cat.api.startsWith('genre:')) {
       const d = await apiJson(`/api/genres/${cat.api.slice(6)}?locale=zh&page=${page}&limit=24`);
       list = apiMoviesToList(d?.data?.movies);
     } else if (cat.api === 'seriesIndex' || cat.api === 'studioIndex') {
