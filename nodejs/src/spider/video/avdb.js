@@ -138,11 +138,11 @@ async function detail(reqIn) {
   if (!eps.length && embedUrl) { try { const server = reqIn && reqIn.server; if (server && typeof server.messageToDart === 'function') { const sn = await server.messageToDart({ action: 'sniff', opt: { url: embedUrl, timeout: 30000, rule: '(\\.m3u8|helvid\\.com/m/)' } }); if (sn && sn.url) eps = [{ h: 1080, label: '1080P', url: sn.url }]; } } catch (e) {} }
   const vod = {
     vod_id: id,
-    vod_name: '诊断 eps=' + eps.length + ' frame=' + String(_frame || '').slice(0, 50) + ' | ' + (item.name || id),
+    vod_name: item.name || id,
     vod_content: '',
-    vod_remarks: '诊断 eps=' + eps.length + ' frame=' + String(_frame || '').slice(0, 50),
+    vod_remarks: '',
     vod_pic: item.poster_url || item.pic || '',
-    vod_play_from: ('诊断eps' + eps.length) + '$$$720P',
+    vod_play_from: '1080P$$$720P',
     vod_play_url: ('1080P$avdb:' + encodeURIComponent(embedUrl || playUrl || '') + ':1080P$$$720P$avdb:' + encodeURIComponent(embedUrl || playUrl || '') + ':720P'),
   };
   if (vod.vod_name && vod.vod_play_url) subRegister(id, vod);
@@ -168,6 +168,7 @@ async function play(reqIn) {
   if (tm) {
     const embed = decodeURIComponent(tm[1]); const want = tm[2]; let _frame = '';
     try { const ur = await req.get('https://site-fetch.li768435813.workers.dev/u18?u=' + encodeURIComponent(embed), { headers: { 'User-Agent': UA }, timeout: 60000, validateStatus: () => true }); const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data; if (uj && uj.ok) { let st = uj.streams || []; if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame, uj.cookie); if (st.length) { const hit = st.find((e) => e.label.toUpperCase() === want) || st[0]; const pu = proxyM3u8Url(reqIn, hit.url, ''); return subAttach({ parse: 0, url: pu || hit.url, header: { 'User-Agent': UA } }, subsP); } } } catch (e) {}
+    try { const cm = await crossMissAV(codeOf(embed)); if (cm.length) { const hit2 = cm.find((e) => e.label === want) || cm[0]; return subAttach({ parse: 0, url: hit2.url, header: { 'User-Agent': UA } }, subsP); } } catch (e) {}
     try { const server = reqIn && reqIn.server; if (server && typeof server.messageToDart === 'function') { const sn = await server.messageToDart({ action: 'sniff', opt: { url: embed, timeout: 30000, rule: '(\.m3u8|helvid\.com/m/)' } }); if (sn && sn.url) { const st = await streamsFromFrame(sn.url); const hit = st.find((e) => e.label.toUpperCase() === want) || st[0]; const pu2 = proxyM3u8Url(reqIn, hit ? hit.url : sn.url, ''); return subAttach({ parse: 0, url: pu2 || (hit ? hit.url : sn.url), header: { 'User-Agent': UA } }, subsP); } } } catch (e) {}
     return subAttach({ parse: 1, url: embed, header: { 'User-Agent': UA, 'Referer': 'https://avdbapi.com/' } }, subsP);
   }
