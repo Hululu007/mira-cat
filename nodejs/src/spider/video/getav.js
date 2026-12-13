@@ -94,6 +94,7 @@ const CATS = {
   'hot': { api: 'movies:sortBy=views', name: '热门' },
   'uncensored': { api: 'movies:category=uncensored', name: '无码' },
   'censored': { api: 'movies:category=censored', name: '有码' },
+  'actress': { api: 'starIndex', name: '女优' },
   'subtitle': { api: 'movies:subtitle=true', name: '字幕' },
   'series': { api: 'seriesIndex', name: '系列' },
   'studios': { api: 'studioIndex', name: '片商' },
@@ -132,7 +133,7 @@ async function init() {
   return {};
 }
 
-let taxCache = { series: null, studios: null, at: 0 };
+let taxCache = { series: null, studios: null, stars: null, at: 0 };
 async function taxOptions(kind) {
   const now = Date.now();
   if (taxCache[kind] && now - taxCache.at < 30 * 60 * 1000) return taxCache[kind];
@@ -151,9 +152,10 @@ async function taxOptions(kind) {
 
 async function home() {
   const classes = Object.keys(CATS).map((k) => ({ type_id: k, type_name: CATS[k].name }));
-  const [seriesOpts, studioOpts, homeList] = await Promise.all([
+  const [seriesOpts, studioOpts, starOpts, homeList] = await Promise.all([
     taxOptions('series').catch(() => []),
     taxOptions('studios').catch(() => []),
+    taxOptions('stars').catch(() => []),
     category({ body: { id: 'new', page: 1 } }).then((r) => r.list || []).catch(() => []),
   ]);
   return {
@@ -161,6 +163,7 @@ async function home() {
     filters: {
       series: [{ key: 'series', name: '系列', value: seriesOpts }],
       studios: [{ key: 'studio', name: '片商', value: studioOpts }],
+      actress: [{ key: 'star', name: '女优', value: starOpts }],
     },
     list: homeList,
   };
@@ -218,16 +221,17 @@ async function category(reqIn) {
     } else if (cat.api.startsWith('genre:')) {
       const d = await apiJson(`/api/genres/${cat.api.slice(6)}?locale=zh&page=${page}&limit=24`);
       list = apiMoviesToList(d?.data?.movies);
-    } else if (cat.api === 'seriesIndex' || cat.api === 'studioIndex') {
-      const isSeries = cat.api === 'seriesIndex';
+    } else if (cat.api === 'seriesIndex' || cat.api === 'studioIndex' || cat.api === 'starIndex') {
+      const kind = cat.api === 'seriesIndex' ? 'series' : cat.api === 'studioIndex' ? 'studios' : 'stars';
+      const key = kind === 'series' ? 'series' : kind === 'studios' ? 'studio' : 'star';
       const flt = (body.filters || body.extend) || {};
-      let sel = String(flt[isSeries ? 'series' : 'studio'] || '');
+      let sel = String(flt[key] || '');
       if (!sel) {
-        const opts = await taxOptions(isSeries ? 'series' : 'studios');
+        const opts = await taxOptions(kind);
         sel = opts.length ? opts[0].v : '';
       }
       if (sel) {
-        const d = await apiJson(`/api/${isSeries ? 'series' : 'studios'}/${encodeURIComponent(sel)}?locale=zh&page=${page}&limit=24`);
+        const d = await apiJson(`/api/${kind}/${encodeURIComponent(sel)}?locale=zh&page=${page}&limit=24`);
         list = apiMoviesToList(d?.data?.movies);
       }
     }
