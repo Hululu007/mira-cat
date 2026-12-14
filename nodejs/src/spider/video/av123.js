@@ -37,7 +37,7 @@ function cfBlocked(html) {
 function hiResCover(url) {
   url = t(url);
   if (!url) return '';
-  return url.replace(/\/s360\//, '/s1080/');
+  return url.replace(/\/(?:s360|s1080)\//, '/s500/');
 }
 
 // 从 REX parseList 移植：card__link + 标题，往前找 card__img 封面，card__dur 时长
