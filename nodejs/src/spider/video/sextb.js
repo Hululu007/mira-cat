@@ -1,6 +1,9 @@
 import req from '../../util/req.js';
 
 // SexTB (py_sextb)
+// 2026-12-14 站内版二修（待真机验）：.xyz 进 HOSTS/hostOrder/getHtml/卡片正则——
+// 之前详情地址换了 .xyz，但取页仍只认 .cc/.net，ajax 拿的是墙页/错会话，恒转圈；
+// 探针 det0 未定义从未跑过已修；play 逐线试、parse:1 不堵后面的线。无跨源兜底。
 // 站点: https://sextb.cc / https://sextb.net (JAV 在线站)
 // 重要: .net 在部分国家被封锁，站点官方指定备用域名 sextb.cc（首页横幅原话
 //       "Some countries have blocked our website, please use a backup domain name: SEXTB.CC")。
@@ -108,7 +111,7 @@ import req from '../../util/req.js';
 //       embed 页嗅探起不了播），三轮真机均无法播放。v4 改逐宿主解析。
 const KEY = 'py_sextb';
 const NAME = 'SexTB';
-const HOSTS = ['https://sextb.cc', 'https://sextb.net'];
+const HOSTS = ['https://sextb.cc', 'https://sextb.net', 'https://sextb.xyz'];
 const SITE = HOSTS[0];
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36';
 const REFERER = SITE + '/';
@@ -321,7 +324,7 @@ async function fetchViaJina(host, path) {
 async function getHtml(url, extraHeaders) {
   const m = t(url).match(/^https?:\/\/([^/]+)/i);
   const host = m ? m[1].toLowerCase() : '';
-  if (!/sextb\.(net|cc)$/.test(host)) {
+  if (!/sextb\.(net|cc|xyz)$/.test(host)) {
     return rawGet(url, pageHeaders(m ? 'https://' + host + '/' : REFERER, extraHeaders));
   }
   const path = pathOf(url);
@@ -355,7 +358,7 @@ function sxCodePut(durl, code) {
 function parseCards(html) {
   const out = [];
   const seen = new Set();
-  const re = /<div class="tray-item(?:\s[^"]*)?">\s*<a\s[^>]*href="(?:https?:\/\/sextb\.(?:net|cc))?(\/[a-z0-9][a-z0-9\-]{3,40})"[^>]*>/gi;
+  const re = /<div class="tray-item(?:\s[^"]*)?">\s*<a\s[^>]*href="(?:https?:\/\/sextb\.(?:net|cc|xyz))?(\/[a-z0-9][a-z0-9\-]{3,40})"[^>]*>/gi;
   let m;
   while ((m = re.exec(html)) !== null) {
     const path = m[1];
@@ -789,11 +792,8 @@ async function ajaxEmbed(durl, epName) {
     if (det.html) { html = det.html; cookie = det.cookie; if (det.origin) origin = det.origin; }
     else {
       html = await getHtml(durl);
-      // jina 的 pt 配手机暖会话 cookie 再 POST（先取首页收 cookie）
-      try {
-        const w = await req.get(origin + '/', { headers: pageHeaders(origin + '/'), timeout: 10000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true, maxRedirects: 0 });
-        if (w) cookie = cookieOf(w.headers) || cookie;
-      } catch (e) { /* 无 cookie 也试 */ }
+      // 不再暖会话取 cookie 配这页的 pt：pt 与会话同绑，错会话 cookie
+      // 必 E_SID 还烧掉 pt。不显式带 Cookie，让 App jar 自己带同会话。
     }
     if (!html) { sxStage('NO_HTML'); return ''; }
     const { pt, pk } = tokensOf(html);
@@ -867,7 +867,7 @@ async function detail(reqIn) {
       html = qr.data;
       SX_DIR = 'DIR';
     } else {
-      SX_DIR = 'sextb.cc:' + (qr ? qr.status : 0) + ':' + (qr && typeof qr.data === 'string' ? qr.data.length : 0);
+      SX_DIR = durl.replace(/^https?:\/\//, '').split('/')[0] + ':' + (qr ? qr.status : 0) + ':' + (qr && typeof qr.data === 'string' ? qr.data.length : 0);
     }
   } catch (e) {
     SX_DIR = 'EXC';
@@ -916,10 +916,10 @@ async function detail(reqIn) {
   // 不探 XFS（详情瞬间请求太密会打挂用户 VPN）。备注带 html 来源与阶段。
   let probeRemark = '';
   try {
-    if (!det0.html) throw new Error('skip-probe'); // 直连失败时 ajax 必败，探针只会拖慢详情
+    if (!html) throw new Error('skip-probe');
     const firstLine = (lineEpisodes(html, durl).split('#')[0] || '').split('$')[0] || '0';
-    const pem = await ajaxEmbed(durl, firstLine);
-    const srcTag = det0 && det0.html ? 'DIR' : 'JINA';
+    // 限时 8 秒：探针只为把嵌页缓存给 play，超时就先回详情、后台继续铸
+    const pem = await Promise.race([ajaxEmbed(durl, firstLine), new Promise((r) => setTimeout(() => r(''), 8000))]);
     if (pem) {
       let ph = '';
       try { ph = new URL(pem).hostname; } catch (e) { /* ignore */ }
@@ -1506,13 +1506,16 @@ async function playFromEmbed(embed) {
     sxStage('CROSS_EMBED_FAIL');
   } catch (e) { /* 落到 ajax/嗅探 */ }
   // 详情探针已证直取被 CF JS 验证拦（DIR 403）时，ajax 链必败，直接嗅探省时间
-  if (!/403/.test(SX_DIR || '')) {
-    let out = await tryResolve(ep0);
-    if (out) return out;
-    if (ep0 !== '0') {
-      out = await tryResolve('0');
-      if (out) return out;
+  if (!/sextb\.xyz:403/.test(SX_DIR || '')) {
+    const lineSeq = [];
+    for (const ln of [ep0, 'SW', 'F4', 'FL', 'DD', 'ST']) if (ln && !lineSeq.includes(ln)) lineSeq.push(ln);
+    let sniffOut = null;
+    for (const ln of lineSeq.slice(0, 4)) {
+      const out = await tryResolve(ln);
+      if (out && out.parse === 0 && out.url) return out;
+      if (out && !sniffOut) sniffOut = out;
     }
+    if (sniffOut) return sniffOut;
   }
   // CF JS 验证墙兜底：WebView 嗅探详情页——真浏览器过验证后页内自动加载默认线嵌页，
   // 嗅探规则同时认媒体地址与嵌页 host；嗅到嵌页就设备侧直解（F4/DD/SW 解析腿都在），
