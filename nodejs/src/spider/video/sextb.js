@@ -712,8 +712,8 @@ function embedFromAjaxJson(j, pk) {
 // 设备侧 POST /ajax/player（Worker v4Ajax 同款请求体与请求头）
 // 每条出口都设诊断阶段：HTTP 码 / CF 挑战页 / 非 JSON / 异常原文
 const SX_WORKER = 'https://sextb-hls.li768435813.workers.dev';
-async function postAjaxPlayer(origin, filmId, episode, pt, pk, cookie, durl) {
-  const body = 'episode=' + encodeURIComponent(episode) + '&filmId=' + encodeURIComponent(filmId) + '&pt=' + encodeURIComponent(pt);
+async function postAjaxPlayer(origin, filmId, episode, pt, pk, cookie, durl, av) {
+  const body = 'episode=' + encodeURIComponent(episode) + '&filmId=' + encodeURIComponent(filmId) + '&pt=' + encodeURIComponent(pt) + '&ts=&av=' + encodeURIComponent(av || '[]');
   const headers = {
     'User-Agent': UA,
     'Referer': durl || (origin + '/'),
@@ -736,13 +736,13 @@ async function postAjaxPlayer(origin, filmId, episode, pt, pk, cookie, durl) {
     const raw = typeof r.data === 'string' ? r.data : JSON.stringify(r.data || '');
     let j = null;
     try { j = raw ? JSON.parse(raw) : null; } catch (e) { j = null; }
-    if (j && j.error) sxStage('AJAX_ERR:' + String(j.error).slice(0, 24));
+    if (j && j.error) sxStage('AJAX_ERR:' + String(j.code || j.error).slice(0, 24));
     else if (r.status && r.status !== 200) sxStage('AJAX_HTTP:' + r.status);
     else if (!j) sxStage(/just a moment|challenge-platform|cf_chl/i.test(raw) ? 'AJAX_CF' : 'AJAX_HTML:' + raw.length);
     const em = embedFromAjaxJson(j, pk);
     // pt 一次性：成功必轮换 next_pt/next_pk，必须带回给会话缓存，
     // 旧版扔掉轮换令牌，下一条线/下一次点播拿旧 pt 必 E_TOK（能播几分钟又全转圈）
-    const rot = { embed: em || '', next_pt: (j && j.next_pt) || '', next_pk: (j && j.next_pk) || '', error: (j && j.error) || '' };
+    const rot = { embed: em || '', next_pt: (j && j.next_pt) || '', next_pk: (j && j.next_pk) || '', error: (j && (j.code || j.error)) || '' };
     if (em) sxStage('EMBED_OK');
     else if (j && !j.error) sxStage('NO_EMBED');
     return rot;
@@ -760,6 +760,33 @@ function sxStage(x) { SX_STAGE = x; }
 // 2026-12-15 会话缓存：详情页 html/cookie/pt/pk/filmId/线路一次取齐存下，
 // 每条线 ajax 后用 next_pt/next_pk 轮换更新；点播不再逐线重取详情+暖会话。
 const SX_SESS_CACHE = new Map();
+// 2026-12-15 Ad blocker 根因：站方 /ajax/player 带 av 广告证明（sxAb.proof()：
+// 页面广告脚本 data-spots/data-spot/data-ad 真被浏览器取过才给名单），没证明
+// 一天只放 2 部、第三部起 E_ADBLOCK（正对上播两三部后全转圈、有的 Ad blocker）。
+// 照站方做法：从详情页抽广告脚本地址、真取一遍，取到的名单作 av 发回。
+function adSrcsOf(html, origin) {
+  const out = [];
+  for (const m of String(html || '').matchAll(/<script\b[^>]*>/gi)) {
+    const tag = m[0];
+    if (!/data-spots|data-spot|data-ad/i.test(tag)) continue;
+    const sm = tag.match(/src="([^"]+)"/i);
+    if (!sm) continue;
+    try { const u = new URL(sm[1], origin + '/').href; if (!out.includes(u)) out.push(u); } catch (e) { /* ignore */ }
+  }
+  return out.slice(0, 10);
+}
+async function ensureAv(sess) {
+  if (sess.av) return sess.av;
+  const srcs = adSrcsOf(sess.html, sess.origin);
+  const got = await Promise.all(srcs.map(async (u) => {
+    try {
+      const r = await req.get(u, { headers: { 'User-Agent': UA, 'Referer': sess.origin + '/' }, timeout: 4000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true, maxRedirects: 5 });
+      return (r.status && r.status < 400) ? u : '';
+    } catch (e) { return ''; }
+  }));
+  sess.av = JSON.stringify(got.filter(Boolean));
+  return sess.av;
+}
 async function getSession(durl, force) {
   const hit = SX_SESS_CACHE.get(durl);
   if (!force && hit && Date.now() - hit.ts < 10 * 60 * 1000 && hit.pt) return hit;
@@ -783,11 +810,12 @@ async function ajaxEmbed(durl, epName) {
     if (epName && epName !== '0') ep = sess.episodes.find((x) => t(x.name).toUpperCase() === String(epName).toUpperCase()) || null;
     if (!ep) ep = sess.episodes[0];
     if (!ep) return '';
-    const rot = await postAjaxPlayer(sess.origin, sess.filmId, ep.episode, sess.pt, sess.pk, sess.cookie, durl);
+    const av = await ensureAv(sess).catch(() => '[]');
+    const rot = await postAjaxPlayer(sess.origin, sess.filmId, ep.episode, sess.pt, sess.pk, sess.cookie, durl, av);
     if (rot.next_pt) { sess.pt = rot.next_pt; if (rot.next_pk) sess.pk = rot.next_pk; sess.ts = Date.now(); }
     if (rot.embed) { SX_EMBED_CACHE.set(durl + '@' + ep.name, { embed: rot.embed, ts: Date.now() }); return rot.embed; }
     // pt/会话失效才重取详情换新会话；其他错误（线路本身死）不重试烧时间
-    if (!/E_TOK|E_SID|E_PT/i.test(String(rot.error || SX_STAGE))) return '';
+    if (!/E_TOK|E_SID|E_PT/i.test(String(rot.error || SX_STAGE))) return ''; // E_ADBLOCK/E_HUMAN 重取会话也没用，直接回诊断
     SX_SESS_CACHE.delete(durl);
   }
   return '';
@@ -996,24 +1024,57 @@ async function resolveXfsDirect(embedUrl, referer) {
   if (!page) return '';
   const unpacked = unpackDeanEdwards(page);
   const links = extractXfsLinks(unpacked || page);
+  // 2026-12-15 深探：只验播单不够（blk-662 嵌页/播单都在、分片死，旧版未验通也
+  // 直接返回 SW，根本不试 FL/DD/ST）。播单→变体→首分片，剥假 PNG 头后查
+  // TS 同步字节 0x47（或 ftyp），验通才算 verified；未验通的只作最后兜底。
+  const fetchText = async (u) => {
+    const r = await req.get(u, { headers: { 'User-Agent': UA, 'Referer': eu, 'Accept': '*/*' }, timeout: 8000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true, maxRedirects: 5 });
+    return (r.status === 200 && typeof r.data === 'string' && r.data.includes('#EXTM3U')) ? r.data : '';
+  };
+  const segOk = async (plUrl, plText) => {
+    let mediaUrl = plUrl, media = plText;
+    if (media.includes('#EXT-X-STREAM-INF')) {
+      const vars = [];
+      const lines = media.split('\n');
+      for (let i = 0; i < lines.length; i++) {
+        if (!lines[i].startsWith('#EXT-X-STREAM-INF')) continue;
+        const bw = parseInt((lines[i].match(/BANDWIDTH=(\d+)/) || [])[1] || '0', 10);
+        const nxt = (lines[i + 1] || '').trim();
+        if (nxt && !nxt.startsWith('#')) vars.push({ bw, u: nxt });
+      }
+      vars.sort((a, b) => b.bw - a.bw);
+      if (!vars.length) return false;
+      try { mediaUrl = new URL(vars[0].u, plUrl).href; } catch (e) { return false; }
+      media = await fetchText(mediaUrl).catch(() => '');
+      if (!media) return false;
+    }
+    const segLine = media.split('\n').map((x) => x.trim()).find((x) => x && !x.startsWith('#'));
+    if (!segLine) return false;
+    let segUrl = '';
+    try { segUrl = new URL(segLine, mediaUrl).href; } catch (e) { return false; }
+    try {
+      const r = await req.get(segUrl, { headers: { 'User-Agent': UA, 'Referer': eu, 'Accept': '*/*', 'Range': 'bytes=0-262143' }, timeout: 8000, responseType: 'arraybuffer', validateStatus: () => true, maxRedirects: 5 });
+      if (!r.data || (r.status !== 200 && r.status !== 206)) return false;
+      const buf = Buffer.isBuffer(r.data) ? r.data : Buffer.from(r.data);
+      const ts = stripPngPrefix(buf);
+      if (ts.length > 188 && ts[0] === 0x47 && ts[188] === 0x47) return true;
+      if (buf.length > 8 && buf.toString('latin1', 4, 8) === 'ftyp') return true;
+      return false;
+    } catch (e) { return false; }
+  };
+  let fallback = '';
   for (const key of ['hls3', 'hls2']) {
     const raw = links[key];
     if (!raw) continue;
     let abs = '';
     try { abs = new URL(raw, eu).href; } catch (e) { continue; }
+    if (!fallback) fallback = abs;
     try {
-      const r = await req.get(abs, { headers: { 'User-Agent': UA, 'Referer': eu, 'Accept': '*/*' }, timeout: 8000, responseType: 'text', transformResponse: [(d) => d] });
-      if (r.status === 200 && typeof r.data === 'string' && r.data.includes('#EXTM3U')) {
-        return abs;
-      }
+      const pl = await fetchText(abs);
+      if (pl && await segOk(abs, pl)) return { url: abs, verified: true };
     } catch (e) { /* 下一条 */ }
   }
-  // 无一腿验过：回直链原地址（见上注），不回 /v
-  for (const key of ['hls2', 'hls3']) {
-    if (!links[key]) continue;
-    try { return new URL(links[key], eu).href; } catch (e) { /* 下一条 */ }
-  }
-  return '';
+  return fallback ? { url: fallback, verified: false } : { url: '', verified: false };
 }
 
 
@@ -1477,16 +1538,17 @@ async function playFromEmbed(embed) {
       if (gv) return subAttach({ parse: 0, url: gv, header: { 'User-Agent': UA, 'Referer': embed } }, subsP);
       return subAttach({ parse: 1, jx: 0, url: embed, header: { 'User-Agent': UA, 'Referer': durl } }, subsP);
     }
-    const direct = await resolveXfsDirect(embed, durl);
+    const dx = await resolveXfsDirect(embed, durl);
+    const direct = dx && dx.url;
     if (direct) {
       // v14：走蜘蛛本地代理（播单+分片由蜘蛛带嵌页头取，播放器只连本地）
       const pu = proxyPlayUrl(reqIn, direct, embed);
-      if (pu) return subAttach({ parse: 0, url: pu, header: uaHead }, subsP);
+      if (pu) { const o = await subAttach({ parse: 0, url: pu, header: uaHead }, subsP); o._verified = !!dx.verified; return o; }
       let eorg = '';
       try { eorg = new URL(embed).origin; } catch (e) { /* ignore */ }
       const hd = { 'User-Agent': UA, 'Referer': embed };
       if (eorg) hd['Origin'] = eorg;
-      return subAttach({ parse: 0, url: direct, header: hd }, subsP);
+      const o2 = await subAttach({ parse: 0, url: direct, header: hd }, subsP); o2._verified = !!dx.verified; return o2;
     }
     return subAttach({ parse: 1, jx: 0, url: embed, header: { 'User-Agent': UA, 'Referer': durl } }, subsP);
   }
@@ -1510,11 +1572,14 @@ async function playFromEmbed(embed) {
     const lineSeq = [];
     for (const ln of [ep0, 'SW', 'F4', 'FL', 'DD', 'ST']) if (ln && !lineSeq.includes(ln)) lineSeq.push(ln);
     let sniffOut = null;
-    for (const ln of lineSeq.slice(0, 5)) {
+    let fallbackOut = null;
+    for (const ln of lineSeq.slice(0, 6)) {
       const out = await tryResolve(ln);
-      if (out && out.parse === 0 && out.url) return out;
+      if (out && out.parse === 0 && out.url && out._verified !== false) { delete out._verified; return out; }
+      if (out && out.parse === 0 && out.url && !fallbackOut) fallbackOut = out;
       if (out && !sniffOut) sniffOut = out;
     }
+    if (fallbackOut) { delete fallbackOut._verified; return fallbackOut; }
     if (sniffOut) return sniffOut;
   }
   // CF JS 验证墙兜底：WebView 嗅探详情页——真浏览器过验证后页内自动加载默认线嵌页，
