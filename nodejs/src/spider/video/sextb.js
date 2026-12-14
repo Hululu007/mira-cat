@@ -862,7 +862,7 @@ async function detail(reqIn) {
   // 快速判定：单跳 4 秒直连（不暖会话、不走 jina）——撞墙立刻回兜底详情，线路秒出。
   // 不做判定缓存：每次进详情都真实判定，站方解除验证后立刻恢复完整详情。
   try {
-    const qr = await req.get(durl, { headers: pageHeaders(durl), timeout: 4000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true, maxRedirects: 0 });
+    const qr = await req.get(durl, { headers: pageHeaders(durl), timeout: 8000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true, maxRedirects: 5 });
     if (qr && qr.status === 200 && typeof qr.data === 'string' && qr.data.length > 5000 && !isBlockedPage(qr.data) && (qr.data.includes('btn-player') || qr.data.includes('sextb-player'))) {
       html = qr.data;
       SX_DIR = 'DIR';
