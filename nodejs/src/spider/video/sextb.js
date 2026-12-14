@@ -816,7 +816,12 @@ async function ajaxEmbedInner(durl, epName) {
     if (!sess.filmId) { sxStage('NO_FILM'); return ''; }
     if (!sess.episodes.length) { sxStage('NO_EP'); return ''; }
     let ep = null;
-    if (epName && epName !== '0') ep = sess.episodes.find((x) => t(x.name).toUpperCase() === String(epName).toUpperCase()) || null;
+    if (epName && epName !== '0' && epName !== '正片') {
+      ep = sess.episodes.find((x) => t(x.name).toUpperCase() === String(epName).toUpperCase()) || null;
+      // 2026-12-15: 本片没有这条线就直说没有。旧版回落第一条线，
+      // 自动落线时会把死线重复试一遍（如 blk-662 无 F4 却又试 SW）。
+      if (!ep) return '';
+    }
     if (!ep) ep = sess.episodes[0];
     if (!ep) return '';
     const av = await ensureAv(sess).catch(() => '[]');
@@ -1509,7 +1514,7 @@ async function play(reqIn) {
   // 直解无链可解时回嗅探兜底（parse:1）。
   async function tryResolve(ep) {
     let embed = '';
-    const cached = SX_EMBED_CACHE.get(durl + '@' + ep) || SX_EMBED_CACHE.get(durl + '@' + (hint || ''));
+    const cached = SX_EMBED_CACHE.get(durl + '@' + ep); // 只认本线缓存，旧版拿 hint 线嵌页冒充其他线，落线等于没落
     if (cached && Date.now() - cached.ts < 10 * 60 * 1000) embed = cached.embed;
     if (!embed) embed = await ajaxEmbed(durl, ep);
     if (!embed) return null;
@@ -1666,7 +1671,15 @@ async function playFromEmbed(embed) {
   // 详情探针已证直取被 CF JS 验证拦（DIR 403）时，ajax 链必败，直接嗅探省时间
   if (!/sextb\.xyz:403/.test(SX_DIR || '')) {
     const lineSeq = [];
-    for (const ln of [ep0, 'SW', 'F4', 'FL', 'DD', 'ST']) if (ln && !lineSeq.includes(ln)) lineSeq.push(ln);
+    const sess0 = SX_SESS_CACHE.get(durl);
+    const actual = (sess0 && sess0.episodes && sess0.episodes.length)
+      ? sess0.episodes.map((x) => t(x.name).toUpperCase()).filter(Boolean)
+      : ['SW', 'F4', 'FL', 'DD', 'ST'];
+    // 点哪条先试哪条，死自动落下一条；只试本片真有的线（含 PP/US/PM，旧版漏试）
+    for (const ln of [ep0, 'SW', 'F4', 'FL', 'DD', 'ST', 'PP', 'US', 'PM'].concat(actual)) {
+      if (ln && ln !== '0' && (ln === ep0 || actual.includes(ln)) && !lineSeq.includes(ln)) lineSeq.push(ln);
+    }
+    if (!lineSeq.length) lineSeq.push(ep0);
     let sniffOut = null;
     let fallbackOut = null;
     for (let round = 0; round < 2; round++) {
@@ -1674,12 +1687,15 @@ async function playFromEmbed(embed) {
         for (const k of Array.from(SX_EMBED_CACHE.keys())) if (k.startsWith(durl + '@')) SX_EMBED_CACHE.delete(k);
         fallbackOut = null;
       }
-      for (const ln of lineSeq.slice(0, 6)) {
+      for (const ln of lineSeq) {
         const out = await tryResolve(ln);
         if (out && out.parse === 0 && out.url && out._verified === true) { delete out._verified; return out; }
         if (out && out.parse === 0 && out.url && !fallbackOut) fallbackOut = out;
         if (out && !sniffOut) sniffOut = out;
       }
+      // 已有未验通兜底线就不再整轮重铸重探（旧版两轮全线深探，
+      // 死线越多等越久，App 先超时转圈）；无兜底才清缓存重铸一轮。
+      if (fallbackOut) break;
     }
     if (fallbackOut) { delete fallbackOut._verified; return fallbackOut; }
     if (sniffOut) return sniffOut;
@@ -1806,11 +1822,18 @@ function subRegister(detailIds, vod) {
 }
 
 // play 侧挂载: 仅当结果带非空 url 且字幕有命中时才加 subs 键。
+const SX_SUBS_RACE = new WeakMap();
 async function subAttach(res, subsP) {
   try {
     // 2026-12-06：字幕 1.5 秒 race——subSearchAll 最长 6 秒，裸等会拖 play() 返回；
     // 字幕是加分项，播放地址是主线（javrate 同款修法）。
-    const subs = await Promise.race([subsP, new Promise((r) => setTimeout(r, 1500)).then(() => null)]);
+    // 2026-12-15: race 结果按 subsP 缓存，逐线试时只等一次，不再每条线白等 1.5 秒。
+    let raceP = SX_SUBS_RACE.get(subsP);
+    if (!raceP) {
+      raceP = Promise.race([subsP, new Promise((r) => setTimeout(r, 1500)).then(() => null)]);
+      SX_SUBS_RACE.set(subsP, raceP);
+    }
+    const subs = await raceP;
     if (subs && subs.length && res && typeof res === 'object' && res.url) res.subs = subs;
   } catch (e) { /* 字幕挂载失败不影响播放结果 */ }
   return res;
