@@ -432,7 +432,28 @@ function listKeyForId(id) {
   return 'release';
 }
 
+const _catCache = new Map();
 async function category(reqIn) {
+  const body = reqIn?.body || {};
+  const id = String(body.id || '').trim();
+  const page = Math.max(1, parseInt(body.page, 10) || 1);
+  const key = id + '|' + page;
+  const hit = _catCache.get(key);
+  if (hit && Date.now() - hit.ts < 180000 && hit.out && hit.out.list && hit.out.list.length) return hit.out;
+  const out = await categoryInner(reqIn);
+  if (out && out.list && out.list.length) {
+    _catCache.set(key, { ts: Date.now(), out });
+    if (_catCache.size > 60) _catCache.delete(_catCache.keys().next().value);
+    const nk = id + '|' + (page + 1);
+    if (!_catCache.has(nk)) {
+      categoryInner({ body: { id, page: page + 1 } }).then((ni) => {
+        if (ni && ni.list && ni.list.length) _catCache.set(nk, { ts: Date.now(), out: ni });
+      }).catch(() => {});
+    }
+  }
+  return out;
+}
+async function categoryInner(reqIn) {
   const body = reqIn?.body || {};
   const id = String(body.id || '').trim();
   const page = Math.max(1, parseInt(body.page, 10) || 1);
