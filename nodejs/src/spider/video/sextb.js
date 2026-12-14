@@ -328,7 +328,8 @@ async function getHtml(url, extraHeaders) {
     return rawGet(url, pageHeaders(m ? 'https://' + host + '/' : REFERER, extraHeaders));
   }
   const path = pathOf(url);
-  const hosts = hostOrder(url);
+  // 2026-12-15: detail/play 只走 .xyz（.cc/.net 验证墙，逐个试只烧时间+烧 pt 会话）
+  const hosts = /sextb\.xyz/.test(url) ? ['https://sextb.xyz'] : hostOrder(url);
   for (const h of hosts) {
     const html = await rawGet(h + path, pageHeaders(h + '/', extraHeaders));
     if (html) return html;
@@ -612,7 +613,7 @@ let SX_BLOCKED_UNTIL = 0; // 直连被验证墙拦的判定缓存：期内详情
 async function fetchDetailDirect(url) {
   let path = '/';
   try { const u = new URL(url); path = u.pathname + u.search; } catch (e) { /* 用原样 */ }
-  const hosts = hostOrder(url);
+  const hosts = /sextb\.xyz/.test(url) ? ['https://sextb.xyz'] : hostOrder(url);
   const diags = [];
   for (const host of hosts) {
     const jar = {};
@@ -638,8 +639,7 @@ async function fetchDetailDirect(url) {
         transformResponse: [(d) => d], validateStatus: () => true, maxRedirects: 0,
       });
     };
-    // 暖会话：先取首页收 CF cookie，再取详情（同 jar）
-    try { const w = await getOnce(host + '/'); if (w) absorb(w.headers); } catch (e) { /* 继续 */ }
+    // 2026-12-15: 不再暖首页——.xyz 直取详情即下会话 cookie，暖首页多一跳还可能轮换会话
     let cur = host + path;
     let lastDiag = 'EXC';
     for (let hop = 0; hop < 5; hop++) {
@@ -740,18 +740,16 @@ async function postAjaxPlayer(origin, filmId, episode, pt, pk, cookie, durl) {
     else if (r.status && r.status !== 200) sxStage('AJAX_HTTP:' + r.status);
     else if (!j) sxStage(/just a moment|challenge-platform|cf_chl/i.test(raw) ? 'AJAX_CF' : 'AJAX_HTML:' + raw.length);
     const em = embedFromAjaxJson(j, pk);
-    if (em) { sxStage('EMBED_OK'); return em; }
-    if (j && !j.error) sxStage('NO_EMBED');
+    // pt 一次性：成功必轮换 next_pt/next_pk，必须带回给会话缓存，
+    // 旧版扔掉轮换令牌，下一条线/下一次点播拿旧 pt 必 E_TOK（能播几分钟又全转圈）
+    const rot = { embed: em || '', next_pt: (j && j.next_pt) || '', next_pk: (j && j.next_pk) || '', error: (j && j.error) || '' };
+    if (em) sxStage('EMBED_OK');
+    else if (j && !j.error) sxStage('NO_EMBED');
+    return rot;
   } catch (e) { sxStage('AJAX_EXC:' + String((e && e.message) || e).slice(0, 24)); }
-  // 通道2: Worker /ajax 转发（机房出口多半被拦，作回落）
-  try {
-    const wu = SX_WORKER + '/ajax?o=' + encodeURIComponent(origin) + '&filmId=' + encodeURIComponent(filmId) + '&episode=' + encodeURIComponent(episode) + '&pt=' + encodeURIComponent(pt) + '&pk=' + encodeURIComponent(pk || '');
-    const wr = await req.get(wu, { headers: { 'User-Agent': UA }, timeout: 12000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
-    const wj = JSON.parse(typeof wr.data === 'string' ? wr.data : '{}');
-    if (wj && wj.ok && wj.embed) { sxStage('EMBED_OK_W'); return wj.embed; }
-    sxStage((SX_STAGE ? SX_STAGE + '|' : '') + 'WAJAX:' + String((wj && wj.error) || ('HTTP_' + wr.status)).slice(0, 20));
-  } catch (e) { sxStage((SX_STAGE ? SX_STAGE + '|' : '') + 'WAJAX_EXC'); }
-  return '';
+  // 2026-12-15: 删 Worker /ajax 回落——机房出口被站方 403 已坐实，
+  // 每条线白等 12 秒，四线串行必超 App 点播时限（转圈主因之一）
+  return { embed: '', next_pt: '', next_pk: '', error: 'EXC' };
 }
 
 // 诊断阶段标记（2026-12-03）：ajax 各步结果记入 SX_STAGE，detail 探针写进 remarks 供真机截图定位。
@@ -759,68 +757,38 @@ let SX_STAGE = '';
 const SX_EMBED_CACHE = new Map();
 function sxStage(x) { SX_STAGE = x; }
 
-// 用已有详情页 html+cookie 发一次 ajax（探针与 ajaxEmbed 共用，省一次取页）
-async function ajaxWithHtml(html, cookie, durl, epName) {
-  let origin = '';
-  try { origin = new URL(durl).origin; } catch (e) { return ''; }
-  if (!html) { sxStage('NO_HTML'); return ''; }
-  const { pt, pk } = tokensOf(html);
-  const { filmId, episodes } = extractPlayerInfo(html);
-  if (!pt) { sxStage('NO_PT'); return ''; }
-  if (!filmId) { sxStage('NO_FILM'); return ''; }
-  if (!episodes.length) { sxStage('NO_EP'); return ''; }
-  let ep = null;
-  if (epName && epName !== '0') {
-    ep = episodes.find((x) => t(x.name).toUpperCase() === String(epName).toUpperCase()) || null;
-  }
-  if (!ep) ep = episodes[0];
-  if (!ep) return '';
-  const em = await postAjaxPlayer(origin, filmId, ep.episode, pt, pk, cookie, durl);
-  if (em) { SX_EMBED_CACHE.set(durl + '@' + ep.name, { embed: em, ts: Date.now() }); return em; }
-  return '';
+// 2026-12-15 会话缓存：详情页 html/cookie/pt/pk/filmId/线路一次取齐存下，
+// 每条线 ajax 后用 next_pt/next_pk 轮换更新；点播不再逐线重取详情+暖会话。
+const SX_SESS_CACHE = new Map();
+async function getSession(durl, force) {
+  const hit = SX_SESS_CACHE.get(durl);
+  if (!force && hit && Date.now() - hit.ts < 10 * 60 * 1000 && hit.pt) return hit;
+  const det = await fetchDetailDirect(durl);
+  if (!det.html) return null;
+  const { pt, pk } = tokensOf(det.html);
+  const { filmId, episodes } = extractPlayerInfo(det.html);
+  const sess = { html: det.html, cookie: det.cookie, origin: det.origin || 'https://sextb.xyz', pt, pk, filmId, episodes, ts: Date.now() };
+  SX_SESS_CACHE.set(durl, sess);
+  if (SX_SESS_CACHE.size > 50) SX_SESS_CACHE.delete(SX_SESS_CACHE.keys().next().value);
+  return sess;
 }
-
-// v12（2026-11-23）：设备侧 ajax 为主（见上注）；Worker /ajax 仅作回落。
 async function ajaxEmbed(durl, epName) {
-  let origin = '';
-  try { origin = new URL(durl).origin; } catch (e) { return ''; }
   for (let round = 0; round < 2; round++) {
-    // 直取详情页 + Cookie（同会话）；直取失败回落 getHtml（jina，无 Cookie）
-    let html = '';
-    let cookie = '';
-    const det = await fetchDetailDirect(durl);
-    if (det.html) { html = det.html; cookie = det.cookie; if (det.origin) origin = det.origin; }
-    else {
-      html = await getHtml(durl);
-      // 不再暖会话取 cookie 配这页的 pt：pt 与会话同绑，错会话 cookie
-      // 必 E_SID 还烧掉 pt。不显式带 Cookie，让 App jar 自己带同会话。
-    }
-    if (!html) { sxStage('NO_HTML'); return ''; }
-    const { pt, pk } = tokensOf(html);
-    const { filmId, episodes } = extractPlayerInfo(html);
-    if (!pt) { sxStage('NO_PT'); return ''; }
-    if (!filmId) { sxStage('NO_FILM'); return ''; }
-    if (!episodes.length) { sxStage('NO_EP'); return ''; }
+    const sess = await getSession(durl, round > 0);
+    if (!sess || !sess.html) { sxStage('NO_HTML'); return ''; }
+    if (!sess.pt) { sxStage('NO_PT'); return ''; }
+    if (!sess.filmId) { sxStage('NO_FILM'); return ''; }
+    if (!sess.episodes.length) { sxStage('NO_EP'); return ''; }
     let ep = null;
-    if (epName && epName !== '0') {
-      ep = episodes.find((x) => t(x.name).toUpperCase() === String(epName).toUpperCase()) || null;
-    }
-    if (!ep) ep = episodes[0];
+    if (epName && epName !== '0') ep = sess.episodes.find((x) => t(x.name).toUpperCase() === String(epName).toUpperCase()) || null;
+    if (!ep) ep = sess.episodes[0];
     if (!ep) return '';
-    // 主：设备侧 POST。filmId 必须是页面级的视频 id（extractPlayerInfo 返回的 filmId），
-    // 绝不能是按钮的 data-source（那是线路编号；发错站方直接拒，见 extractPlayerInfo 注）。
-    const em = await postAjaxPlayer(origin, filmId, ep.episode, pt, pk, cookie, durl);
-    if (em) { SX_EMBED_CACHE.set(durl + '@' + ep.name, { embed: em, ts: Date.now() }); return em; }
-    // 回落：Worker /ajax（站方 403 封 CF，基本已死，留作兜底）
-    const u = SEXTB_WORKER + '/ajax?o=' + encodeURIComponent(origin)
-      + '&filmId=' + encodeURIComponent(filmId)
-      + '&episode=' + encodeURIComponent(ep.episode)
-      + '&pt=' + encodeURIComponent(pt) + '&pk=' + encodeURIComponent(pk);
-    try {
-      const { data, status } = await req.get(u, { headers: { 'User-Agent': UA, 'Accept': 'application/json' }, timeout: 12000 });
-      const j = (typeof data === 'string') ? JSON.parse(data) : data;
-      if (status === 200 && j && j.ok && j.embed) return j.embed;
-    } catch (e) { /* 下一轮换新 pt */ }
+    const rot = await postAjaxPlayer(sess.origin, sess.filmId, ep.episode, sess.pt, sess.pk, sess.cookie, durl);
+    if (rot.next_pt) { sess.pt = rot.next_pt; if (rot.next_pk) sess.pk = rot.next_pk; sess.ts = Date.now(); }
+    if (rot.embed) { SX_EMBED_CACHE.set(durl + '@' + ep.name, { embed: rot.embed, ts: Date.now() }); return rot.embed; }
+    // pt/会话失效才重取详情换新会话；其他错误（线路本身死）不重试烧时间
+    if (!/E_TOK|E_SID|E_PT/i.test(String(rot.error || SX_STAGE))) return '';
+    SX_SESS_CACHE.delete(durl);
   }
   return '';
 }
@@ -859,19 +827,15 @@ async function detail(reqIn) {
   const durl = (/^https?:\/\//.test(id) ? id : fixUrl(id)).replace('sextb.cc', 'sextb.xyz').replace('sextb.net', 'sextb.xyz');
 
   let html = '';
-  // 快速判定：单跳 4 秒直连（不暖会话、不走 jina）——撞墙立刻回兜底详情，线路秒出。
-  // 不做判定缓存：每次进详情都真实判定，站方解除验证后立刻恢复完整详情。
+  // 2026-12-15: 详情走 getSession——手动跟跳逐跳收 cookie，html/pt/cookie 同会话；
+  // 旧版快速判定裸 GET 不收 cookie，探针再重取一遍，两次会话对不上还烧 pt。
   try {
-    const qr = await req.get(durl, { headers: pageHeaders(durl), timeout: 8000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true, maxRedirects: 5 });
-    if (qr && qr.status === 200 && typeof qr.data === 'string' && qr.data.length > 5000 && !isBlockedPage(qr.data) && (qr.data.includes('btn-player') || qr.data.includes('sextb-player'))) {
-      html = qr.data;
+    const sess = await getSession(durl, false);
+    if (sess && sess.html && sess.html.length > 5000 && !isBlockedPage(sess.html) && (sess.html.includes('btn-player') || sess.html.includes('sextb-player'))) {
+      html = sess.html;
       SX_DIR = 'DIR';
-    } else {
-      SX_DIR = durl.replace(/^https?:\/\//, '').split('/')[0] + ':' + (qr ? qr.status : 0) + ':' + (qr && typeof qr.data === 'string' ? qr.data.length : 0);
-    }
-  } catch (e) {
-    SX_DIR = 'EXC';
-  }
+    } else SX_DIR = 'NOSESS';
+  } catch (e) { SX_DIR = 'EXC'; }
   if (!html) {
     // 取不到详情 HTML（直连挑战页 + jina 挑战页）：立即回兜底详情，播放走 WebView 嗅探
     const slugM = durl.match(/\/([^/]+)\/?$/);
@@ -914,20 +878,23 @@ async function detail(reqIn) {
 
   // 诊断探针：走 ajaxEmbed 同会话配对（串行取页+POST，最多两轮），嵌页缓存供 play 复用；
   // 不探 XFS（详情瞬间请求太密会打挂用户 VPN）。备注带 html 来源与阶段。
+  // 2026-12-15: 逐线探全部线路（pt 轮换串行，每线一 POST），嵌页全缓存，
+  // 点哪条线都直接命中；备注带诊断（哪条线通/不通），真机确认后删。
   let probeRemark = '';
   try {
-    if (!html) throw new Error('skip-probe');
-    const firstLine = (lineEpisodes(html, durl).split('#')[0] || '').split('$')[0] || '0';
-    // 限时 8 秒：探针只为把嵌页缓存给 play，超时就先回详情、后台继续铸
-    const pem = await Promise.race([ajaxEmbed(durl, firstLine), new Promise((r) => setTimeout(() => r(''), 8000))]);
-    if (pem) {
-      let ph = '';
-      try { ph = new URL(pem).hostname; } catch (e) { /* ignore */ }
-      probeRemark = '';
-    } else {
-      probeRemark = '';
-    }
-  } catch (e) { probeRemark = ''; }
+    const lineNames = lineEpisodes(html, durl).split('#').map((x) => x.split('$')[0]).filter(Boolean);
+    const marks = [];
+    const probeAll = (async () => {
+      for (const ln of lineNames) {
+        const em = await ajaxEmbed(durl, ln);
+        let host = '';
+        try { host = em ? new URL(em).hostname : ''; } catch (e) { /* ignore */ }
+        marks.push(ln + (em ? '✓' + host : '✗' + (SX_STAGE || '')));
+      }
+    })();
+    await Promise.race([probeAll, new Promise((r) => setTimeout(r, 10000))]);
+    probeRemark = marks.join(' ');
+  } catch (e) { probeRemark = 'PROBE_EXC'; }
   const playUrl = lineEpisodes(html, durl);
   if (!playUrl) {
     // 页面无线路按钮（验证页变体）：回兜底详情，绝不回空线路（App 会判获取失败）
@@ -1452,12 +1419,38 @@ async function play(reqIn) {
   async function tryResolve(ep) {
     let embed = '';
     const cached = SX_EMBED_CACHE.get(durl + '@' + ep) || SX_EMBED_CACHE.get(durl + '@' + (hint || ''));
-    if (cached && Date.now() - cached.ts < 5 * 60 * 1000) embed = cached.embed;
+    if (cached && Date.now() - cached.ts < 10 * 60 * 1000) embed = cached.embed;
     if (!embed) embed = await ajaxEmbed(durl, ep);
     if (!embed) return null;
     return playFromEmbed(embed);
   }
 
+
+// ST（Streamtape）：javideo 已真机证通的 robotlink 拼装复现，旧版无此腿、ST 恒落嗅探转圈
+function resolveRobotlink(html) {
+  const s2 = String(html || '');
+  for (const el of ['robotlink', 'botlink', 'ideoolink']) {
+    const re = new RegExp("getElementById\\('" + el + "'\\)\\.innerHTML\\s*=\\s*'([^']*)'\\s*(?:\\+\\s*\\(\\s*'([^']*)'\\s*\\)\\s*((?:\\.substring\\(\\d+\\))*))?");
+    const m = s2.match(re);
+    if (!m) continue;
+    let out = m[1];
+    if (m[2]) {
+      let d = m[2];
+      for (const sm of m[3].matchAll(/\.substring\((\d+)\)/g)) d = d.substring(parseInt(sm[1], 10));
+      out += d;
+    }
+    out = out.replace(/^\/\//, 'https://').replace(/^\//, 'https:/');
+    if (/get_video\?/.test(out)) return out;
+  }
+  return '';
+}
+async function resolveStapeDirect(embedUrl, referer) {
+  try {
+    const r = await req.get(embedUrl, { headers: { 'User-Agent': UA, 'Referer': referer || '', 'Accept': 'text/html,*/*' }, timeout: 10000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true, maxRedirects: 5 });
+    if (r.status === 200 && typeof r.data === 'string') return resolveRobotlink(r.data);
+  } catch (e) { /* fallthrough */ }
+  return '';
+}
 
 async function playFromEmbed(embed) {
     if (isF4Host(embed)) {
@@ -1476,6 +1469,13 @@ async function playFromEmbed(embed) {
         try { eorg = new URL(embed).origin; } catch (e) { /* ignore */ }
         return subAttach({ parse: 0, url: mp4, header: { 'User-Agent': UA, 'Referer': eorg + '/' } }, subsP);
       }
+      // DD 无 pass_md5（验证墙）时别再走 XFS 解包白等，直接回嗅探行让 play 试下一条线
+      return subAttach({ parse: 1, jx: 0, url: embed, header: { 'User-Agent': UA, 'Referer': durl } }, subsP);
+    }
+    if (/streamtape\./i.test(embed)) {
+      const gv = await resolveStapeDirect(embed, durl);
+      if (gv) return subAttach({ parse: 0, url: gv, header: { 'User-Agent': UA, 'Referer': embed } }, subsP);
+      return subAttach({ parse: 1, jx: 0, url: embed, header: { 'User-Agent': UA, 'Referer': durl } }, subsP);
     }
     const direct = await resolveXfsDirect(embed, durl);
     if (direct) {
@@ -1510,7 +1510,7 @@ async function playFromEmbed(embed) {
     const lineSeq = [];
     for (const ln of [ep0, 'SW', 'F4', 'FL', 'DD', 'ST']) if (ln && !lineSeq.includes(ln)) lineSeq.push(ln);
     let sniffOut = null;
-    for (const ln of lineSeq.slice(0, 4)) {
+    for (const ln of lineSeq.slice(0, 5)) {
       const out = await tryResolve(ln);
       if (out && out.parse === 0 && out.url) return out;
       if (out && !sniffOut) sniffOut = out;
