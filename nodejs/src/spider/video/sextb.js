@@ -959,7 +959,7 @@ async function detail(reqIn) {
     vod_id: durl,
     vod_name: name || durl,
     vod_pic: fixUrl(pic),
-    vod_remarks: probeRemark,
+    vod_remarks: '',
     vod_content: name,
     vod_play_from: 'SexTB',
     vod_play_url: playUrl,
