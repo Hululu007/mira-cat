@@ -756,6 +756,13 @@ async function postAjaxPlayer(origin, filmId, episode, pt, pk, cookie, durl, av)
 let SX_STAGE = '';
 let SX_GATE = ''; let SX_GATE_TS = 0; let SX_GATE_URL = '';
 let SX_LAST = { url: '', info: '', ts: 0 }; let SX_AV_INFO = '';
+// 2026-12-15 诊断二版：每一步都记（旧版只记 ajax 失败，ajax 成功后清掉，
+// 解析/分片层转圈时详情什么诊断都没有，他截图坐实）。诊断进标题开头必看。
+function sxLast(durl, info) {
+  const prev = (SX_LAST.url === durl && Date.now() - SX_LAST.ts < 10 * 60 * 1000) ? SX_LAST.info : '';
+  const merged = prev && !prev.includes(info) ? (prev + ' ' + info) : (prev || info);
+  SX_LAST = { url: durl, info: merged.slice(-180), ts: Date.now() };
+}
 const SX_EMBED_CACHE = new Map();
 function sxStage(x) { SX_STAGE = x; }
 
@@ -850,10 +857,10 @@ async function ajaxEmbedInner(durl, epName) {
     const av = await ensureAv(sess).catch(() => '[]');
     const rot = await postAjaxPlayer(sess.origin, sess.filmId, ep.episode, sess.pt, sess.pk, sess.cookie, durl, av);
     if (rot.next_pt) { sess.pt = rot.next_pt; if (rot.next_pk) sess.pk = rot.next_pk; sess.ts = Date.now(); }
-    if (rot.embed) { if (SX_LAST.url === durl) SX_LAST = { url: '', info: '', ts: 0 }; SX_EMBED_CACHE.set(durl + '@' + ep.name, { embed: rot.embed, ts: Date.now() }); return rot.embed; }
+    if (rot.embed) { sxLast(durl, ep.name + ':EMBED_OK av' + (SX_AV_INFO || '?')); SX_EMBED_CACHE.set(durl + '@' + ep.name, { embed: rot.embed, ts: Date.now() }); return rot.embed; }
     // pt/会话失效才重取详情换新会话；其他错误（线路本身死）不重试烧时间
-    if (/E_ADBLOCK|E_HUMAN/i.test(String(rot.error || ''))) { SX_GATE = String(rot.error); SX_GATE_TS = Date.now(); SX_GATE_URL = durl; SX_LAST = { url: durl, info: String(rot.error) + ' av' + (SX_AV_INFO || '?'), ts: Date.now() }; return ''; }
-    if (!/E_TOK|E_SID|E_PT/i.test(String(rot.error || SX_STAGE))) { SX_LAST = { url: durl, info: String(rot.error || SX_STAGE || 'NO_EMBED') + ' av' + (SX_AV_INFO || '?'), ts: Date.now() }; return ''; } // 其他错误重取会话也没用
+    if (/E_ADBLOCK|E_HUMAN/i.test(String(rot.error || ''))) { SX_GATE = String(rot.error); SX_GATE_TS = Date.now(); SX_GATE_URL = durl; sxLast(durl, ep.name + ':' + String(rot.error) + ' av' + (SX_AV_INFO || '?')); return ''; }
+    if (!/E_TOK|E_SID|E_PT/i.test(String(rot.error || SX_STAGE))) { sxLast(durl, ep.name + ':' + String(rot.error || SX_STAGE || 'NO_EMBED') + ' av' + (SX_AV_INFO || '?')); return ''; } // 其他错误重取会话也没用
     SX_SESS_CACHE.delete(durl);
   }
   return '';
@@ -907,11 +914,12 @@ async function detail(reqIn) {
     const slugM = durl.match(/\/([^/]+)\/?$/);
     // 乱码 slug 标题用列表存下的真番号（显示与字幕都靠它），没有才回 slug 大写
     const code = SX_CODE_CACHE.get(durl) || (slugM ? slugM[1].toUpperCase() : durl);
+    const diag0 = (Date.now() - SX_LAST.ts < 10 * 60 * 1000) ? SX_LAST.info : '';
     const vod = {
       vod_id: durl,
-      vod_name: code,
+      vod_name: (diag0 ? ('[诊断:' + diag0 + '] ') : '') + code,
       vod_pic: '',
-      vod_remarks: '',
+      vod_remarks: diag0 ? ('诊断:' + diag0) : '',
       vod_content: code,
       vod_play_from: 'SexTB',
       // 线路行保留：点开进站内播放页，在页内选 SW/F4/FL/DD/ST（详情 HTML 被验证墙挡，模块读不到）
@@ -954,7 +962,7 @@ async function detail(reqIn) {
   // 2026-12-15 诊断版：详情打开即后台预热广告证明（不阻塞详情），点播时多半已缓存；
   // 旧版点播才现取四条广告脚本（12秒×2轮），手机慢时 ajax 还没发 App 已超时转圈。
   try { const s0 = SX_SESS_CACHE.get(durl); if (s0) ensureAv(s0).catch(() => {}); } catch (e) {}
-  const diag = (SX_LAST.url === durl && Date.now() - SX_LAST.ts < 10 * 60 * 1000) ? SX_LAST.info : '';
+  const diag = (Date.now() - SX_LAST.ts < 10 * 60 * 1000) ? SX_LAST.info : ''; // 不限 durl：历史/列表 id 形式可能不同，诊断临时版宁可多显
   const playUrl = lineEpisodes(html, durl, diag);
   if (!playUrl) {
     // 页面无线路按钮（验证页变体）：回兜底详情，绝不回空线路（App 会判获取失败）
@@ -975,7 +983,7 @@ async function detail(reqIn) {
   }
   const vod = {
     vod_id: durl,
-    vod_name: name || durl,
+    vod_name: (diag ? ('[诊断:' + diag + '] ') : '') + (name || durl),
     vod_pic: fixUrl(pic),
     vod_remarks: diag ? ('诊断:' + diag) : '',
     vod_content: (diag ? ('诊断:' + diag + ' ') : '') + (name || ''),
@@ -1700,6 +1708,7 @@ async function playFromEmbed(embed) {
     if (!lineSeq.length) lineSeq.push(ep0);
     let sniffOut = null;
     let fallbackOut = null;
+    const playStart = Date.now(); // 总预算：逐线深探串行无上限时 App 先超时=所有内容转圈，fallback 永远回不去
     for (let round = 0; round < 2; round++) {
       if (round > 0) { // 全线未验通：嵌页可能过期，清缓存重铸再逐线深验一轮
         for (const k of Array.from(SX_EMBED_CACHE.keys())) if (k.startsWith(durl + '@')) SX_EMBED_CACHE.delete(k);
@@ -1707,10 +1716,23 @@ async function playFromEmbed(embed) {
       }
       for (const ln of lineSeq) {
         if (SX_GATE && SX_GATE_URL === durl && Date.now() - SX_GATE_TS < 60 * 1000) break; // E_ADBLOCK/E_HUMAN：其余线同判，逐线重试只烧额度
-        const out = await tryResolve(ln);
-        if (out && out.parse === 0 && out.url && out._verified === true) { delete out._verified; return out; }
-        if (out && out.parse === 0 && out.url && !fallbackOut) fallbackOut = out;
-        if (out && !sniffOut) sniffOut = out;
+        // 单线封顶 14 秒：一条线深探（嵌页+播单+变体+密钥+分片）慢时不拖死整部
+        const out = await Promise.race([
+          tryResolve(ln).catch(() => null),
+          new Promise((r) => setTimeout(() => r('__TIMEOUT__'), 14000)),
+        ]);
+        if (out === '__TIMEOUT__') { sxLast(durl, ln + ':TIMEOUT14s'); }
+        else {
+          let host = '';
+          try { host = out && out.url ? new URL(out.url).hostname : ''; } catch (e) { host = 'local'; }
+          sxLast(durl, ln + ':' + (!out ? 'NO_OUT' : out._verified ? 'VERIFIED' : out.parse === 0 && out.url ? 'UNVERIFIED' : 'SNIFF') + (host ? '@' + host : ''));
+          if (out && out.parse === 0 && out.url && out._verified === true) { delete out._verified; return out; }
+          if (out && out.parse === 0 && out.url && !fallbackOut) fallbackOut = out;
+          if (out && !sniffOut) sniffOut = out;
+        }
+        // 已有可播兜底且已等超 12 秒：立刻回兜底，不再逐线深探拖到 App 超时
+        if (fallbackOut && Date.now() - playStart > 12000) break;
+        if (!fallbackOut && sniffOut && Date.now() - playStart > 20000) break;
       }
       // 已有未验通兜底线就不再整轮重铸重探（旧版两轮全线深探，
       // 死线越多等越久，App 先超时转圈）；无兜底才清缓存重铸一轮。
@@ -1722,6 +1744,7 @@ async function playFromEmbed(embed) {
   // CF JS 验证墙兜底：WebView 嗅探详情页——真浏览器过验证后页内自动加载默认线嵌页，
   // 嗅探规则同时认媒体地址与嵌页 host；嗅到嵌页就设备侧直解（F4/DD/SW 解析腿都在），
   // 嗅到媒体地址直接播。站内播放页（parse:1）在本 App 会被直接判加载失败，不再用。
+  sxLast(durl, 'ALL_LINES_DONE');
   if (SX_GATE && SX_GATE_URL === durl && Date.now() - SX_GATE_TS < 60 * 1000) return { parse: 0, url: '' };
   try {
     const sniffer = await reqIn.server.messageToDart({
