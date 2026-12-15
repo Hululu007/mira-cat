@@ -590,18 +590,17 @@ function cookieOf(headers) {
     if (Array.isArray(raw)) raw = raw.join(', ');
     if (typeof raw !== 'string' || !raw) return '';
     const attrs = { expires: 1, path: 1, domain: 1, 'max-age': 1, samesite: 1, secure: 1, httponly: 1 };
-    const pairs = [];
-    const seen = {};
+    // 2026-12-16 诊断四版：同名 cookie 后到为准。站方一响应里可能先下旧
+    // PHPSESSID 再轮换新值，旧版 seen 保留第一个，拿旧会话配新 pt 必 E_SID。
+    const jar = {};
     const re = /([A-Za-z0-9_-]+)=([^;,]+)/g;
     let m;
     while ((m = re.exec(raw)) !== null) {
       const name = m[1];
       if (attrs[name.toLowerCase()]) continue;
-      if (seen[name]) continue;
-      seen[name] = 1;
-      pairs.push(name + '=' + m[2]);
+      jar[name] = m[2];
     }
-    return pairs.join('; ');
+    return Object.keys(jar).map((k) => k + '=' + jar[k]).join('; ');
   } catch (e) { return ''; }
 }
 
@@ -732,7 +731,7 @@ async function postAjaxPlayer(origin, filmId, episode, pt, pk, cookie, durl, av)
   if (cookie) headers['Cookie'] = cookie;
   // 通道1: req.post（不抛状态码异常，原文判定）
   try {
-    const r = await req.post(origin + '/ajax/player', body, { headers, timeout: 12000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+    const r = await req.post(origin + '/ajax/player', body, { headers, timeout: 8000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
     const raw = typeof r.data === 'string' ? r.data : JSON.stringify(r.data || '');
     let j = null;
     try { j = raw ? JSON.parse(raw) : null; } catch (e) { j = null; }
@@ -792,7 +791,7 @@ async function ensureAv(sess) {
   // 常缺一条，av 名单不全被站方判拦截（没证明一天只放 2 部，正对上播几部后
   // 全转圈）。改：完整取到一次后全局缓存 30 分钟复用；12 秒超时；缺的重试
   // 一次；不完整不进全局缓存（下部再取），本部仍发已取到的名单。
-  if (SX_AV_CACHE.av && Date.now() - SX_AV_CACHE.ts < 30 * 60 * 1000) { sess.av = SX_AV_CACHE.av; return sess.av; }
+  if (SX_AV_CACHE.av && Date.now() - SX_AV_CACHE.ts < 30 * 60 * 1000) { sess.av = SX_AV_CACHE.av; try { const n = JSON.parse(sess.av).length; SX_AV_INFO = n + '/' + n; } catch (e) {} return sess.av; }
   if (SX_AV_PROMISE) { const v = await SX_AV_PROMISE.catch(() => ''); if (v) { sess.av = v; return v; } }
   const work = ensureAvInner(sess);
   SX_AV_PROMISE = work;
@@ -830,13 +829,25 @@ async function getSession(durl, force) {
   return sess;
 }
 const SX_AJAX_LOCK = new Map();
-async function ajaxEmbed(durl, epName) {
-  const prev = SX_AJAX_LOCK.get(durl) || Promise.resolve();
-  let release;
-  const mine = new Promise((r) => { release = r; });
-  SX_AJAX_LOCK.set(durl, prev.then(() => mine));
-  await prev.catch(() => {});
-  try { return await ajaxEmbedInner(durl, epName); } finally { release(); }
+const SX_AJAX_INFLIGHT = new Map();
+function ajaxEmbed(durl, epName) {
+  // 2026-12-16 诊断四版：同片同线在途共用一趟。旧版详情探针 9 秒竞速弃跑后
+  // 后台 ajax 还占着锁，点播再排队发第二趟 ajax——烧额度、等锁超时、全 NO_OUT。
+  // 现在点播直接接上探针那趟的结果，不重发。
+  const key = durl + '@' + String(epName || '').toUpperCase();
+  const flying = SX_AJAX_INFLIGHT.get(key);
+  if (flying) return flying;
+  const work = (async () => {
+    const prev = SX_AJAX_LOCK.get(durl) || Promise.resolve();
+    let release;
+    const mine = new Promise((r) => { release = r; });
+    SX_AJAX_LOCK.set(durl, prev.then(() => mine));
+    await prev.catch(() => {});
+    try { return await ajaxEmbedInner(durl, epName); } finally { release(); }
+  })();
+  SX_AJAX_INFLIGHT.set(key, work);
+  work.catch(() => {}).finally(() => { if (SX_AJAX_INFLIGHT.get(key) === work) SX_AJAX_INFLIGHT.delete(key); });
+  return work;
 }
 async function ajaxEmbedInner(durl, epName) {
   for (let round = 0; round < 2; round++) {
@@ -915,7 +926,7 @@ async function detail(reqIn) {
     const slugM = durl.match(/\/([^/]+)\/?$/);
     // 乱码 slug 标题用列表存下的真番号（显示与字幕都靠它），没有才回 slug 大写
     const code = SX_CODE_CACHE.get(durl) || (slugM ? slugM[1].toUpperCase() : durl);
-    const diag0 = (Date.now() - SX_LAST.ts < 10 * 60 * 1000) ? SX_LAST.info : '';
+    const diag0 = (SX_LAST.url === durl && Date.now() - SX_LAST.ts < 10 * 60 * 1000) ? SX_LAST.info : '';
     const vod = {
       vod_id: durl,
       vod_name: (diag0 ? ('[诊断:' + diag0 + '] ') : '') + code,
@@ -975,8 +986,8 @@ async function detail(reqIn) {
       await Promise.race([ajaxEmbed(durl, firstLine).catch(() => ''), new Promise((r) => setTimeout(r, 9000))]);
     }
   } catch (e) {}
-  const diag = (Date.now() - SX_LAST.ts < 10 * 60 * 1000) ? SX_LAST.info : ''; // 不限 durl：历史/列表 id 形式可能不同，诊断临时版宁可多显
-  const playUrl = lineEpisodes(html, durl, diag);
+  const diag = (SX_LAST.url === durl && Date.now() - SX_LAST.ts < 10 * 60 * 1000) ? SX_LAST.info : ''; // 2026-12-16 四版：诊断只显本片，旧版不限 durl 会把上一部诊断串到这部（截图 DD 残留）
+  const playUrl = lineEpisodes(html, durl); // 线路名不带诊断，诊断只进标题/备注/简介
   if (!playUrl) {
     // 页面无线路按钮（验证页变体）：回兜底详情，绝不回空线路（App 会判获取失败）
     const slugM2 = durl.match(/\/([^/]+)\/?$/);
@@ -1721,6 +1732,7 @@ async function playFromEmbed(embed) {
     if (!lineSeq.length) lineSeq.push(ep0);
     let sniffOut = null;
     let fallbackOut = null;
+    let lineTimedOut = false;
     const playStart = Date.now(); // 总预算：逐线深探串行无上限时 App 先超时=所有内容转圈，fallback 永远回不去
     for (let round = 0; round < 2; round++) {
       if (round > 0) { // 全线未验通：嵌页可能过期，清缓存重铸再逐线深验一轮
@@ -1734,7 +1746,12 @@ async function playFromEmbed(embed) {
           tryResolve(ln).catch(() => null),
           new Promise((r) => setTimeout(() => r('__TIMEOUT__'), 14000)),
         ]);
-        if (out === '__TIMEOUT__') { sxLast(durl, ln + ':TIMEOUT14s'); }
+        if (out === '__TIMEOUT__') {
+          sxLast(durl, ln + ':TIMEOUT14s'); lineTimedOut = true;
+          // 2026-12-16 四版：竞速超时不等于后台停了，它还占着 ajax 锁；
+          // 再试下一条只会排队等锁、逐条 NO_OUT。停在这里回已有兜底/嗅探。
+          break;
+        }
         else {
           let host = '';
           try { host = out && out.url ? new URL(out.url).hostname : ''; } catch (e) { host = 'local'; }
@@ -1749,7 +1766,7 @@ async function playFromEmbed(embed) {
       }
       // 已有未验通兜底线就不再整轮重铸重探（旧版两轮全线深探，
       // 死线越多等越久，App 先超时转圈）；无兜底才清缓存重铸一轮。
-      if (fallbackOut) break;
+      if (fallbackOut || lineTimedOut) break;
     }
     if (fallbackOut) { delete fallbackOut._verified; return fallbackOut; }
     if (sniffOut) return sniffOut;
