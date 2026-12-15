@@ -841,16 +841,16 @@ async function ajaxEmbed(durl, epName) {
 async function ajaxEmbedInner(durl, epName) {
   for (let round = 0; round < 2; round++) {
     const sess = await getSession(durl, round > 0);
-    if (!sess || !sess.html) { sxStage('NO_HTML'); return ''; }
-    if (!sess.pt) { sxStage('NO_PT'); return ''; }
-    if (!sess.filmId) { sxStage('NO_FILM'); return ''; }
-    if (!sess.episodes.length) { sxStage('NO_EP'); return ''; }
+    if (!sess || !sess.html) { sxStage('NO_HTML'); sxLast(durl, (epName || '?') + ':NO_HTML'); return ''; }
+    if (!sess.pt) { sxStage('NO_PT'); sxLast(durl, (epName || '?') + ':NO_PT ck' + (sess.cookie ? '1' : '0')); return ''; }
+    if (!sess.filmId) { sxStage('NO_FILM'); sxLast(durl, (epName || '?') + ':NO_FILM'); return ''; }
+    if (!sess.episodes.length) { sxStage('NO_EP'); sxLast(durl, (epName || '?') + ':NO_EP'); return ''; }
     let ep = null;
     if (epName && epName !== '0' && epName !== '正片') {
       ep = sess.episodes.find((x) => t(x.name).toUpperCase() === String(epName).toUpperCase()) || null;
       // 2026-12-15: 本片没有这条线就直说没有。旧版回落第一条线，
       // 自动落线时会把死线重复试一遍（如 blk-662 无 F4 却又试 SW）。
-      if (!ep) return '';
+      if (!ep) { sxLast(durl, epName + ':NO_LINE[' + sess.episodes.map((x) => x.name).join(',') + ']'); return ''; }
     }
     if (!ep) ep = sess.episodes[0];
     if (!ep) return '';
@@ -862,6 +862,7 @@ async function ajaxEmbedInner(durl, epName) {
     if (/E_ADBLOCK|E_HUMAN/i.test(String(rot.error || ''))) { SX_GATE = String(rot.error); SX_GATE_TS = Date.now(); SX_GATE_URL = durl; sxLast(durl, ep.name + ':' + String(rot.error) + ' av' + (SX_AV_INFO || '?')); return ''; }
     if (!/E_TOK|E_SID|E_PT/i.test(String(rot.error || SX_STAGE))) { sxLast(durl, ep.name + ':' + String(rot.error || SX_STAGE || 'NO_EMBED') + ' av' + (SX_AV_INFO || '?')); return ''; } // 其他错误重取会话也没用
     SX_SESS_CACHE.delete(durl);
+    if (round === 1) sxLast(durl, ep.name + ':' + String(rot.error || SX_STAGE || 'TOKFAIL') + 'x2 av' + (SX_AV_INFO || '?') + ' ck' + (sess.cookie ? '1' : '0'));
   }
   return '';
 }
@@ -962,6 +963,18 @@ async function detail(reqIn) {
   // 2026-12-15 诊断版：详情打开即后台预热广告证明（不阻塞详情），点播时多半已缓存；
   // 旧版点播才现取四条广告脚本（12秒×2轮），手机慢时 ajax 还没发 App 已超时转圈。
   try { const s0 = SX_SESS_CACHE.get(durl); if (s0) ensureAv(s0).catch(() => {}); } catch (e) {}
+  // 2026-12-16 诊断三版+修法：他截图 SW/F4/FL/DD 全 NO_OUT 且无拦截码——
+  // 代码里 NO_OUT 前不记诊断的只有 NO_HTML/NO_PT/NO_FILM/NO_EP/无此线/
+  // E_TOK·E_SID 两轮耗尽这几条静默路（E_ADBLOCK/E_HUMAN/HTTP 错误都会记码，
+  // 截图没有）。定版时详情逐线探针 ajax 是通的、嵌页缓存供点播；删探针后
+  // 点播现发 ajax 全灭。改回只探默认线一条（1 次 ajax，不逐线烧额度），
+  // 嵌页缓存点播直用；探失败诊断立刻进标题，不用点播才知道。封顶 9 秒。
+  try {
+    const firstLine = (lineEpisodes(html, durl).split('#')[0] || '').split('$')[0];
+    if (firstLine && firstLine !== '正片') {
+      await Promise.race([ajaxEmbed(durl, firstLine).catch(() => ''), new Promise((r) => setTimeout(r, 9000))]);
+    }
+  } catch (e) {}
   const diag = (Date.now() - SX_LAST.ts < 10 * 60 * 1000) ? SX_LAST.info : ''; // 不限 durl：历史/列表 id 形式可能不同，诊断临时版宁可多显
   const playUrl = lineEpisodes(html, durl, diag);
   if (!playUrl) {
