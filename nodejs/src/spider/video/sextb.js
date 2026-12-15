@@ -755,6 +755,7 @@ async function postAjaxPlayer(origin, filmId, episode, pt, pk, cookie, durl, av)
 // 诊断阶段标记（2026-12-03）：ajax 各步结果记入 SX_STAGE，detail 探针写进 remarks 供真机截图定位。
 let SX_STAGE = '';
 let SX_GATE = ''; let SX_GATE_TS = 0; let SX_GATE_URL = '';
+let SX_LAST = { url: '', info: '', ts: 0 }; let SX_AV_INFO = '';
 const SX_EMBED_CACHE = new Map();
 function sxStage(x) { SX_STAGE = x; }
 
@@ -776,7 +777,7 @@ function adSrcsOf(html, origin) {
   }
   return out.slice(0, 10);
 }
-let SX_AV_CACHE = { av: '', ts: 0 };
+let SX_AV_CACHE = { av: '', ts: 0 }; let SX_AV_PROMISE = null;
 async function ensureAv(sess) {
   if (sess.av) return sess.av;
   // 2026-12-15 二修：广告脚本全站同一套（实测 mfyd-130-rm/sw-407-rm/dldss-580-rm
@@ -785,21 +786,27 @@ async function ensureAv(sess) {
   // 全转圈）。改：完整取到一次后全局缓存 30 分钟复用；12 秒超时；缺的重试
   // 一次；不完整不进全局缓存（下部再取），本部仍发已取到的名单。
   if (SX_AV_CACHE.av && Date.now() - SX_AV_CACHE.ts < 30 * 60 * 1000) { sess.av = SX_AV_CACHE.av; return sess.av; }
+  if (SX_AV_PROMISE) { const v = await SX_AV_PROMISE.catch(() => ''); if (v) { sess.av = v; return v; } }
+  const work = ensureAvInner(sess);
+  SX_AV_PROMISE = work;
+  try { return await work; } finally { if (SX_AV_PROMISE === work) SX_AV_PROMISE = null; }
+}
+async function ensureAvInner(sess) {
   const srcs = adSrcsOf(sess.html, sess.origin);
-  const fetchOne = async (u) => {
+  const fetchOne = async (u, ms) => {
     try {
-      const r = await req.get(u, { headers: { 'User-Agent': UA, 'Referer': sess.origin + '/' }, timeout: 12000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true, maxRedirects: 5 });
+      const r = await req.get(u, { headers: { 'User-Agent': UA, 'Referer': sess.origin + '/' }, timeout: ms || 4000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true, maxRedirects: 5 });
       return (r.status && r.status < 400) ? u : '';
     } catch (e) { return ''; }
   };
-  let got = await Promise.all(srcs.map(fetchOne));
+  let got = await Promise.all(srcs.map((u) => fetchOne(u, 4000)));
   const missing = srcs.filter((u, i) => !got[i]);
   if (missing.length) {
-    const retry = await Promise.all(missing.map(fetchOne));
+    const retry = await Promise.all(missing.map((u) => fetchOne(u, 3000)));
     got = srcs.map((u, i) => got[i] || retry[missing.indexOf(u)] || '');
   }
   const list = got.filter(Boolean);
-  sess.av = JSON.stringify(list);
+  sess.av = JSON.stringify(list); SX_AV_INFO = list.length + '/' + srcs.length;
   if (srcs.length && list.length === srcs.length) SX_AV_CACHE = { av: sess.av, ts: Date.now() };
   return sess.av;
 }
@@ -843,10 +850,10 @@ async function ajaxEmbedInner(durl, epName) {
     const av = await ensureAv(sess).catch(() => '[]');
     const rot = await postAjaxPlayer(sess.origin, sess.filmId, ep.episode, sess.pt, sess.pk, sess.cookie, durl, av);
     if (rot.next_pt) { sess.pt = rot.next_pt; if (rot.next_pk) sess.pk = rot.next_pk; sess.ts = Date.now(); }
-    if (rot.embed) { SX_EMBED_CACHE.set(durl + '@' + ep.name, { embed: rot.embed, ts: Date.now() }); return rot.embed; }
+    if (rot.embed) { if (SX_LAST.url === durl) SX_LAST = { url: '', info: '', ts: 0 }; SX_EMBED_CACHE.set(durl + '@' + ep.name, { embed: rot.embed, ts: Date.now() }); return rot.embed; }
     // pt/会话失效才重取详情换新会话；其他错误（线路本身死）不重试烧时间
-    if (/E_ADBLOCK|E_HUMAN/i.test(String(rot.error || ''))) { SX_GATE = String(rot.error); SX_GATE_TS = Date.now(); SX_GATE_URL = durl; return ''; }
-    if (!/E_TOK|E_SID|E_PT/i.test(String(rot.error || SX_STAGE))) return ''; // 其他错误重取会话也没用
+    if (/E_ADBLOCK|E_HUMAN/i.test(String(rot.error || ''))) { SX_GATE = String(rot.error); SX_GATE_TS = Date.now(); SX_GATE_URL = durl; SX_LAST = { url: durl, info: String(rot.error) + ' av' + (SX_AV_INFO || '?'), ts: Date.now() }; return ''; }
+    if (!/E_TOK|E_SID|E_PT/i.test(String(rot.error || SX_STAGE))) { SX_LAST = { url: durl, info: String(rot.error || SX_STAGE || 'NO_EMBED') + ' av' + (SX_AV_INFO || '?'), ts: Date.now() }; return ''; } // 其他错误重取会话也没用
     SX_SESS_CACHE.delete(durl);
   }
   return '';
@@ -862,7 +869,7 @@ function isF4HostSafe(u) {
   try { host = new URL(u).hostname; } catch (e) { /* ignore */ }
   return /f4scdn\.com|f4jav\.xyz|f4splay\.vip|f4stream\.com/i.test(host || '');
 }
-function lineEpisodes(html, durl) {
+function lineEpisodes(html, durl, diag) {
   const { episodes } = extractPlayerInfo(html);
   const ORDER = { SW: 0, F4: 1, FL: 2, DD: 3, ST: 4, PP: 5, US: 6, PM: 7 };
   const seen = new Set();
@@ -875,7 +882,7 @@ function lineEpisodes(html, durl) {
   }
   names.sort((a, b) => (ORDER[a] ?? 90) - (ORDER[b] ?? 90));
   if (!names.length) return `正片$${durl}`;
-  return names.map(nm => `${nm}$${durl}@${nm}`).join('#');
+  return names.map(nm => `${diag ? nm + '·' + diag : nm}$${durl}@${nm}`).join('#');
 }
 
 
@@ -944,7 +951,11 @@ async function detail(reqIn) {
   // /js/sextb.js 明说同 IP 开多部会触发 E_HUMAN 人机验证（ts Turnstile，
   // 正常为空、绝不伪造），探针正是把额度烧掉的主因。详情只出线路行，
   // 点播时逐线现解、验通即停（play 原逻辑不变）。
-  const playUrl = lineEpisodes(html, durl);
+  // 2026-12-15 诊断版：详情打开即后台预热广告证明（不阻塞详情），点播时多半已缓存；
+  // 旧版点播才现取四条广告脚本（12秒×2轮），手机慢时 ajax 还没发 App 已超时转圈。
+  try { const s0 = SX_SESS_CACHE.get(durl); if (s0) ensureAv(s0).catch(() => {}); } catch (e) {}
+  const diag = (SX_LAST.url === durl && Date.now() - SX_LAST.ts < 10 * 60 * 1000) ? SX_LAST.info : '';
+  const playUrl = lineEpisodes(html, durl, diag);
   if (!playUrl) {
     // 页面无线路按钮（验证页变体）：回兜底详情，绝不回空线路（App 会判获取失败）
     const slugM2 = durl.match(/\/([^/]+)\/?$/);
@@ -966,8 +977,8 @@ async function detail(reqIn) {
     vod_id: durl,
     vod_name: name || durl,
     vod_pic: fixUrl(pic),
-    vod_remarks: (SX_GATE && Date.now() - SX_GATE_TS < 10 * 60 * 1000) ? ('站方拦截:' + SX_GATE + '，稍后再试') : '',
-    vod_content: name,
+    vod_remarks: diag ? ('诊断:' + diag) : '',
+    vod_content: (diag ? ('诊断:' + diag + ' ') : '') + (name || ''),
     vod_play_from: 'SexTB',
     vod_play_url: playUrl,
   };
