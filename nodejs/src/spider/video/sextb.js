@@ -754,6 +754,7 @@ async function postAjaxPlayer(origin, filmId, episode, pt, pk, cookie, durl, av)
 
 // 诊断阶段标记（2026-12-03）：ajax 各步结果记入 SX_STAGE，detail 探针写进 remarks 供真机截图定位。
 let SX_STAGE = '';
+let SX_GATE = ''; let SX_GATE_TS = 0; let SX_GATE_URL = '';
 const SX_EMBED_CACHE = new Map();
 function sxStage(x) { SX_STAGE = x; }
 
@@ -775,16 +776,31 @@ function adSrcsOf(html, origin) {
   }
   return out.slice(0, 10);
 }
+let SX_AV_CACHE = { av: '', ts: 0 };
 async function ensureAv(sess) {
   if (sess.av) return sess.av;
+  // 2026-12-15 二修：广告脚本全站同一套（实测 mfyd-130-rm/sw-407-rm/dldss-580-rm
+  // 四条 src 完全相同，合计约 700KB）。旧版每部详情 4 秒超时重取四条，手机上
+  // 常缺一条，av 名单不全被站方判拦截（没证明一天只放 2 部，正对上播几部后
+  // 全转圈）。改：完整取到一次后全局缓存 30 分钟复用；12 秒超时；缺的重试
+  // 一次；不完整不进全局缓存（下部再取），本部仍发已取到的名单。
+  if (SX_AV_CACHE.av && Date.now() - SX_AV_CACHE.ts < 30 * 60 * 1000) { sess.av = SX_AV_CACHE.av; return sess.av; }
   const srcs = adSrcsOf(sess.html, sess.origin);
-  const got = await Promise.all(srcs.map(async (u) => {
+  const fetchOne = async (u) => {
     try {
-      const r = await req.get(u, { headers: { 'User-Agent': UA, 'Referer': sess.origin + '/' }, timeout: 4000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true, maxRedirects: 5 });
+      const r = await req.get(u, { headers: { 'User-Agent': UA, 'Referer': sess.origin + '/' }, timeout: 12000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true, maxRedirects: 5 });
       return (r.status && r.status < 400) ? u : '';
     } catch (e) { return ''; }
-  }));
-  sess.av = JSON.stringify(got.filter(Boolean));
+  };
+  let got = await Promise.all(srcs.map(fetchOne));
+  const missing = srcs.filter((u, i) => !got[i]);
+  if (missing.length) {
+    const retry = await Promise.all(missing.map(fetchOne));
+    got = srcs.map((u, i) => got[i] || retry[missing.indexOf(u)] || '');
+  }
+  const list = got.filter(Boolean);
+  sess.av = JSON.stringify(list);
+  if (srcs.length && list.length === srcs.length) SX_AV_CACHE = { av: sess.av, ts: Date.now() };
   return sess.av;
 }
 async function getSession(durl, force) {
@@ -829,7 +845,8 @@ async function ajaxEmbedInner(durl, epName) {
     if (rot.next_pt) { sess.pt = rot.next_pt; if (rot.next_pk) sess.pk = rot.next_pk; sess.ts = Date.now(); }
     if (rot.embed) { SX_EMBED_CACHE.set(durl + '@' + ep.name, { embed: rot.embed, ts: Date.now() }); return rot.embed; }
     // pt/会话失效才重取详情换新会话；其他错误（线路本身死）不重试烧时间
-    if (!/E_TOK|E_SID|E_PT/i.test(String(rot.error || SX_STAGE))) return ''; // E_ADBLOCK/E_HUMAN 重取会话也没用，直接回诊断
+    if (/E_ADBLOCK|E_HUMAN/i.test(String(rot.error || ''))) { SX_GATE = String(rot.error); SX_GATE_TS = Date.now(); SX_GATE_URL = durl; return ''; }
+    if (!/E_TOK|E_SID|E_PT/i.test(String(rot.error || SX_STAGE))) return ''; // 其他错误重取会话也没用
     SX_SESS_CACHE.delete(durl);
   }
   return '';
@@ -922,21 +939,11 @@ async function detail(reqIn) {
   // 不探 XFS（详情瞬间请求太密会打挂用户 VPN）。备注带 html 来源与阶段。
   // 2026-12-15: 逐线探全部线路（pt 轮换串行，每线一 POST），嵌页全缓存，
   // 点哪条线都直接命中；备注带诊断（哪条线通/不通），真机确认后删。
-  let probeRemark = '';
-  try {
-    const lineNames = lineEpisodes(html, durl).split('#').map((x) => x.split('$')[0]).filter(Boolean);
-    const marks = [];
-    const probeAll = (async () => {
-      for (const ln of lineNames) {
-        const em = await ajaxEmbed(durl, ln);
-        let host = '';
-        try { host = em ? new URL(em).hostname : ''; } catch (e) { /* ignore */ }
-        marks.push(ln + (em ? '✓' + host : '✗' + (SX_STAGE || '')));
-      }
-    })();
-    await Promise.race([probeAll, new Promise((r) => setTimeout(r, 10000))]);
-    probeRemark = marks.join(' ');
-  } catch (e) { probeRemark = 'PROBE_EXC'; }
+  // 2026-12-15 二修：详情不再逐线探针。旧版每开一部详情就对每条线发一次
+  // /ajax/player（3 线=3 次），点播再逐线试，一部最多近 9 次 ajax；站方
+  // /js/sextb.js 明说同 IP 开多部会触发 E_HUMAN 人机验证（ts Turnstile，
+  // 正常为空、绝不伪造），探针正是把额度烧掉的主因。详情只出线路行，
+  // 点播时逐线现解、验通即停（play 原逻辑不变）。
   const playUrl = lineEpisodes(html, durl);
   if (!playUrl) {
     // 页面无线路按钮（验证页变体）：回兜底详情，绝不回空线路（App 会判获取失败）
@@ -959,7 +966,7 @@ async function detail(reqIn) {
     vod_id: durl,
     vod_name: name || durl,
     vod_pic: fixUrl(pic),
-    vod_remarks: '',
+    vod_remarks: (SX_GATE && Date.now() - SX_GATE_TS < 10 * 60 * 1000) ? ('站方拦截:' + SX_GATE + '，稍后再试') : '',
     vod_content: name,
     vod_play_from: 'SexTB',
     vod_play_url: playUrl,
@@ -1688,6 +1695,7 @@ async function playFromEmbed(embed) {
         fallbackOut = null;
       }
       for (const ln of lineSeq) {
+        if (SX_GATE && SX_GATE_URL === durl && Date.now() - SX_GATE_TS < 60 * 1000) break; // E_ADBLOCK/E_HUMAN：其余线同判，逐线重试只烧额度
         const out = await tryResolve(ln);
         if (out && out.parse === 0 && out.url && out._verified === true) { delete out._verified; return out; }
         if (out && out.parse === 0 && out.url && !fallbackOut) fallbackOut = out;
@@ -1703,6 +1711,7 @@ async function playFromEmbed(embed) {
   // CF JS 验证墙兜底：WebView 嗅探详情页——真浏览器过验证后页内自动加载默认线嵌页，
   // 嗅探规则同时认媒体地址与嵌页 host；嗅到嵌页就设备侧直解（F4/DD/SW 解析腿都在），
   // 嗅到媒体地址直接播。站内播放页（parse:1）在本 App 会被直接判加载失败，不再用。
+  if (SX_GATE && SX_GATE_URL === durl && Date.now() - SX_GATE_TS < 60 * 1000) return { parse: 0, url: '' };
   try {
     const sniffer = await reqIn.server.messageToDart({
       action: 'sniff',
