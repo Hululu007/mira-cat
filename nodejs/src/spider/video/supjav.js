@@ -228,9 +228,14 @@ async function detail(reqIn) {
         const im = playPage.match(/<iframe[^>]+src="([^"]+)"/i);
         if (!im) return [];
         const embedUrl = im[1].startsWith('//') ? 'https:' + im[1] : im[1];
-        const m3u8 = await resolveUpload18(embedUrl);
-        if (!m3u8) return [];
-        return await rowsOfMaster(m3u8, embedUrl);
+        // 2026-12-17: u18 登录腿与直取腿并行（旧版详情只直取，嵌页被拦的片
+        // 详情只剩 VIP 行、点播再串行等 u18 60 秒转圈）。任一腿出档位即用。
+        const legs = await Promise.all([
+          u18Rows(embedUrl).catch(() => []),
+          resolveUpload18(embedUrl).then(async (m3u8) => m3u8 ? rowsOfMaster(m3u8, embedUrl) : []).catch(() => []),
+        ]);
+        const rows = legs[0].length ? legs[0] : legs[1];
+        return rows.map((r) => ({ name: r.name, url: playUrl + '@@' + r.name + '@@' + b64url(r.url) }));
       } catch (e) { return []; }
     }));
     for (const rows of resolved) {
@@ -241,7 +246,7 @@ async function detail(reqIn) {
         tierRows.push(label + '$' + r.url);
       }
     }
-    if (tierRows.length > 1) {
+    if (tierRows.length >= 1) {
       eps.length = 0;
       for (const tr of tierRows) eps.push(tr);
     }
@@ -298,9 +303,24 @@ function extractM3u8(html) {
   return '';
 }
 let LAST_PLAY_PAGE = '';
+// 2026-12-17 实测四部：嵌页主机按片固定，VENX-389/START-678 是
+// playrandom.click 直嵌，CAWB-040/IPZZ-977 是 upload18.org 包装；
+// 同一 slug 换 upload18.org 能拿到签名帧、换 playrandom 是直嵌。
+// 一条被拦时换另一条，不再同地址重试两遍。
+function embedVariants(embedUrl) {
+  const out = [embedUrl];
+  const m = String(embedUrl || '').match(/\/play\/index\/([^/?#]+)/);
+  if (m) {
+    for (const h of ['https://upload18.org', 'https://playrandom.click', 'https://playfree.sbs']) {
+      const u = h + '/play/index/' + m[1];
+      if (!out.includes(u)) out.push(u);
+    }
+  }
+  return out;
+}
 async function resolveUpload18(embedUrl) {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    let pageUrl = embedUrl;
+  for (const variant of embedVariants(embedUrl)) {
+    let pageUrl = variant;
     let html = await getHtml(pageUrl, SITE + '/');
     let found = extractM3u8(html);
     for (let hop = 0; hop < 3 && !found; hop++) {
@@ -436,6 +456,67 @@ async function m3u8Proxy(reqIn, reply) {
   reply.send(fixM3u8(raw, m3u8Url));
 }
 
+// u18 登录腿（site-fetch /u18）：限时 15 秒，旧版点播串行等它 60 秒，
+// 登录失效/慢时整条播放转圈等死。回真实档位行 [{name,url}]。
+async function u18Rows(embedUrl) {
+  for (const variant of embedVariants(embedUrl).slice(0, 2)) {
+    try {
+      const ur = await req.get('https://site-fetch.li768435813.workers.dev/u18?u=' + encodeURIComponent(variant), { headers: { 'User-Agent': UA }, timeout: 15000, validateStatus: () => true });
+      const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data;
+      if (!uj || !uj.ok) continue;
+      let st = uj.streams || [];
+      if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame);
+      if (st.length) return st.map((e) => ({ name: String(e.label || e.name || '正片').toUpperCase(), url: e.url })).filter((e) => e.url);
+    } catch (e) { /* 换嵌页主机再试 */ }
+  }
+  return [];
+}
+// 候选探活三态：播单 + 首分片（Range，TS 同步字 0x47 或 ftyp）。
+// ok=验通，dead=确诊死（4xx/5xx），unknown=超时等未知不误杀。
+async function probeCandidate(url) {
+  try {
+    const r = await req.get(url, { headers: { 'User-Agent': UA }, timeout: 8000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+    const text = typeof r.data === 'string' ? r.data : '';
+    if (!text.includes('#EXTM3U')) return r.status >= 400 ? 'dead' : 'unknown';
+    let seg = '';
+    for (const line of text.split('\n')) {
+      const t2 = line.trim();
+      if (t2 && !t2.startsWith('#')) { seg = t2; break; }
+    }
+    if (!seg) return 'unknown';
+    let segUrl = seg;
+    try { segUrl = new URL(seg, url).toString(); } catch (e) { /* keep */ }
+    if (/\.m3u8(\?|$)/i.test(segUrl)) return probeCandidate(segUrl);
+    const sr = await req.get(segUrl, { headers: { 'User-Agent': UA, Range: 'bytes=0-255' }, timeout: 8000, responseType: 'arraybuffer', validateStatus: () => true });
+    const buf = sr && sr.data ? Buffer.from(sr.data) : Buffer.alloc(0);
+    if ((sr.status === 200 || sr.status === 206) && buf.length >= 4 && (buf[0] === 0x47 || buf.slice(4, 8).toString() === 'ftyp')) return 'ok';
+    if (sr.status >= 400) return 'dead';
+    return 'unknown';
+  } catch (e) { return 'unknown'; }
+}
+// 候选排序：点中档位优先，其余高档在前；并行探活，验通第一，
+// 全未验通回第一个未确诊死的（不回确诊死行堵死播放）。
+async function pickCandidate(rows, wantLabel) {
+  const seen = {};
+  const cand = [];
+  for (const r of rows || []) {
+    if (!r || !r.url || seen[r.url]) continue;
+    seen[r.url] = 1;
+    cand.push(r);
+  }
+  if (!cand.length) return null;
+  const hOf = (n) => { const m = String(n || '').match(/(\d{3,4})P/i); return m ? parseInt(m[1], 10) : 0; };
+  cand.sort((a, b) => {
+    const aw = wantLabel && String(a.name).toUpperCase() === String(wantLabel).toUpperCase() ? 1 : 0;
+    const bw = wantLabel && String(b.name).toUpperCase() === String(wantLabel).toUpperCase() ? 1 : 0;
+    if (aw !== bw) return bw - aw;
+    return hOf(b.name) - hOf(a.name);
+  });
+  const states = await Promise.all(cand.slice(0, 6).map((r) => probeCandidate(r.url).catch(() => 'unknown')));
+  for (let i = 0; i < states.length; i++) if (states[i] === 'ok') return cand[i];
+  for (let i = 0; i < states.length; i++) if (states[i] !== 'dead') return cand[i];
+  return cand[0];
+}
 async function sniffM3u8(reqIn, pageUrl) {
   try {
     const server = reqIn?.server;
@@ -451,13 +532,29 @@ async function sniffM3u8(reqIn, pageUrl) {
 
 async function play(reqIn) {
   const body = reqIn?.body || {};
-  const id = subNormKey(String(body.id || ''));
+  let id = subNormKey(String(body.id || ''));
   const subsP = subSearchAll(id).catch(() => []);
+  const headers = { 'User-Agent': UA };
+  // 档位行 id: 播放页@@档位@@详情时铸的变体地址(b64)。点播现铸新地址
+  // （详情铸的可能过期/绑出口），现铸全灭才用详情存的变体兜底。
+  let wantLabel = '';
+  let storedUrl = '';
+  const atParts = id.split('@@');
+  if (atParts.length >= 2 && /\/play\/\d+\//.test(atParts[0])) {
+    id = atParts[0];
+    wantLabel = atParts[1] || '';
+    if (atParts[2]) {
+      try { storedUrl = Buffer.from(atParts[2].replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'); } catch (e) { storedUrl = ''; }
+    }
+  }
   const pm = id.match(/\/play\/(\d+)\//);
   const durl = pm ? SITE + '/' + pm[1] + '.html' : id;
-  // helvid 配方（njav 真机版）：播放头只带 iPhone UA、不带 Referer。
-  const headers = { 'User-Agent': UA };
-  if (/^https?:\/\//.test(id) && (id.indexOf('.m3u8') >= 0 || id.indexOf('/api/m3u8') >= 0 || id.indexOf('missav-hls') >= 0)) return subAttach({ parse: 0, url: id, header: headers }, subsP);
+  // 旧缓存的直链 m3u8 也走本地代理（fixM3u8 去 canary 行、补相对行），
+  // 旧版直回变体地址、播放器直拉是 IPZZ-977 1080p 行转圈的嫌疑之一。
+  if (/^https?:\/\//.test(id) && (id.indexOf('.m3u8') >= 0 || id.indexOf('/api/m3u8') >= 0 || id.indexOf('missav-hls') >= 0)) {
+    const purl = proxyM3u8Url(reqIn, id, SITE + '/');
+    return subAttach({ parse: 0, url: purl || id, header: headers }, subsP);
+  }
   try {
     let embedUrl = '';
     if (/\/play\/\d+\//.test(id)) {
@@ -466,7 +563,6 @@ async function play(reqIn) {
       if (im) embedUrl = im[1].startsWith('//') ? 'https:' + im[1] : im[1];
     }
     if (!embedUrl) {
-      // 集 id 不是播放页时回详情页取 data-link 再走一遍
       const dh = await getHtml(durl);
       const dm = dh.match(/data-link="(https?:\/\/supjav\.(?:xxx|com)\/play\/[^"]+)"/);
       if (dm) {
@@ -476,15 +572,19 @@ async function play(reqIn) {
       }
     }
     if (embedUrl) {
-      try { const ur = await req.get('https://site-fetch.li768435813.workers.dev/u18?u=' + encodeURIComponent(embedUrl), { headers, timeout: 60000, validateStatus: () => true }); const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data; if (uj && uj.ok) { let st = uj.streams || []; if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame); if (st.length) return subAttach({ parse: 0, url: st[0].url, header: headers }, subsP); } } catch (e) {}
-      const sn0 = await sniffM3u8(reqIn, embedUrl);
-      if (sn0 && sn0.url) { const p0 = proxyM3u8Url(reqIn, sn0.url, embedUrl); return subAttach({ parse: 0, url: p0 || sn0.url, header: headers }, subsP); }
-      const m3u8 = await resolveUpload18(embedUrl);
-      if (m3u8) {
-        const rows = await rowsOfMaster(m3u8, embedUrl);
-        const first = rows[0];
-        const purl = proxyM3u8Url(reqIn, first.url, embedUrl);
-        return subAttach({ parse: 0, url: purl || first.url, header: headers }, subsP);
+      // 2026-12-17: u18 登录腿与直取腿并行竞速（旧版串行先等 u18 60 秒、
+      // 回行不探活直回 st[0]，登录失效就是整条转圈）。两腿候选合并探活，
+      // 验通的走本地代理回；点中档位优先，死档自动落下一档。
+      const legs = await Promise.all([
+        u18Rows(embedUrl).catch(() => []),
+        resolveUpload18(embedUrl).then(async (m3u8) => m3u8 ? rowsOfMaster(m3u8, embedUrl) : []).catch(() => []),
+      ]);
+      let rows = legs[0].concat(legs[1]);
+      if (storedUrl) rows.push({ name: wantLabel || '正片', url: storedUrl });
+      const pick = await pickCandidate(rows, wantLabel);
+      if (pick) {
+        const purl = proxyM3u8Url(reqIn, pick.url, embedUrl);
+        return subAttach({ parse: 0, url: purl || pick.url, header: headers }, subsP);
       }
       const sn = await sniffM3u8(reqIn, embedUrl);
       if (sn && sn.url) {
@@ -492,6 +592,10 @@ async function play(reqIn) {
         return subAttach({ parse: 0, url: purl || sn.url, header: sn.headers && Object.keys(sn.headers).length ? sn.headers : headers }, subsP);
       }
       return subAttach({ parse: 1, jx: 0, url: embedUrl, header: headers }, subsP);
+    }
+    if (storedUrl) {
+      const purl = proxyM3u8Url(reqIn, storedUrl, SITE + '/');
+      return subAttach({ parse: 0, url: purl || storedUrl, header: headers }, subsP);
     }
   } catch (e) { /* fallthrough */ }
   return { parse: 0, url: '', message: '播放解析失败' };
