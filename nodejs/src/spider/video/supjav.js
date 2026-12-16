@@ -77,17 +77,17 @@ async function getHtml(url, referer) {
   }
   for (const u of urls) {
     try {
-      const r = await req.get(u, { headers, timeout: 25000 });
+      const r = await req.get(u, { headers, timeout: 12000 });
       const data = r && r.data != null ? (typeof r.data === 'string' ? r.data : String(r.data)) : '';
       if (data && data.length > 200) return data;
     } catch (e) { /* 换腿 */ }
     try {
-      const r = await req.get(u, { headers, timeout: 25000 });
+      const r = await req.get(u, { headers, timeout: 12000 });
       const txt = r && r.data != null ? String(r.data) : '';
       if (txt && txt.length > 200 && txt.indexOf('Just a moment') < 0) return txt;
     } catch (e) { /* ignore */ }
     try {
-      const sf = await req.get('https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(u), { headers, timeout: 25000 });
+      const sf = await req.get('https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(u), { headers, timeout: 12000 });
       const txt = sf && sf.data != null ? String(sf.data) : '';
       if (txt && txt.length > 200 && txt.indexOf('Just a moment') < 0) return txt;
     } catch (e) { /* ignore */ }
@@ -98,6 +98,32 @@ async function getHtml(url, referer) {
 // 2026-12-09 封面错位根因：<img> 标签长 538 字符，旧正则内文限 400 字符永远匹配不到
 // 图片锚点，落到标题锚点后取了下一张卡的 data-src，全列表封面错位一格。改为只匹配
 // 锚点开标签（与 REX 同款、已验 24/24 对齐），不碰播放。
+// 2026-12-17 二修：getHtml 串行三腿各 25 秒，嵌页被拦时 resolveUpload18
+// 逐个主机串行等 site-fetch，详情/点播被慢腿拖爆时限=转圈。嵌页/帧页改
+// 单次快取 8 秒、主机并行竞速；两腿先出真实行者胜，不等慢腿。
+async function fastGet(url, referer) {
+  try {
+    const r = await req.get(url, { headers: { 'User-Agent': UA, 'Referer': referer || SITE + '/' }, timeout: 5000, responseType: 'text', transformResponse: [(x) => x], validateStatus: () => true });
+    const data = r && typeof r.data === 'string' ? r.data : '';
+    if (r && r.status >= 200 && r.status < 300 && data.length > 200) return data;
+  } catch (e) { /* 竞速落败 */ }
+  return '';
+}
+function raceRows(legs, deadlineMs) {
+  return new Promise((resolve) => {
+    let done = false, left = legs.length;
+    const finish = (rows) => { if (!done) { done = true; resolve(rows || []); } };
+    const timer = setTimeout(() => finish([]), deadlineMs);
+    for (const leg of legs) {
+      Promise.resolve(leg).then((rows) => {
+        if (rows && rows.length) { clearTimeout(timer); finish(rows); }
+        else if (--left <= 0) { clearTimeout(timer); finish([]); }
+      }).catch(() => { if (--left <= 0) { clearTimeout(timer); finish([]); } });
+    }
+    if (!legs.length) { clearTimeout(timer); finish([]); }
+  });
+}
+
 function parseCards(html) {
   const out = [];
   const seen = new Set();
@@ -209,7 +235,7 @@ async function detail(reqIn) {
     // 集名禁用 # 与 $（App 按 # 分集、按 $ 分集名与地址）：站方按钮名「VIP #1」
     // 含 # 会被 App 拆成「VIP」「1」两条假线路，第一条地址为空转圈。
     let label = labM && clean(labM[1]) ? clean(labM[1]).replace(/[#\$]/g, ' ').replace(/\s+/g, ' ').trim() : '';
-    if (!label) label = '线路' + idx;
+    if (!label || /^VIP/i.test(label)) label = '正片';
     eps.push(label + '$' + dm[1]);
   }
   if (!eps.length) eps.push('正片$' + durl);
@@ -230,11 +256,10 @@ async function detail(reqIn) {
         const embedUrl = im[1].startsWith('//') ? 'https:' + im[1] : im[1];
         // 2026-12-17: u18 登录腿与直取腿并行（旧版详情只直取，嵌页被拦的片
         // 详情只剩 VIP 行、点播再串行等 u18 60 秒转圈）。任一腿出档位即用。
-        const legs = await Promise.all([
+        const rows = await raceRows([
           u18Rows(embedUrl).catch(() => []),
           resolveUpload18(embedUrl).then(async (m3u8) => m3u8 ? rowsOfMaster(m3u8, embedUrl) : []).catch(() => []),
-        ]);
-        const rows = legs[0].length ? legs[0] : legs[1];
+        ], 12000);
         return rows.map((r) => ({ name: r.name, url: playUrl + '@@' + r.name + '@@' + b64url(r.url) }));
       } catch (e) { return []; }
     }));
@@ -319,9 +344,9 @@ function embedVariants(embedUrl) {
   return out;
 }
 async function resolveUpload18(embedUrl) {
-  for (const variant of embedVariants(embedUrl)) {
+  const one = async (variant) => {
     let pageUrl = variant;
-    let html = await getHtml(pageUrl, SITE + '/');
+    let html = await fastGet(pageUrl, SITE + '/');
     let found = extractM3u8(html);
     for (let hop = 0; hop < 3 && !found; hop++) {
       const im = String(html || '').match(/<iframe[^>]+src=["']([^"']+)["']/i);
@@ -332,15 +357,17 @@ async function resolveUpload18(embedUrl) {
         try { frameUrl = new URL(frameUrl, pageUrl).toString(); } catch (e) { break; }
       }
       if (!/^https?:\/\//.test(frameUrl)) break;
-      const frame = await getHtml(frameUrl, pageUrl);
+      const frame = await fastGet(frameUrl, pageUrl);
       if (!frame) break;
       html = frame;
       pageUrl = frameUrl;
       found = extractM3u8(html);
     }
-    if (found) { LAST_PLAY_PAGE = pageUrl; return found; }
-  }
-  return '';
+    if (found) LAST_PLAY_PAGE = pageUrl;
+    return found || '';
+  };
+  const results = await Promise.all(embedVariants(embedUrl).map((v) => one(v).catch(() => '')));
+  return results.find((x) => x) || '';
 }
 async function getMasterText(url) {
   try {
@@ -459,23 +486,23 @@ async function m3u8Proxy(reqIn, reply) {
 // u18 登录腿（site-fetch /u18）：限时 15 秒，旧版点播串行等它 60 秒，
 // 登录失效/慢时整条播放转圈等死。回真实档位行 [{name,url}]。
 async function u18Rows(embedUrl) {
-  for (const variant of embedVariants(embedUrl).slice(0, 2)) {
-    try {
-      const ur = await req.get('https://site-fetch.li768435813.workers.dev/u18?u=' + encodeURIComponent(variant), { headers: { 'User-Agent': UA }, timeout: 15000, validateStatus: () => true });
-      const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data;
-      if (!uj || !uj.ok) continue;
-      let st = uj.streams || [];
-      if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame);
-      if (st.length) return st.map((e) => ({ name: String(e.label || e.name || '正片').toUpperCase(), url: e.url })).filter((e) => e.url);
-    } catch (e) { /* 换嵌页主机再试 */ }
-  }
+  const variants = embedVariants(embedUrl);
+  const target = variants.find((v) => v.indexOf('upload18.org') >= 0) || variants[0];
+  try {
+    const ur = await req.get('https://site-fetch.li768435813.workers.dev/u18?u=' + encodeURIComponent(target), { headers: { 'User-Agent': UA }, timeout: 10000, validateStatus: () => true });
+    const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data;
+    if (!uj || !uj.ok) return [];
+    let st = uj.streams || [];
+    if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame);
+    if (st.length) return st.map((e) => ({ name: String(e.label || e.name || '正片').toUpperCase(), url: e.url })).filter((e) => e.url);
+  } catch (e) { /* 直取腿竞速兜底 */ }
   return [];
 }
 // 候选探活三态：播单 + 首分片（Range，TS 同步字 0x47 或 ftyp）。
 // ok=验通，dead=确诊死（4xx/5xx），unknown=超时等未知不误杀。
 async function probeCandidate(url) {
   try {
-    const r = await req.get(url, { headers: { 'User-Agent': UA }, timeout: 8000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+    const r = await req.get(url, { headers: { 'User-Agent': UA }, timeout: 5000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
     const text = typeof r.data === 'string' ? r.data : '';
     if (!text.includes('#EXTM3U')) return r.status >= 400 ? 'dead' : 'unknown';
     let seg = '';
@@ -487,7 +514,7 @@ async function probeCandidate(url) {
     let segUrl = seg;
     try { segUrl = new URL(seg, url).toString(); } catch (e) { /* keep */ }
     if (/\.m3u8(\?|$)/i.test(segUrl)) return probeCandidate(segUrl);
-    const sr = await req.get(segUrl, { headers: { 'User-Agent': UA, Range: 'bytes=0-255' }, timeout: 8000, responseType: 'arraybuffer', validateStatus: () => true });
+    const sr = await req.get(segUrl, { headers: { 'User-Agent': UA, Range: 'bytes=0-255' }, timeout: 5000, responseType: 'arraybuffer', validateStatus: () => true });
     const buf = sr && sr.data ? Buffer.from(sr.data) : Buffer.alloc(0);
     if ((sr.status === 200 || sr.status === 206) && buf.length >= 4 && (buf[0] === 0x47 || buf.slice(4, 8).toString() === 'ftyp')) return 'ok';
     if (sr.status >= 400) return 'dead';
@@ -515,7 +542,7 @@ async function pickCandidate(rows, wantLabel) {
   const states = await Promise.all(cand.slice(0, 6).map((r) => probeCandidate(r.url).catch(() => 'unknown')));
   for (let i = 0; i < states.length; i++) if (states[i] === 'ok') return cand[i];
   for (let i = 0; i < states.length; i++) if (states[i] !== 'dead') return cand[i];
-  return cand[0];
+  return null; // 全确诊死不回假线路
 }
 async function sniffM3u8(reqIn, pageUrl) {
   try {
@@ -523,7 +550,7 @@ async function sniffM3u8(reqIn, pageUrl) {
     if (!server || typeof server.messageToDart !== 'function') return null;
     const res = await server.messageToDart({
       action: 'sniff',
-      opt: { url: pageUrl, timeout: 25000, rule: '(\\.m3u8|helvid\\.com/m/)' },
+      opt: { url: pageUrl, timeout: 12000, rule: '(\\.m3u8|helvid\\.com/m/)' },
     });
     if (res && res.url && /^https?:\/\//.test(res.url)) return res;
   } catch (e) { /* ignore */ }
@@ -575,23 +602,18 @@ async function play(reqIn) {
       // 2026-12-17: u18 登录腿与直取腿并行竞速（旧版串行先等 u18 60 秒、
       // 回行不探活直回 st[0]，登录失效就是整条转圈）。两腿候选合并探活，
       // 验通的走本地代理回；点中档位优先，死档自动落下一档。
-      const legs = await Promise.all([
+      let rows = await raceRows([
         u18Rows(embedUrl).catch(() => []),
         resolveUpload18(embedUrl).then(async (m3u8) => m3u8 ? rowsOfMaster(m3u8, embedUrl) : []).catch(() => []),
-      ]);
-      let rows = legs[0].concat(legs[1]);
+      ], 12000);
       if (storedUrl) rows.push({ name: wantLabel || '正片', url: storedUrl });
       const pick = await pickCandidate(rows, wantLabel);
       if (pick) {
         const purl = proxyM3u8Url(reqIn, pick.url, embedUrl);
         return subAttach({ parse: 0, url: purl || pick.url, header: headers }, subsP);
       }
-      const sn = await sniffM3u8(reqIn, embedUrl);
-      if (sn && sn.url) {
-        const purl = proxyM3u8Url(reqIn, sn.url, embedUrl);
-        return subAttach({ parse: 0, url: purl || sn.url, header: sn.headers && Object.keys(sn.headers).length ? sn.headers : headers }, subsP);
-      }
-      return subAttach({ parse: 1, jx: 0, url: embedUrl, header: headers }, subsP);
+      // 只回真实线路：不回网页嗅探/嵌页行（用户 2026-12-17 令）。
+      return { parse: 0, url: '', message: '未解析到真实线路' };
     }
     if (storedUrl) {
       const purl = proxyM3u8Url(reqIn, storedUrl, SITE + '/');
@@ -1114,7 +1136,7 @@ async function streamsFromFrame(frameUrl) {
 }
 async function streamsFromFrameOne(frameUrl) {
   try {
-    const r = await req.get(frameUrl, { headers: { 'User-Agent': UA, 'Referer': 'https://upload18.org/' }, timeout: 25000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+    const r = await req.get(frameUrl, { headers: { 'User-Agent': UA, 'Referer': 'https://upload18.org/' }, timeout: 12000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
     const html = String(r.data || '');
     const m = html.match(/"m3u8"\s*:\s*"([^"]+)"/) || html.match(/(https?:\\?\/\\?\/[^\s"'<>]+\.m3u8[^\s"'<>]*)/);
     if (!m) return [];
