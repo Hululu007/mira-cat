@@ -805,10 +805,10 @@ async function ensureAvInner(sess) {
       return (r.status && r.status < 400) ? u : '';
     } catch (e) { return ''; }
   };
-  let got = await Promise.all(srcs.map((u) => fetchOne(u, 4000)));
+  let got = await Promise.all(srcs.map((u) => fetchOne(u, 2500))); // 2026-12-16 五版：广告脚本封顶 2.5s+重试 2s，旧版 4+3=7s 吃掉探针/点播预算
   const missing = srcs.filter((u, i) => !got[i]);
   if (missing.length) {
-    const retry = await Promise.all(missing.map((u) => fetchOne(u, 3000)));
+    const retry = await Promise.all(missing.map((u) => fetchOne(u, 2000)));
     got = srcs.map((u, i) => got[i] || retry[missing.indexOf(u)] || '');
   }
   const list = got.filter(Boolean);
@@ -865,7 +865,7 @@ async function ajaxEmbedInner(durl, epName) {
     }
     if (!ep) ep = sess.episodes[0];
     if (!ep) return '';
-    const av = await ensureAv(sess).catch(() => '[]');
+    sxStage('AV_WAIT'); const av = await ensureAv(sess).catch(() => '[]'); sxStage('AJAX_WAIT'); // 五版：超时诊断靠 stage 定位卡在广告还是 ajax
     const rot = await postAjaxPlayer(sess.origin, sess.filmId, ep.episode, sess.pt, sess.pk, sess.cookie, durl, av);
     if (rot.next_pt) { sess.pt = rot.next_pt; if (rot.next_pk) sess.pk = rot.next_pk; sess.ts = Date.now(); }
     if (rot.embed) { sxLast(durl, ep.name + ':EMBED_OK av' + (SX_AV_INFO || '?')); SX_EMBED_CACHE.set(durl + '@' + ep.name, { embed: rot.embed, ts: Date.now() }); return rot.embed; }
@@ -983,10 +983,13 @@ async function detail(reqIn) {
   try {
     const firstLine = (lineEpisodes(html, durl).split('#')[0] || '').split('$')[0];
     if (firstLine && firstLine !== '正片') {
-      await Promise.race([ajaxEmbed(durl, firstLine).catch(() => ''), new Promise((r) => setTimeout(r, 9000))]);
+      const probeR = await Promise.race([ajaxEmbed(durl, firstLine).catch(() => ''), new Promise((r) => setTimeout(() => r('__PROBE_TIMEOUT__'), 9000))]);
+      // 2026-12-16 五版：探针 9 秒竞速超时时旧版直接回详情，sxLast 还没写，
+      // 标题诊断为空（他截图坐实）。超时立刻记码，stage 指明卡在哪一步。
+      if (probeR === '__PROBE_TIMEOUT__') sxLast(durl, firstLine + ':PROBE_TIMEOUT9s stage:' + (SX_STAGE || '?') + ' av' + (SX_AV_INFO || '?'));
     }
   } catch (e) {}
-  const diag = (SX_LAST.url === durl && Date.now() - SX_LAST.ts < 10 * 60 * 1000) ? SX_LAST.info : ''; // 2026-12-16 四版：诊断只显本片，旧版不限 durl 会把上一部诊断串到这部（截图 DD 残留）
+  const diag = ((SX_LAST.url === durl && Date.now() - SX_LAST.ts < 10 * 60 * 1000) ? SX_LAST.info : '') || ('NO_CODE stage:' + (SX_STAGE || '?')); // 五版：诊断永不为空；四版只显本片防串部
   const playUrl = lineEpisodes(html, durl); // 线路名不带诊断，诊断只进标题/备注/简介
   if (!playUrl) {
     // 页面无线路按钮（验证页变体）：回兜底详情，绝不回空线路（App 会判获取失败）
