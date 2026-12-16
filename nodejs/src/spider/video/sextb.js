@@ -926,12 +926,11 @@ async function detail(reqIn) {
     const slugM = durl.match(/\/([^/]+)\/?$/);
     // 乱码 slug 标题用列表存下的真番号（显示与字幕都靠它），没有才回 slug 大写
     const code = SX_CODE_CACHE.get(durl) || (slugM ? slugM[1].toUpperCase() : durl);
-    const diag0 = (SX_LAST.url === durl && Date.now() - SX_LAST.ts < 10 * 60 * 1000) ? SX_LAST.info : '';
     const vod = {
       vod_id: durl,
-      vod_name: (diag0 ? ('[诊断:' + diag0 + '] ') : '') + code,
+      vod_name: code,
       vod_pic: '',
-      vod_remarks: diag0 ? ('诊断:' + diag0) : '',
+      vod_remarks: '',
       vod_content: code,
       vod_play_from: 'SexTB',
       // 线路行保留：点开进站内播放页，在页内选 SW/F4/FL/DD/ST（详情 HTML 被验证墙挡，模块读不到）
@@ -989,8 +988,7 @@ async function detail(reqIn) {
       if (probeR === '__PROBE_TIMEOUT__') sxLast(durl, firstLine + ':PROBE_TIMEOUT9s stage:' + (SX_STAGE || '?') + ' av' + (SX_AV_INFO || '?'));
     }
   } catch (e) {}
-  const diag = ((SX_LAST.url === durl && Date.now() - SX_LAST.ts < 10 * 60 * 1000) ? SX_LAST.info : '') || ('NO_CODE stage:' + (SX_STAGE || '?')); // 五版：诊断永不为空；四版只显本片防串部
-  const playUrl = lineEpisodes(html, durl); // 线路名不带诊断，诊断只进标题/备注/简介
+  const playUrl = lineEpisodes(html, durl); // 2026-12-16：十来部真机能播，去诊断显示；探针保留预热
   if (!playUrl) {
     // 页面无线路按钮（验证页变体）：回兜底详情，绝不回空线路（App 会判获取失败）
     const slugM2 = durl.match(/\/([^/]+)\/?$/);
@@ -1010,10 +1008,10 @@ async function detail(reqIn) {
   }
   const vod = {
     vod_id: durl,
-    vod_name: (diag ? ('[诊断:' + diag + '] ') : '') + (name || durl),
+    vod_name: name || durl,
     vod_pic: fixUrl(pic),
-    vod_remarks: diag ? ('诊断:' + diag) : '',
-    vod_content: (diag ? ('诊断:' + diag + ' ') : '') + (name || ''),
+    vod_remarks: '',
+    vod_content: name || '',
     vod_play_from: 'SexTB',
     vod_play_url: playUrl,
   };
@@ -1751,9 +1749,12 @@ async function playFromEmbed(embed) {
         ]);
         if (out === '__TIMEOUT__') {
           sxLast(durl, ln + ':TIMEOUT14s'); lineTimedOut = true;
-          // 2026-12-16 四版：竞速超时不等于后台停了，它还占着 ajax 锁；
-          // 再试下一条只会排队等锁、逐条 NO_OUT。停在这里回已有兜底/嗅探。
-          break;
+          // 2026-12-16 自动兜底恢复（他 katu-079 点 SW 转圈、点 F4 能播）：
+          // 单线超时不再停试，继续下一条，哪条验通停哪条。后台那趟还占
+          // ajax 锁时下一条的 ajax 会排队，但嵌页已缓存的线不走 ajax；
+          // 总预算 26 秒封顶，超了才回已有兜底，不拖到 App 超时。
+          if (Date.now() - playStart > 26000) break;
+          continue;
         }
         else {
           let host = '';
@@ -1763,9 +1764,11 @@ async function playFromEmbed(embed) {
           if (out && out.parse === 0 && out.url && !fallbackOut) fallbackOut = out;
           if (out && !sniffOut) sniffOut = out;
         }
-        // 已有可播兜底且已等超 12 秒：立刻回兜底，不再逐线深探拖到 App 超时
-        if (fallbackOut && Date.now() - playStart > 12000) break;
-        if (!fallbackOut && sniffOut && Date.now() - playStart > 20000) break;
+        // 2026-12-16：未验通的点选线只作兜底，不再等超 12 秒就早退回它
+        // （katu-079 SW 未验通早退、F4 轮不到，真机转圈）。继续逐线找
+        // 验通的；总预算 26 秒封顶，超了才回兜底。
+        if (fallbackOut && Date.now() - playStart > 26000) break;
+        if (!fallbackOut && sniffOut && Date.now() - playStart > 26000) break;
       }
       // 已有未验通兜底线就不再整轮重铸重探（旧版两轮全线深探，
       // 死线越多等越久，App 先超时转圈）；无兜底才清缓存重铸一轮。
