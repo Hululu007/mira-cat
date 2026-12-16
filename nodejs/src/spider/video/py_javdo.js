@@ -63,35 +63,31 @@ async function getText(url, referer) {
 // 2026-12-08：jav.do 全站 Laravel 500（站方故障）；直连单腿无兜底，
 // 补中转腿使站方恢复/出口被拦时自动接通。
 async function fetchParsed(url, parser) {
+  // 2026-12-17: legs in parallel, first parse-ok wins. Serial direct15+dfetch20+jina25
+  // could exceed app limit before a working leg returned (load-fail on phone).
   const legs = [
     () => getText(url, HOST + '/'),
-    async () => {
-      try {
-        const r = await req.get(DFETCH + encodeURIComponent(url), { headers: H(''), timeout: 20000, responseType: 'text', validateStatus: () => true });
-        return String((r && r.data) || '');
-      } catch (e) { return ''; }
-    },
-    async () => {
-      try {
-        const r = await req.get('https://r.jina.ai/' + url, { headers: { 'User-Agent': UA, 'x-respond-with': 'html' }, timeout: 25000, responseType: 'text', validateStatus: () => true });
-        return String((r && r.data) || '');
-      } catch (e) { return ''; }
-    },
+    async () => { try { const r = await req.get(DFETCH + encodeURIComponent(url), { headers: H(''), timeout: 18000, responseType: 'text', validateStatus: () => true }); return String((r && r.data) || ''); } catch (e) { return ''; } },
+    async () => { try { const r = await req.get('https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(url), { headers: H(''), timeout: 18000, responseType: 'text', validateStatus: () => true }); return String((r && r.data) || ''); } catch (e) { return ''; } },
+    async () => { try { const r = await req.get('https://r.jina.ai/' + url, { headers: { 'User-Agent': UA, 'x-respond-with': 'html' }, timeout: 20000, responseType: 'text', validateStatus: () => true }); return String((r && r.data) || ''); } catch (e) { return ''; } },
   ];
-  let lastHtml = '';
-  let lastParsed = null;
-  for (const leg of legs) {
-    let html = '';
-    try { html = await leg(); } catch (e) { html = ''; }
-    if (!html) continue;
-    lastHtml = html;
-    let parsed = null;
-    try { parsed = parser(html); } catch (e) { parsed = null; }
-    lastParsed = parsed;
-    const ok = Array.isArray(parsed) ? parsed.length > 0 : !!parsed;
-    if (ok) return { html, parsed };
-  }
-  return { html: lastHtml, parsed: lastParsed };
+  return await new Promise((resolve) => {
+    let pending = legs.length, done = false, lastHtml = '', lastParsed = null;
+    const finish = () => { if (!done) { done = true; resolve({ html: lastHtml, parsed: lastParsed }); } };
+    legs.forEach((leg) => {
+      Promise.resolve().then(leg).then((html) => {
+        if (done) return;
+        if (html) {
+          let parsed = null;
+          try { parsed = parser(html); } catch (e) { parsed = null; }
+          if (!lastHtml) { lastHtml = html; lastParsed = parsed; }
+          const ok = Array.isArray(parsed) ? parsed.length > 0 : !!parsed;
+          if (ok) { done = true; resolve({ html, parsed }); return; }
+        }
+        if (--pending <= 0) finish();
+      }).catch(() => { if (--pending <= 0) finish(); });
+    });
+  });
 }
 
 function stripTags(s) {
@@ -109,20 +105,42 @@ function clean(s) {
 // 卡片：缩略图锚点 <a href="https://jav.do/videos/<slug>" title="CODE - 标题" aria-label=…>
 //   内 <img src="https://img.jav.do/…poster….webp" alt="…">；h3 标题锚点无 aria-label，不重复计
 function parseCards(html) {
+  // 2026-12-17 robust: any attribute order, relative href, lazy img (data-src/srcset),
+  // title from title/aria-label/img alt/link text. Old regex required exact
+  // href+title+aria-label order; any markup change parsed 0 = load-fail.
   const items = [];
-  const seen = new Set();
-  const re = /<a href="(https:\/\/jav\.do\/videos\/[^"]+)" title="([^"]*)" aria-label="[^"]*">([\s\S]{0,2000}?)<\/a>/gi;
+  const byHref = {};
+  const re = /<a\b([^>]*)>([\s\S]{0,2500}?)<\/a>/gi;
   let m;
+  const attr = (attrs, name) => { const mm = attrs.match(new RegExp(name + '\\s*=\\s*"([^"]*)"', 'i')) || attrs.match(new RegExp(name + "\\s*=\\s*'([^']*)'", 'i')); return mm ? mm[1] : ''; };
   while ((m = re.exec(html)) !== null) {
-    const href = m[1];
-    if (seen.has(href)) continue;
-    seen.add(href);
-    const title = clean(m[2]);
-    if (!title || title.length < 2) continue;
+    let href = attr(m[1], 'href');
+    if (!href) continue;
+    href = href.replace(/&amp;/g, '&');
+    if (href.startsWith('/')) href = HOST + href;
+    if (!/^https?:\/\/jav\.do\/videos\/[^"?#]+/i.test(href)) continue;
+    href = href.split('?')[0].split('#')[0];
+    const inner = m[2];
+    let title = clean(attr(m[1], 'title') || attr(m[1], 'aria-label'));
+    const im = inner.match(/<img\b([^>]*)>/i);
     let pic = '';
-    const im = m[3].match(/<img[^>]*src\s*=\s*"([^"]+)"/i);
-    if (im && im[1] && !/placeholder/i.test(im[1])) pic = im[1];
-    items.push({ vod_id: href, vod_name: title, vod_pic: pic, vod_remarks: '' });
+    if (im) {
+      pic = attr(im[1], 'data-src') || attr(im[1], 'data-lazy-src') || attr(im[1], 'src') || '';
+      if (!pic || /^data:/i.test(pic) || /placeholder/i.test(pic)) {
+        const ss = attr(im[1], 'srcset') || attr(im[1], 'data-srcset');
+        pic = ss ? ss.split(',')[0].trim().split(/\s+/)[0] : '';
+      }
+      if (!title) title = clean(attr(im[1], 'alt'));
+    }
+    if (!title) title = clean(inner);
+    if (!title || title.length < 2) continue;
+    if (/placeholder/i.test(pic)) pic = '';
+    if (pic.startsWith('//')) pic = 'https:' + pic;
+    if (pic.startsWith('/')) pic = HOST + pic;
+    const ex = byHref[href];
+    if (ex) { if (!ex.vod_pic && pic) ex.vod_pic = pic; if (title.length > ex.vod_name.length) ex.vod_name = title; continue; }
+    const it = { vod_id: href, vod_name: title, vod_pic: pic, vod_remarks: '' };
+    byHref[href] = it; items.push(it);
     if (items.length >= 60) break;
   }
   return items;
