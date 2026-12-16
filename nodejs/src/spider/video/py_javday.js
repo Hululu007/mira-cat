@@ -77,7 +77,7 @@ function parseList(html) {
   const out = [];
   const seen = new Set();
   if (!html) return out;
-  const re = /<a[^>]*href="\/videos\/([^/]+)\/"[^>]*>([\s\S]*?)<\/a>/gi;
+  const re = /<a[^>]*href=["'](?:https?:\/\/[^/"']+)?\/videos\/([^/"']+)\/?["'][^>]*>([\s\S]*?)<\/a>/gi;
   let m;
   while ((m = re.exec(html)) !== null) {
     const code = m[1];
@@ -100,6 +100,33 @@ function parseList(html) {
   return out;
 }
 
+// 2026-12-17: 無修正流出手机加载不出。站方实测 200、解析 24 条，病在手机侧单腿直连
+// 无兜底。列表取数改直连+dfetch 中转+jina 三腿并行，先解析出内容者胜（dfetch 白名单
+// 须含 javday.app）。详情/播放链未动。
+const DFETCH = 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=';
+async function getListHtml(url) {
+  const legs = [
+    () => getHtml(url, null, 12000),
+    () => getHtml(DFETCH + encodeURIComponent(url), null, 18000),
+    async () => {
+      try {
+        const r = await req.get('https://r.jina.ai/' + url, { headers: { 'User-Agent': UA, 'x-respond-with': 'html' }, timeout: 18000, responseType: 'text', transformResponse: [(d) => d] });
+        return typeof (r && r.data) === 'string' ? r.data : '';
+      } catch (e) { return ''; }
+    },
+  ];
+  return await new Promise((resolve) => {
+    let left = legs.length, done = false;
+    legs.forEach((fn) => {
+      Promise.resolve().then(fn).then((html) => {
+        if (done) return;
+        if (html && parseList(html).length) { done = true; resolve(html); return; }
+        if (--left <= 0) resolve('');
+      }).catch(() => { if (!done && --left <= 0) resolve(''); });
+    });
+  });
+}
+
 function parsePagecount(html) {
   if (!html) return 1;
   const nums = [...html.matchAll(/\/page\/(\d+)\//g)].map((x) => parseInt(x[1], 10)).filter((n) => n > 0 && n < 100000);
@@ -107,7 +134,7 @@ function parsePagecount(html) {
 }
 
 async function home() {
-  const html = await getHtml(HOST + '/');
+  const html = await getListHtml(HOST + '/');
   return { class: CLASSES, filters: {}, list: parseList(html).slice(0, 30) };
 }
 
@@ -122,7 +149,7 @@ async function category(reqIn) {
   const cat = catOf(tid);
   const base = HOST + '/category/' + cat.type_id + '/';
   const url = page <= 1 ? base : base + 'page/' + page + '/';
-  const html = await getHtml(url);
+  const html = await getListHtml(url);
   const list = parseList(html);
   const pc = parsePagecount(html);
   return {
@@ -142,7 +169,7 @@ async function search(reqIn) {
   // 站内表单同款 GET /search/?wd= (VM 出口触发 CF 挑战, 见文件头; 手机端应可过)
   let url = HOST + '/search/?wd=' + encodeURIComponent(wd);
   if (page > 1) url += '&page=' + page;
-  const html = await getHtml(url);
+  const html = await getListHtml(url);
   const list = parseList(html);
   return {
     page,
