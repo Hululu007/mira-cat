@@ -26,31 +26,34 @@ function abs(u) {
   return BASE + '/' + s;
 }
 
+function looksOk(text) {
+  return !!text && text.length > 500 && !/Just a moment|Your request was blocked|Attention Required|cf-challenge/i.test(text)
+    && (/hdporn\/|mydaddy\.cc|bigcdn\.cc/i.test(text) || text.length > 5000);
+}
 async function getHtml(url, timeoutMs) {
-  try {
-    const r = await req.get(url, {
-      headers: { 'User-Agent': UA, Referer: BASE + '/' },
-      timeout: timeoutMs || 15000,
-      responseType: 'text',
-      transformResponse: [(d) => d],
-    });
-    const text = typeof r.data === 'string' ? r.data : '';
-    if (r.status >= 200 && r.status < 300) return text;
-    // 站方个别页回 404 但仍带内容（如首页 /2），有内容就认
-    if (text && text.length > 5000) return text;
-  } catch (e) { /* 走中转 */ }
-  // 2026-12-10：站方 CF 墙拦直连（403 Just a moment），走 site-fetch 中转
-  // （hqporner.com/m.hqporner.com/mydaddy.cc/bigcdn.cc 已入白名单 v16）。
-  try {
-    const r = await req.get('https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(url), {
-      headers: { 'User-Agent': UA, Referer: BASE + '/' },
-      timeout: 20000,
-      responseType: 'text',
-      transformResponse: [(d) => d],
-    });
-    const text = typeof r.data === 'string' ? r.data : '';
-    if (r.status === 200 && text && text.length > 500) return text;
-  } catch (e) { /* ignore */ }
+  // 2026-12-17：直连被 CF 拦（403 blocked）；site-fetch 白名单从未含 hqporner/mydaddy，
+  // 中转腿一直回 bad u（旧注释称已入白名单 v16，实测 v16/v17 均无）。改三腿按内容验收：
+  // 直连（手机出口可能通）-> dfetch Vercel 中转（须白名单加 hqporner.com/mydaddy.cc）
+  // -> site-fetch（白名单补上后可用）-> jina。任一腿出真内容即用。
+  const legs = [
+    url,
+    'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=' + encodeURIComponent(url),
+    'https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(url),
+    'https://r.jina.ai/' + url,
+  ];
+  for (let i = 0; i < legs.length; i++) {
+    try {
+      const r = await req.get(legs[i], {
+        headers: i === 3 ? { 'User-Agent': UA, 'x-respond-with': 'html' } : { 'User-Agent': UA, Referer: BASE + '/' },
+        timeout: i === 0 ? (timeoutMs || 12000) : 25000,
+        responseType: 'text',
+        transformResponse: [(x) => x],
+        validateStatus: () => true,
+      });
+      const text = typeof r.data === 'string' ? r.data : '';
+      if (looksOk(text)) return text;
+    } catch (e) { /* 下一腿 */ }
+  }
   return '';
 }
 
