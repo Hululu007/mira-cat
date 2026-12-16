@@ -764,6 +764,10 @@ function sxLast(durl, info) {
 }
 const SX_EMBED_CACHE = new Map();
 function sxStage(x) { SX_STAGE = x; }
+function sxDiag(durl) {
+  const d = (SX_LAST.url === durl && Date.now() - SX_LAST.ts < 10 * 60 * 1000) ? SX_LAST.info : '';
+  return d || ('NO_CODE dir:' + (SX_DIR || '?') + ' stage:' + (SX_STAGE || '?') + ' av' + (SX_AV_INFO || '?'));
+}
 
 // 2026-12-15 会话缓存：详情页 html/cookie/pt/pk/filmId/线路一次取齐存下，
 // 每条线 ajax 后用 next_pt/next_pk 轮换更新；点播不再逐线重取详情+暖会话。
@@ -926,12 +930,13 @@ async function detail(reqIn) {
     const slugM = durl.match(/\/([^/]+)\/?$/);
     // 乱码 slug 标题用列表存下的真番号（显示与字幕都靠它），没有才回 slug 大写
     const code = SX_CODE_CACHE.get(durl) || (slugM ? slugM[1].toUpperCase() : durl);
+    const diag0 = sxDiag(durl);
     const vod = {
       vod_id: durl,
-      vod_name: code,
+      vod_name: '[诊断:' + diag0 + '] ' + code,
       vod_pic: '',
-      vod_remarks: '',
-      vod_content: code,
+      vod_remarks: '诊断:' + diag0,
+      vod_content: '诊断:' + diag0 + ' ' + code,
       vod_play_from: 'SexTB',
       // 线路行保留：点开进站内播放页，在页内选 SW/F4/FL/DD/ST（详情 HTML 被验证墙挡，模块读不到）
       vod_play_url: ['SW', 'F4', 'FL', 'DD', 'ST'].map((n) => n + '$' + durl + '@' + n).join('#'),
@@ -988,17 +993,18 @@ async function detail(reqIn) {
       if (probeR === '__PROBE_TIMEOUT__') sxLast(durl, firstLine + ':PROBE_TIMEOUT9s stage:' + (SX_STAGE || '?') + ' av' + (SX_AV_INFO || '?'));
     }
   } catch (e) {}
-  const playUrl = lineEpisodes(html, durl); // 2026-12-16：十来部真机能播，去诊断显示；探针保留预热
+  const diag = sxDiag(durl); // 2026-12-17 六版：他令诊断加回；自动兜底保留，诊断永不为空
+  const playUrl = lineEpisodes(html, durl);
   if (!playUrl) {
     // 页面无线路按钮（验证页变体）：回兜底详情，绝不回空线路（App 会判获取失败）
     const slugM2 = durl.match(/\/([^/]+)\/?$/);
     const code2 = SX_CODE_CACHE.get(durl) || (slugM2 ? slugM2[1].toUpperCase() : durl);
     const vod2 = {
       vod_id: durl,
-      vod_name: name || code2,
+      vod_name: '[诊断:' + diag + '] ' + (name || code2),
       vod_pic: fixUrl(pic),
-      vod_remarks: '',
-      vod_content: name || code2,
+      vod_remarks: '诊断:' + diag,
+      vod_content: '诊断:' + diag + ' ' + (name || code2),
       vod_play_from: 'SexTB',
       vod_play_url: ['SW', 'F4', 'FL', 'DD', 'ST'].map((n) => n + '$' + durl + '@' + n).join('#'),
     };
@@ -1008,10 +1014,10 @@ async function detail(reqIn) {
   }
   const vod = {
     vod_id: durl,
-    vod_name: name || durl,
+    vod_name: '[诊断:' + diag + '] ' + (name || durl),
     vod_pic: fixUrl(pic),
-    vod_remarks: '',
-    vod_content: name || '',
+    vod_remarks: '诊断:' + diag,
+    vod_content: '诊断:' + diag + ' ' + (name || ''),
     vod_play_from: 'SexTB',
     vod_play_url: playUrl,
   };
