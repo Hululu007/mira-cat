@@ -101,26 +101,66 @@ async function getHtml(url, referer) {
 // 2026-12-17 二修：getHtml 串行三腿各 25 秒，嵌页被拦时 resolveUpload18
 // 逐个主机串行等 site-fetch，详情/点播被慢腿拖爆时限=转圈。嵌页/帧页改
 // 单次快取 8 秒、主机并行竞速；两腿先出真实行者胜，不等慢腿。
+const DFETCH = 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=';
+// 2026-12-17 三修：二修 fastGet 只剩手机直连一条腿、5 秒封顶，嵌页/签名帧
+// 手机侧一慢一拦就全灭（详情只剩「正片」、点播转圈；旧版 getHtml 还有中转腿，
+// VENX-389 的 VIP1 就是这么能播的）。改直连+dfetch 中转并行、按内容验收
+// （须含 iframe/PLAYER_CONFIG/m3u8，拦截页不算）、8 秒封顶，先出内容者胜。
+// dfetch 白名单已含 playrandom/upload18/playfree.cyou/sbs 且嵌页族用 iPhone UA
+// + r 参数传上一跳 Referer（f4-sess dfetch.js isEmbed 分支）。
 async function fastGet(url, referer) {
-  try {
-    const r = await req.get(url, { headers: { 'User-Agent': UA, 'Referer': referer || SITE + '/' }, timeout: 5000, responseType: 'text', transformResponse: [(x) => x], validateStatus: () => true });
-    const data = r && typeof r.data === 'string' ? r.data : '';
-    if (r && r.status >= 200 && r.status < 300 && data.length > 200) return data;
-  } catch (e) { /* 竞速落败 */ }
-  return '';
+  const ref = referer || SITE + '/';
+  const accept = (data) => data && data.length > 200 && data.indexOf('Just a moment') < 0 &&
+    (data.indexOf('<iframe') >= 0 || data.indexOf('PLAYER_CONFIG') >= 0 || data.indexOf('.m3u8') >= 0);
+  const one = async (u) => {
+    try {
+      const r = await req.get(u, { headers: { 'User-Agent': UA, 'Referer': ref }, timeout: 8000, responseType: 'text', transformResponse: [(x) => x], validateStatus: () => true });
+      const data = r && typeof r.data === 'string' ? r.data : '';
+      if (r && r.status >= 200 && r.status < 300 && accept(data)) return data;
+    } catch (e) { /* 竞速落败 */ }
+    return '';
+  };
+  const legs = [one(url), one(DFETCH + encodeURIComponent(url) + '&r=' + encodeURIComponent(ref))];
+  return new Promise((resolve) => {
+    let done = false, left = legs.length;
+    for (const leg of legs) leg.then((data) => {
+      if (done) return;
+      if (data) { done = true; resolve(data); }
+      else if (--left <= 0) { done = true; resolve(''); }
+    }).catch(() => { if (!done && --left <= 0) { done = true; resolve(''); } });
+  });
 }
+// 播放页取数：直连 xxx 与 dfetch 取 com 镜像并行，须含 iframe 才算。
+async function fetchPlayPage(playUrl, durl) {
+  const alt = playUrl.replace(/supjav\.xxx/, 'supjav.com');
+  const legs = [fastGet(playUrl, durl)];
+  if (alt !== playUrl) legs.push(fastGet(alt, String(durl || '').replace(/supjav\.xxx/, 'supjav.com')));
+  const pages = await Promise.all(legs);
+  return pages.find((x) => x && x.indexOf('<iframe') >= 0) || pages.find((x) => x) || '';
+}
+// 三修：二修 raceRows 先出者全胜，u18 登录腿先回死行就把直取腿的真实行
+// 扔掉（注释写合并、代码是竞速）。改合并：首腿出行后再等另一腿最多 4 秒，
+// 两腿候选合并去重交给探活排序；总封顶 deadlineMs。
 function raceRows(legs, deadlineMs) {
   return new Promise((resolve) => {
     let done = false, left = legs.length;
-    const finish = (rows) => { if (!done) { done = true; resolve(rows || []); } };
-    const timer = setTimeout(() => finish([]), deadlineMs);
+    const all = [];
+    const seen = {};
+    const finish = () => { if (!done) { done = true; resolve(all); } };
+    const timer = setTimeout(finish, deadlineMs);
+    let grace = null;
     for (const leg of legs) {
       Promise.resolve(leg).then((rows) => {
-        if (rows && rows.length) { clearTimeout(timer); finish(rows); }
-        else if (--left <= 0) { clearTimeout(timer); finish([]); }
-      }).catch(() => { if (--left <= 0) { clearTimeout(timer); finish([]); } });
+        for (const r of rows || []) {
+          if (r && r.url && !seen[r.url]) { seen[r.url] = 1; all.push(r); }
+        }
+        if (--left <= 0) { clearTimeout(timer); if (grace) clearTimeout(grace); finish(); }
+        else if (all.length && !grace) grace = setTimeout(() => { clearTimeout(timer); finish(); }, 4000);
+      }).catch(() => {
+        if (--left <= 0) { clearTimeout(timer); if (grace) clearTimeout(grace); finish(); }
+      });
     }
-    if (!legs.length) { clearTimeout(timer); finish([]); }
+    if (!legs.length) { clearTimeout(timer); finish(); }
   });
 }
 
@@ -250,7 +290,7 @@ async function detail(reqIn) {
       try {
         const playUrl = ep.slice(ep.indexOf('$') + 1);
         if (!/\/play\//.test(playUrl)) return [];
-        const playPage = await getHtml(playUrl, durl);
+        const playPage = await fetchPlayPage(playUrl, durl);
         const im = playPage.match(/<iframe[^>]+src="([^"]+)"/i);
         if (!im) return [];
         const embedUrl = im[1].startsWith('//') ? 'https:' + im[1] : im[1];
@@ -259,7 +299,7 @@ async function detail(reqIn) {
         const rows = await raceRows([
           u18Rows(embedUrl).catch(() => []),
           resolveUpload18(embedUrl).then(async (m3u8) => m3u8 ? rowsOfMaster(m3u8, embedUrl) : []).catch(() => []),
-        ], 12000);
+        ], 14000);
         return rows.map((r) => ({ name: r.name, url: playUrl + '@@' + r.name + '@@' + b64url(r.url) }));
       } catch (e) { return []; }
     }));
@@ -366,8 +406,16 @@ async function resolveUpload18(embedUrl) {
     if (found) LAST_PLAY_PAGE = pageUrl;
     return found || '';
   };
-  const results = await Promise.all(embedVariants(embedUrl).map((v) => one(v).catch(() => '')));
-  return results.find((x) => x) || '';
+  // 三修：二修 Promise.all 等最慢主机（每主机逐跳 5 秒），改先出 m3u8 者胜。
+  const legs = embedVariants(embedUrl).map((v) => one(v).catch(() => ''));
+  return new Promise((resolve) => {
+    let done = false, left = legs.length;
+    for (const leg of legs) leg.then((x) => {
+      if (done) return;
+      if (x) { done = true; resolve(x); }
+      else if (--left <= 0) { done = true; resolve(''); }
+    }).catch(() => { if (!done && --left <= 0) { done = true; resolve(''); } });
+  });
 }
 async function getMasterText(url) {
   try {
@@ -542,7 +590,9 @@ async function pickCandidate(rows, wantLabel) {
   const states = await Promise.all(cand.slice(0, 6).map((r) => probeCandidate(r.url).catch(() => 'unknown')));
   for (let i = 0; i < states.length; i++) if (states[i] === 'ok') return cand[i];
   for (let i = 0; i < states.length; i++) if (states[i] !== 'dead') return cand[i];
-  return null; // 全确诊死不回假线路
+  // 三修：全确诊死也回最高档真实行让播放器试（探活出口/UA 与播放器不同，
+  // 旧版 VIP 行不探活直回、有的能播；回空/报错是必死）。不是假线路，是真 m3u8。
+  return cand[0];
 }
 async function sniffM3u8(reqIn, pageUrl) {
   try {
@@ -585,7 +635,7 @@ async function play(reqIn) {
   try {
     let embedUrl = '';
     if (/\/play\/\d+\//.test(id)) {
-      const playPage = await getHtml(id, durl);
+      const playPage = await fetchPlayPage(id, durl);
       const im = playPage.match(/<iframe[^>]+src="([^"]+)"/i);
       if (im) embedUrl = im[1].startsWith('//') ? 'https:' + im[1] : im[1];
     }
@@ -593,7 +643,7 @@ async function play(reqIn) {
       const dh = await getHtml(durl);
       const dm = dh.match(/data-link="(https?:\/\/supjav\.(?:xxx|com)\/play\/[^"]+)"/);
       if (dm) {
-        const playPage = await getHtml(dm[1], durl);
+        const playPage = await fetchPlayPage(dm[1], durl);
         const im = playPage.match(/<iframe[^>]+src="([^"]+)"/i);
         if (im) embedUrl = im[1].startsWith('//') ? 'https:' + im[1] : im[1];
       }
@@ -605,7 +655,7 @@ async function play(reqIn) {
       let rows = await raceRows([
         u18Rows(embedUrl).catch(() => []),
         resolveUpload18(embedUrl).then(async (m3u8) => m3u8 ? rowsOfMaster(m3u8, embedUrl) : []).catch(() => []),
-      ], 12000);
+      ], 14000);
       if (storedUrl) rows.push({ name: wantLabel || '正片', url: storedUrl });
       const pick = await pickCandidate(rows, wantLabel);
       if (pick) {
