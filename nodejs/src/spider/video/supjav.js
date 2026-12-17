@@ -787,7 +787,8 @@ async function play(reqIn) {
         const purl = proxyM3u8Url(reqIn, pick.url, embedUrl);
         return subAttach({ parse: 0, url: purl || pick.url, header: headers }, subsP);
       }
-      // 只回真实线路：不回网页嗅探/嵌页行（用户 2026-12-17 令）。
+      const sn = await sniffM3u8(reqIn, embedUrl);
+      if (sn && sn.url) { const purl = proxyM3u8Url(reqIn, sn.url, embedUrl); return subAttach({ parse: 0, url: purl || sn.url, header: headers }, subsP); }
       return { parse: 0, url: '', message: '未解析到真实线路' };
     }
     if (storedUrl) {
