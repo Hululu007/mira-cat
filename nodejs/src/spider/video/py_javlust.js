@@ -1,3 +1,4 @@
+// 2026-12-17：playback 只剩 ticket，endpoint 照站方 watch.js 拼 /video/{videoId}/playback；删网页播放兜底，只出真实档位。
 // JavLust - CatPawOpen JS Spider（2026-11-15 新源，L2 组）
 // 站点：https://javlust.net/（JavTiful 播放后端；详情嵌 javtiful.com/embed/{tid}）
 // 结构（2026-11-15 VM 全链实测）：
@@ -508,10 +509,17 @@ async function fetchPlayback(durl, html) {
   const pb = ehtml.match(/"playback"\s*:\s*\{([^}]*)\}/i);
   const scope = pb ? pb[1] : ehtml;
   const epM = scope.match(/"endpoint"\s*:\s*"([^"]+)"/i);
-  if (!epM) return { sources: null, embedUrl };
-  let endpoint = epM[1].indexOf('http') === 0 ? epM[1] : TIFUL + epM[1];
   const tkM = scope.match(/"ticket"\s*:\s*"([^"]+)"/i);
   let ticket = tkM ? tkM[1] : '';
+  // 2026-12-17 站方再改版：playback 只剩 ticket、无 endpoint；站方 watch.js
+  // 现场拼 endpoint=/video/{videoId}/playback（videoId=embed id），照拼。
+  let endpoint = '';
+  if (epM) endpoint = epM[1].indexOf('http') === 0 ? epM[1] : TIFUL + epM[1];
+  else if (ticket) {
+    const vidM = ehtml.match(/"videoId"\s*:\s*"?(\d+)/i);
+    endpoint = TIFUL + '/video/' + (vidM ? vidM[1] : em[1]) + '/playback';
+  }
+  if (!endpoint) return { sources: null, embedUrl };
   const postSources = async (ep, tk, failedToken) => {
     let body = tk ? 'ticket=' + encodeURIComponent(tk) : '';
     if (failedToken) body += (body ? '&' : '') + 'failedMedia=' + encodeURIComponent(failedToken);
@@ -601,11 +609,7 @@ async function detail(reqIn) {
       if (fb) { lines.push('MP4$' + abs(fb.fallbackSrc)); lineUrls.push(abs(fb.fallbackSrc)); }
       if (lines.length) playUrl = lines.join('#');
     }
-    if (!playUrl) {
-      const emb = (pb && pb.embedUrl) || '';
-      playUrl = '网页播放$' + (emb || durl);
-      lineUrls.push(emb || durl);
-    }
+    // 只出真实线路：解析不到不回网页播放行（2026-12-17 用户令）
     const vod = { vod_id: raw, vod_name: title, vod_pic: pic, vod_play_from: NAME, vod_play_url: playUrl };
     if (lineUrls.length) {
       try {
