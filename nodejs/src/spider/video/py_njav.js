@@ -28,7 +28,7 @@ const NAME = 'NJAV';
 const HOST = 'https://www.njav.com';
 const EN = HOST + '/en';
 const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
-const PLAY_HEADERS = { 'User-Agent': UA }; // 播放头不要 Referer（helvid apple 类配方）
+const PLAY_HEADERS = { 'User-Agent': UA, 'Referer': 'https://upload18.org/' }; // 2026-12-18 helvid 改认 upload18 Referer（javmobile/supjav 同族配方），旧无 Referer 全线转圈
 
 // 顶级分类 10 个：最新更新、新片发布、8 个栏目（/en/<cat>/ 下全部，实测 200）。
 // 2026-12-08 重排：无码流出放新片发布后，大屁股/巨尻/巨乳随其后（站方 genre 归档，
@@ -265,7 +265,7 @@ async function relayTiers(slug) {
 // 取 master：只带 iPhone UA，不要 Referer（2026-11-16 实测：无 Referer 200；
 // 桌面 UA 一律 403；helvid 按签名 d=apple 验 UA 类别）。
 async function getMaster(url, referer) {
-  const headers = { 'User-Agent': UA }; // helvid 配方：只带 iPhone UA、不带 Referer（REX 1.0.10 真机证实）
+  const headers = { 'User-Agent': UA, 'Referer': 'https://upload18.org/' };
   for (let i = 0; i < 3; i++) {
     try {
       const r = await req.get(url, { headers, timeout: 20000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
@@ -538,7 +538,7 @@ async function detail(reqIn) {
   try {
     const ur = await req.get('https://site-fetch.li768435813.workers.dev/njav?slug=' + encodeURIComponent(slug), { headers: { 'User-Agent': UA }, timeout: 60000, validateStatus: () => true });
     const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data;
-    if (uj && uj.ok) { let st = uj.streams || []; if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame, uj.cookie); if (!st.length && uj.frame) { try { const server = reqIn && reqIn.server; if (server && typeof server.messageToDart === 'function') { const sn = await server.messageToDart({ action: 'sniff', opt: { url: 'https://www.njav.com/vv/' + slug, timeout: 30000, rule: '(\\.m3u8|helvid\\.com/m/)' } }); if (sn && sn.url) st = await streamsFromFrame(sn.url).catch(() => []), st = st.length ? st : [{ label: '1080P', url: sn.url }]; } } catch (e) {} } for (const e of st) eps.push(e.label.toUpperCase() + '$' + e.url); }
+    if (uj && uj.ok) { let st = uj.streams || []; if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame, uj.cookie); if (!st.length && uj.frame) { try { const server = reqIn && reqIn.server; if (server && typeof server.messageToDart === 'function') { const sn = await server.messageToDart({ action: 'sniff', opt: { url: 'https://www.njav.com/vv/' + slug, timeout: 30000, rule: '(\\.m3u8|helvid\\.com/m/)' } }); if (sn && sn.url) st = await streamsFromFrame(sn.url).catch(() => []), st = st.length ? st : [{ label: '1080P', url: sn.url }]; } } catch (e) {} } for (const e of st) eps.push(e.label.toUpperCase() + '$njav:' + slug + '@@' + e.label.toUpperCase()); }
   } catch (e) {}
   try {
     const r = eps.length ? null : await Promise.race([
@@ -554,7 +554,7 @@ async function detail(reqIn) {
       }
     }
   } catch (e) {}
-  if (!eps.length) { try { const ur = await req.get('https://site-fetch.li768435813.workers.dev/njav?slug=' + encodeURIComponent(slug), { headers: { 'User-Agent': UA }, timeout: 60000, validateStatus: () => true }); const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data; if (uj && uj.ok) { let st = uj.streams || []; if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame, uj.cookie); for (const e of st) eps.push(e.label.toUpperCase() + '$' + e.url); } } catch (e) {} }
+  if (!eps.length) { try { const ur = await req.get('https://site-fetch.li768435813.workers.dev/njav?slug=' + encodeURIComponent(slug), { headers: { 'User-Agent': UA }, timeout: 60000, validateStatus: () => true }); const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data; if (uj && uj.ok) { let st = uj.streams || []; if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame, uj.cookie); for (const e of st) eps.push(e.label.toUpperCase() + '$njav:' + slug + '@@' + e.label.toUpperCase()); } } catch (e) {} }
   if (!eps.length) { eps.push('1080P$njav:' + slug + '@@1080P'); eps.push('720P$njav:' + slug + '@@720P'); }
   // 字幕：片名带番号才接（subExtractCode 能抠出号才登记＋预热），不带不接。
   if (subExtractCode(title)) {
@@ -599,8 +599,8 @@ async function play(reqIn) {
     if (uj && uj.ok) {
       let st = uj.streams || [];
       if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame, uj.cookie);
-      if (!st.length && uj.frame) { const server = reqIn && reqIn.server; if (server && typeof server.messageToDart === 'function') { const sn = await server.messageToDart({ action: 'sniff', opt: { url: 'https://www.njav.com/vv/' + slug, timeout: 30000, rule: '(\.m3u8|helvid\.com/m/)' } }); if (sn && sn.url) { const st2 = await streamsFromFrame(sn.url); const hit2 = st2.find((e) => e.label.toUpperCase() === want) || st2[0]; const pu = proxyM3u8Url(reqIn, hit2 ? hit2.url : sn.url, ''); return { parse: 0, url: pu || (hit2 ? hit2.url : sn.url), header: { 'User-Agent': UA } }; } } }
-      if (st.length) { const hit = st.find((e) => e.label.toUpperCase() === want) || st[0]; const pu = proxyM3u8Url(reqIn, hit.url, ''); return { parse: 0, url: pu || hit.url, header: { 'User-Agent': UA } }; }
+      if (!st.length && uj.frame) { const server = reqIn && reqIn.server; if (server && typeof server.messageToDart === 'function') { const sn = await server.messageToDart({ action: 'sniff', opt: { url: 'https://www.njav.com/vv/' + slug, timeout: 30000, rule: '(\.m3u8|helvid\.com/m/)' } }); if (sn && sn.url) { const st2 = await streamsFromFrame(sn.url); const hit2 = st2.find((e) => e.label.toUpperCase() === want) || st2[0]; const pu = proxyM3u8Url(reqIn, hit2 ? hit2.url : sn.url, ''); return { parse: 0, url: pu || (hit2 ? hit2.url : sn.url), header: PLAY_HEADERS }; } } }
+      if (st.length) { const hit = st.find((e) => e.label.toUpperCase() === want) || st[0]; const pu = proxyM3u8Url(reqIn, hit.url, ''); return { parse: 0, url: pu || hit.url, header: PLAY_HEADERS }; }
     }
   } catch (e) {}
   let resolved = null;
@@ -617,7 +617,7 @@ async function play(reqIn) {
   }
   let url = '';
   const relayHit = resolved.tiers.find((v) => v.relay && v.label.toUpperCase() === want) || resolved.tiers.find((v) => v.relay);
-  if (relayHit) return { parse: 0, url: relayHit.url, header: { 'User-Agent': UA } };
+  if (relayHit) return { parse: 0, url: relayHit.url, header: PLAY_HEADERS };
   if (want === 'ALT') {
     url = resolved.alt || (resolved.tiers.length ? resolved.tiers[0].url : '');
   } else if (want === 'BEST') {
@@ -629,7 +629,7 @@ async function play(reqIn) {
   if (!url) return { parse: 1, url: durl };
   // 字幕：只在 detail 登记过（即片名带番号）的地址上查；无登记不带 subs 键。
   const subs = subNameCache.has(id) ? await subSearchAll(id).catch(() => []) : [];
-  const playHdrs = { 'User-Agent': UA }; // helvid 配方：播放头只带 UA（REX 1.0.10 真机证实）
+  const playHdrs = PLAY_HEADERS;
   const result = { parse: 0, url, header: playHdrs };
   if (subs && subs.length) result.subs = subs;
   return result;
@@ -1041,7 +1041,7 @@ async function streamsFromFrameOne(frameUrl, cookie) {
     const m = html.match(/"m3u8"\s*:\s*"([^"]+)"/) || html.match(/(https?:\\?\/\\?\/[^\s"'<>]+\.m3u8[^\s"'<>]*)/);
     if (!m) return [];
     const master = m[1].replace(/\\\//g, '/').replace(/&amp;/g, '&').replace(/\\u0026/g, '&');
-    const mr = await req.get(master, { headers: { 'User-Agent': UA }, timeout: 20000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+    const mr = await req.get(master, { headers: { 'User-Agent': UA, 'Referer': 'https://upload18.org/' }, timeout: 20000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
     const mt = String(mr.data || '');
     const out = []; const lines = mt.split('\n');
     for (let i = 0; i < lines.length; i++) {
@@ -1076,8 +1076,7 @@ async function m3u8Proxy(reqIn, reply) {
   const m3u8Url = dec(q.u);
   const referer = dec(q.r);
   if (!m3u8Url) { reply.code(400).send('bad'); return; }
-  // helvid 配方（njav 真机版）：只带 iPhone UA、不带 Referer。
-  const headers = { 'User-Agent': UA };
+  const headers = PLAY_HEADERS;
   let raw = '';
   try {
     const r = await req.get(m3u8Url, { headers, timeout: 20000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
