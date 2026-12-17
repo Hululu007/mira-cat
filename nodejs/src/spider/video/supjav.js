@@ -253,15 +253,56 @@ function cleanTitle(raw) {
   return s;
 }
 
-let SJ_DIAG = { u18: -9, dir: -9 };
+// 2026-12-18 六修（用户令）：猫源 supjav 加详情诊断，像 SexTB 那样放标题头+
+// 详情内容，截图一次定断点，不用来回测。只加诊断、不改播放链：btn=站方按钮数
+// play=播放页 iframe 主机 u18=登录腿行数/http/ok/cookie dir=直取腿行数
+// tiers=详情档位行数 probe=档位播单+首分片探活状态。确认后删。
+let SJ_DIAG = {};
+function sjResetDiag() {
+  SJ_DIAG = { btn: -9, play: 'NO_CODE', u18: -9, u18http: -9, u18ok: '?', u18err: '-',
+    u18frame: '-', u18cookie: '?', u18streams: -9, dir: -9, dirArr: [], frameArr: [],
+    masterD: '-', masterF: '-', mcall: 0, tiers: -9, probe: '-', stage: 'START' };
+}
+sjResetDiag();
+function sjHost(u) {
+  const s = String(u || '');
+  if (s.indexOf('upload18.org') >= 0) return 'u18';
+  if (s.indexOf('playrandom.click') >= 0) return 'pr';
+  if (s.indexOf('playfree.sbs') >= 0) return 'pfs';
+  if (s.indexOf('playfree.cyou') >= 0) return 'pfc';
+  if (s.indexOf('helvid.com') >= 0) return 'helvid';
+  const m = s.match(/^https?:\/\/([^/]+)/);
+  return m ? m[1] : '-';
+}
+function sjDiagShort() {
+  return '[SJ6 btn:' + SJ_DIAG.btn + ' play:' + SJ_DIAG.play +
+    ' u18:' + SJ_DIAG.u18 + '/' + SJ_DIAG.u18http + SJ_DIAG.u18ok + 'ck' + SJ_DIAG.u18cookie +
+    ' dir:' + SJ_DIAG.dir + ' tiers:' + SJ_DIAG.tiers + ' probe:' + SJ_DIAG.probe + ']';
+}
+function sjDiagFull() {
+  return '诊断SJ6 stage:' + SJ_DIAG.stage + ' btn:' + SJ_DIAG.btn + ' play:' + SJ_DIAG.play +
+    ' u18行:' + SJ_DIAG.u18 + ' u18http:' + SJ_DIAG.u18http + ' u18ok:' + SJ_DIAG.u18ok +
+    ' u18err:' + SJ_DIAG.u18err + ' u18frame:' + SJ_DIAG.u18frame + ' cookie:' + SJ_DIAG.u18cookie +
+    ' u18streams:' + SJ_DIAG.u18streams +
+    ' dir行:' + SJ_DIAG.dir + ' dirhosts:' + (SJ_DIAG.dirArr.join(',') || '-') +
+    ' frame:' + (SJ_DIAG.frameArr.join(',') || '-') +
+    ' master直:' + SJ_DIAG.masterD + ' master中转:' + SJ_DIAG.masterF + ' master次:' + SJ_DIAG.mcall +
+    ' tiers:' + SJ_DIAG.tiers + ' probe:' + SJ_DIAG.probe;
+}
 async function detail(reqIn) {
-  SJ_DIAG = { u18: -9, dir: -9 };
+  sjResetDiag();
   const body = reqIn?.body || {};
   const rawId = String(Array.isArray(body.id) ? body.id[0] : body.id || '');
   if (!rawId) return { list: [] };
   const durl = rawId.startsWith('http') ? rawId : SITE + rawId;
   const html = await getHtml(durl);
-  if (!html) return { list: [] };
+  if (!html) {
+    SJ_DIAG.stage = 'NO_HTML'; SJ_DIAG.btn = 0; SJ_DIAG.tiers = 0; SJ_DIAG.probe = 'NO_HTML';
+    return { list: [{ vod_id: durl, vod_name: sjDiagShort() + ' 诊断', vod_pic: '',
+      vod_remarks: sjDiagShort(), vod_class: '', vod_actor: '',
+      vod_content: sjDiagFull(), vod_play_from: 'SupJav', vod_play_url: 'VIP1$' + durl }] };
+  }
+  SJ_DIAG.stage = 'HTML_OK';
   const ogT = html.match(/og:title" content="([^"]+)"/);
   const h1 = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/);
   const name = cleanTitle(ogT ? ogT[1] : (h1 ? h1[1] : ''));
@@ -282,6 +323,7 @@ async function detail(reqIn) {
     label = label.replace(/^VIP\s*(\d+)$/i, 'VIP$1'); if (!label) label = 'VIP' + idx;
     eps.push(label + '$' + dm[1]);
   }
+  SJ_DIAG.btn = idx;
   if (!eps.length) eps.push('VIP1$' + durl);
   // 2026-12-13 用户令：详情出分辨率选择。并行解析各服务器按钮到
   // master 变体档位，档位行排前；解析不到档位时保留原服务器行，
@@ -296,8 +338,9 @@ async function detail(reqIn) {
         if (!/\/play\//.test(playUrl)) return [];
         const playPage = await fetchPlayPage(playUrl, durl);
         const im = playPage.match(/<iframe[^>]+src="([^"]+)"/i);
-        if (!im) return [];
+        if (!im) { if (SJ_DIAG.play === 'NO_CODE') SJ_DIAG.play = 'NO_IFRAME_len' + playPage.length; return []; }
         const embedUrl = im[1].startsWith('//') ? 'https:' + im[1] : im[1];
+        if (SJ_DIAG.play === 'NO_CODE') SJ_DIAG.play = sjHost(embedUrl);
         // 2026-12-17: u18 登录腿与直取腿并行（旧版详情只直取，嵌页被拦的片
         // 详情只剩 VIP 行、点播再串行等 u18 60 秒转圈）。任一腿出档位即用。
         const rows = await raceRows([
@@ -315,11 +358,35 @@ async function detail(reqIn) {
         tierRows.push(label + '$' + r.url);
       }
     }
+    SJ_DIAG.tiers = tierRows.length;
     if (tierRows.length >= 1) {
       eps.length = 0;
       for (const tr of tierRows) eps.push(tr);
     }
   } catch (e) { /* 保留原服务器行 */ }
+  if (SJ_DIAG.tiers < 0) SJ_DIAG.tiers = 0;
+  SJ_DIAG.stage = 'ROWS_DONE';
+  // 诊断探活：详情档位行逐档探播单+首分片（并行、6 秒封顶），
+  // probe 全 OK 而点播转圈 = 断点在点播/代理/播放器头，不在解析。
+  try {
+    const tierEps = eps.filter((e) => e.indexOf('@@') >= 0).slice(0, 3);
+    if (!tierEps.length) SJ_DIAG.probe = 'NO_TIER';
+    else {
+      const parts = await Promise.all(tierEps.map(async (e) => {
+        const label = e.slice(0, e.indexOf('$'));
+        const b64 = e.split('@@')[2] || '';
+        let u = '';
+        try { u = Buffer.from(b64.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8'); } catch (err) { u = ''; }
+        if (!u) return label + ':NO_URL';
+        const code = await Promise.race([
+          probeDiag(u).catch(() => 'ERR'),
+          new Promise((r) => setTimeout(() => r('TIMEOUT'), 6000)),
+        ]);
+        return label + ':' + code;
+      }));
+      SJ_DIAG.probe = parts.join(',');
+    }
+  } catch (e) { SJ_DIAG.probe = 'ERR'; }
   const catNames = [];
   const catRe = /href="https?:\/\/supjav\.(?:xxx|com)\/category\/([^"]+)"[^>]*>([^<]+)</g;
   let cm;
@@ -337,12 +404,12 @@ async function detail(reqIn) {
   }
   const vod = {
     vod_id: durl,
-    vod_name: '[SJ5 u18:' + SJ_DIAG.u18 + ' dir:' + SJ_DIAG.dir + ' tiers:' + eps.length + '] ' + name,
+    vod_name: sjDiagShort() + ' ' + name,
     vod_pic: pic,
-    vod_remarks: '',
+    vod_remarks: sjDiagShort(),
     vod_class: catNames.join(' / '),
     vod_actor: actors.join(' '),
-    vod_content: name,
+    vod_content: sjDiagFull() + '\n' + name,
     vod_play_from: 'SupJav',
     vod_play_url: eps.join('#'),
   };
@@ -388,10 +455,12 @@ function embedVariants(embedUrl) {
   return out;
 }
 async function resolveUpload18(embedUrl) {
+  SJ_DIAG.dirArr = [];
   const one = async (variant) => {
     let pageUrl = variant;
     let html = await fastGet(pageUrl, SITE + '/');
     let found = extractM3u8(html);
+    if (!html) SJ_DIAG.dirArr.push(sjHost(variant) + ':NO_HTML');
     for (let hop = 0; hop < 3 && !found; hop++) {
       const im = String(html || '').match(/<iframe[^>]+src=["']([^"']+)["']/i);
       if (!im) break;
@@ -407,7 +476,8 @@ async function resolveUpload18(embedUrl) {
       pageUrl = frameUrl;
       found = extractM3u8(html);
     }
-    if (found) LAST_PLAY_PAGE = pageUrl;
+    if (found) { LAST_PLAY_PAGE = pageUrl; SJ_DIAG.dirArr.push(sjHost(variant) + ':M3U8@' + sjHost(found)); }
+    else if (html) SJ_DIAG.dirArr.push(sjHost(variant) + ':NO_M3U8');
     return found || '';
   };
   // 三修：二修 Promise.all 等最慢主机（每主机逐跳 5 秒），改先出 m3u8 者胜。
@@ -424,15 +494,17 @@ async function resolveUpload18(embedUrl) {
 async function getMasterText(url) {
   // 四修：旧版直连失败落 getHtml，getHtml 见 >200 字节就回（403 拦截页也算），
   // 档位解析为空只剩一条假名行。改直连+dfetch 并行、须含 #EXTM3U 才算。
-  const one = async (u) => {
+  SJ_DIAG.mcall++;
+  const one = async (u, tag) => {
     try {
       const r = await req.get(u, { headers: { 'User-Agent': UA, 'Referer': 'https://upload18.org/' }, timeout: 8000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
       const text = typeof r.data === 'string' ? r.data : '';
+      SJ_DIAG[tag] = r.status + (text.includes('#EXTM3U') ? 'M3U8' : 'len' + text.length);
       if (r.status >= 200 && r.status < 300 && text.includes('#EXTM3U')) return text;
-    } catch (e) { /* 竞速 */ }
+    } catch (e) { SJ_DIAG[tag] = 'ERR'; }
     return '';
   };
-  const legs = [one(url), one(DFETCH + encodeURIComponent(url))];
+  const legs = [one(url, 'masterD'), one(DFETCH + encodeURIComponent(url), 'masterF')];
   return new Promise((resolve) => {
     let done = false, left = legs.length;
     for (const leg of legs) leg.then((x) => {
@@ -562,12 +634,19 @@ async function u18Rows(embedUrl) {
   const target = variants.find((v) => v.indexOf('upload18.org') >= 0) || variants[0];
   try {
     const ur = await req.get('https://site-fetch.li768435813.workers.dev/u18?u=' + encodeURIComponent(target), { headers: { 'User-Agent': UA }, timeout: 10000, validateStatus: () => true });
+    SJ_DIAG.u18http = ur && ur.status != null ? ur.status : -1;
     const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data;
+    SJ_DIAG.u18ok = uj && uj.ok ? 'Y' : 'N';
+    SJ_DIAG.u18cookie = uj && uj.cookie ? 'Y' : 'N';
+    SJ_DIAG.u18frame = uj && uj.frame ? sjHost(uj.frame) : '-';
+    if (uj && uj.error) SJ_DIAG.u18err = String(uj.error).replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 24) || '-';
     if (!uj || !uj.ok) return [];
     let st = uj.streams || [];
+    SJ_DIAG.u18streams = st.length;
     if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame, target, uj.cookie || '');
+    SJ_DIAG.u18streams = st.length;
     if (st.length) return st.map((e) => ({ name: String(e.label || e.name || 'Upload18').toUpperCase(), url: e.url })).filter((e) => e.url);
-  } catch (e) { /* 直取腿竞速兜底 */ }
+  } catch (e) { SJ_DIAG.u18ok = 'ERR'; }
   return [];
 }
 // 候选探活三态：播单 + 首分片（Range，TS 同步字 0x47 或 ftyp）。
@@ -592,6 +671,28 @@ async function probeCandidate(url) {
     if (sr.status >= 400) return 'dead';
     return 'unknown';
   } catch (e) { return 'unknown'; }
+}
+// 诊断探活（只读状态码）：播单状态 + 首分片状态/魔数，详情诊断用。
+async function probeDiag(url, depth) {
+  depth = depth || 0;
+  try {
+    const r = await req.get(url, { headers: { 'User-Agent': UA, 'Referer': 'https://upload18.org/' }, timeout: 5000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+    const text = typeof r.data === 'string' ? r.data : '';
+    if (!text.includes('#EXTM3U')) return 'PL' + r.status + 'len' + text.length;
+    let seg = '';
+    for (const line of text.split('\n')) {
+      const t2 = line.trim();
+      if (t2 && !t2.startsWith('#')) { seg = t2; break; }
+    }
+    if (!seg) return 'PL' + r.status + 'NOSEG';
+    let segUrl = seg;
+    try { segUrl = new URL(seg, url).toString(); } catch (e) { /* keep */ }
+    if (/\.m3u8(\?|$)/i.test(segUrl) && depth < 2) return 'PL' + r.status + '>' + await probeDiag(segUrl, depth + 1);
+    const sr = await req.get(segUrl, { headers: { 'User-Agent': UA, 'Referer': 'https://upload18.org/', Range: 'bytes=0-255' }, timeout: 5000, responseType: 'arraybuffer', validateStatus: () => true });
+    const buf = sr && sr.data ? Buffer.from(sr.data) : Buffer.alloc(0);
+    const magic = buf.length >= 4 && buf[0] === 0x47 ? 'TS' : (buf.length >= 8 && buf.slice(4, 8).toString() === 'ftyp' ? 'FTYP' : 'len' + buf.length);
+    return 'PL' + r.status + 'SEG' + sr.status + magic;
+  } catch (e) { return 'ERR'; }
 }
 // 候选排序：点中档位优先，其余高档在前；并行探活，验通第一，
 // 全未验通回第一个未确诊死的（不回确诊死行堵死播放）。
@@ -1221,7 +1322,7 @@ async function streamsFromFrameOne(frameUrl, referer, cookie) {
   try {
     const html = await fastGet(frameUrl, referer || 'https://upload18.org/', cookie);
     const m = html.match(/"m3u8"\s*:\s*"([^"]+)"/) || html.match(/(https?:\\?\/\\?\/[^\s"'<>]+\.m3u8[^\s"'<>]*)/);
-    if (!m) return [];
+    if (!m) { SJ_DIAG.frameArr.push(sjHost(frameUrl) + ':' + (html ? 'NO_M3U8' : 'NO_HTML')); return []; }
     const master = m[1].replace(/\\\//g, '/').replace(/&amp;/g, '&');
     const mt = await getMasterText(master);
     const out = []; const lines = mt.split('\n');
@@ -1232,6 +1333,7 @@ async function streamsFromFrameOne(frameUrl, referer, cookie) {
       if (!u) continue; try { u = new URL(u, master).toString(); } catch (e) {}
       out.push({ label: nm ? nm[1].toUpperCase() : (rm ? rm[2] + 'P' : 'Upload18'), url: u });
     }
+    SJ_DIAG.frameArr.push(sjHost(frameUrl) + ':M3U8tiers' + out.length);
     return out.length ? out : [{ label: 'Upload18', url: master }];
   } catch (e) { return []; }
 }
