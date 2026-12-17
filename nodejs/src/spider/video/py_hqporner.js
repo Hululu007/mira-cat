@@ -36,9 +36,9 @@ async function getHtml(url, timeoutMs) {
   // 直连（手机出口可能通）-> dfetch Vercel 中转（须白名单加 hqporner.com/mydaddy.cc）
   // -> site-fetch（白名单补上后可用）-> jina。任一腿出真内容即用。
   const legs = [
+    'https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(url),
     url,
     'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=' + encodeURIComponent(url),
-    'https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(url),
     'https://r.jina.ai/' + url,
   ];
   for (let i = 0; i < legs.length; i++) {
