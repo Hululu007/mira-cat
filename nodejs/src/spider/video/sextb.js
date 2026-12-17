@@ -789,13 +789,25 @@ function adSrcsOf(html, origin) {
 }
 let SX_AV_CACHE = { av: '', ts: 0 }; let SX_AV_PROMISE = null;
 async function ensureAv(sess) {
-  if (sess.av) return sess.av;
+  // 2026-12-17 大退重进 E_ADBLOCK 根因（实测坐实）：popup.js 地址带每会话
+  // 哈希（/js/popup.js/<32hex>，同会话不变、换会话必变），av 名单必须与
+  // 本次会话详情页的广告脚本逐条一致。旧版全局缓存 30 分钟复用上一会话
+  // 的名单，首次进能播、大退重进拿旧哈希恒 E_ADBLOCK（av4/4 也拦）。
+  // 改：av 只认当前 sess.html 现抽的名单；不一致就重取，永不跨会话复用。
+  const curSrcs = adSrcsOf(sess.html, sess.origin);
+  if (sess.av) {
+    try { const old = JSON.parse(sess.av); if (old.length === curSrcs.length && old.every((u, i) => u === curSrcs[i])) { SX_AV_INFO = old.length + '/' + curSrcs.length; return sess.av; } } catch (e) {}
+    sess.av = '';
+  }
   // 2026-12-15 二修：广告脚本全站同一套（实测 mfyd-130-rm/sw-407-rm/dldss-580-rm
   // 四条 src 完全相同，合计约 700KB）。旧版每部详情 4 秒超时重取四条，手机上
   // 常缺一条，av 名单不全被站方判拦截（没证明一天只放 2 部，正对上播几部后
   // 全转圈）。改：完整取到一次后全局缓存 30 分钟复用；12 秒超时；缺的重试
   // 一次；不完整不进全局缓存（下部再取），本部仍发已取到的名单。
-  if (SX_AV_CACHE.av && Date.now() - SX_AV_CACHE.ts < 30 * 60 * 1000) { sess.av = SX_AV_CACHE.av; try { const n = JSON.parse(sess.av).length; SX_AV_INFO = n + '/' + n; } catch (e) {} return sess.av; }
+  if (SX_AV_CACHE.av && Date.now() - SX_AV_CACHE.ts < 30 * 60 * 1000) {
+    try { const old = JSON.parse(SX_AV_CACHE.av); if (old.length === curSrcs.length && old.every((u, i) => u === curSrcs[i])) { sess.av = SX_AV_CACHE.av; SX_AV_INFO = old.length + '/' + curSrcs.length; return sess.av; } } catch (e) {}
+    SX_AV_CACHE = { av: '', ts: 0 }; // 上一会话的名单作废，不许再用
+  }
   if (SX_AV_PROMISE) { const v = await SX_AV_PROMISE.catch(() => ''); if (v) { sess.av = v; return v; } }
   const work = ensureAvInner(sess);
   SX_AV_PROMISE = work;
@@ -874,6 +886,12 @@ async function ajaxEmbedInner(durl, epName) {
     if (rot.next_pt) { sess.pt = rot.next_pt; if (rot.next_pk) sess.pk = rot.next_pk; sess.ts = Date.now(); }
     if (rot.embed) { sxLast(durl, ep.name + ':EMBED_OK av' + (SX_AV_INFO || '?')); SX_EMBED_CACHE.set(durl + '@' + ep.name, { embed: rot.embed, ts: Date.now() }); return rot.embed; }
     // pt/会话失效才重取详情换新会话；其他错误（线路本身死）不重试烧时间
+    if (/E_ADBLOCK/i.test(String(rot.error || '')) && round === 0) {
+      // av 与本会话对不上（大退重进旧名单）：清缓存、换新会话现抽 av 重试一次，不直接判死
+      SX_AV_CACHE = { av: '', ts: 0 }; SX_SESS_CACHE.delete(durl);
+      sxLast(durl, ep.name + ':E_ADBLOCK_RETRY av' + (SX_AV_INFO || '?'));
+      continue;
+    }
     if (/E_ADBLOCK|E_HUMAN/i.test(String(rot.error || ''))) { SX_GATE = String(rot.error); SX_GATE_TS = Date.now(); SX_GATE_URL = durl; sxLast(durl, ep.name + ':' + String(rot.error) + ' av' + (SX_AV_INFO || '?')); return ''; }
     if (!/E_TOK|E_SID|E_PT/i.test(String(rot.error || SX_STAGE))) { sxLast(durl, ep.name + ':' + String(rot.error || SX_STAGE || 'NO_EMBED') + ' av' + (SX_AV_INFO || '?')); return ''; } // 其他错误重取会话也没用
     SX_SESS_CACHE.delete(durl);
