@@ -62,25 +62,30 @@ async function fetchText(url, referer, jinaHtml) {
 }
 
 async function fetchParsed(url, parser) {
+  // 2026-12-18: legs in parallel, first parse-ok wins. Serial direct20+dfetch20
+  // +jina20 could exceed app limit before a working leg returned (load-fail).
   const legs = [
     () => fetchText(url, ZH + '/'),
     () => fetchText(DFETCH + enc(url), ''),
     () => fetchText('https://r.jina.ai/' + url, '', true),
   ];
-  let lastHtml = '';
-  let lastParsed = null;
-  for (let i = 0; i < legs.length; i++) {
-    let html = '';
-    try { html = await legs[i](); } catch (e) { html = ''; }
-    if (!html) continue;
-    lastHtml = html;
-    let parsed = null;
-    try { parsed = parser(html); } catch (e) { parsed = null; }
-    lastParsed = parsed;
-    const ok = Array.isArray(parsed) ? parsed.length > 0 : !!parsed;
-    if (ok) return { html, parsed };
-  }
-  return { html: lastHtml, parsed: lastParsed };
+  return await new Promise((resolve) => {
+    let pending = legs.length, done = false, lastHtml = '', lastParsed = null;
+    const finish = () => { if (!done) { done = true; resolve({ html: lastHtml, parsed: lastParsed }); } };
+    legs.forEach((leg) => {
+      Promise.resolve().then(leg).then((html) => {
+        if (done) return;
+        if (html) {
+          let parsed = null;
+          try { parsed = parser(html); } catch (e) { parsed = null; }
+          if (!lastHtml) { lastHtml = html; lastParsed = parsed; }
+          const ok = Array.isArray(parsed) ? parsed.length > 0 : !!parsed;
+          if (ok) { done = true; resolve({ html, parsed }); return; }
+        }
+        if (--pending <= 0) finish();
+      }).catch(() => { if (--pending <= 0) finish(); });
+    });
+  });
 }
 
 function parseCards(html) {
