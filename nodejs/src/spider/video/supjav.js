@@ -108,19 +108,21 @@ const DFETCH = 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=';
 // （须含 iframe/PLAYER_CONFIG/m3u8，拦截页不算）、8 秒封顶，先出内容者胜。
 // dfetch 白名单已含 playrandom/upload18/playfree.cyou/sbs 且嵌页族用 iPhone UA
 // + r 参数传上一跳 Referer（f4-sess dfetch.js isEmbed 分支）。
-async function fastGet(url, referer) {
+async function fastGet(url, referer, cookie) {
   const ref = referer || SITE + '/';
   const accept = (data) => data && data.length > 200 && data.indexOf('Just a moment') < 0 &&
     (data.indexOf('<iframe') >= 0 || data.indexOf('PLAYER_CONFIG') >= 0 || data.indexOf('.m3u8') >= 0);
-  const one = async (u) => {
+  const one = async (u, withCookie) => {
     try {
-      const r = await req.get(u, { headers: { 'User-Agent': UA, 'Referer': ref }, timeout: 8000, responseType: 'text', transformResponse: [(x) => x], validateStatus: () => true });
+      const hdrs = { 'User-Agent': UA, 'Referer': ref };
+      if (withCookie && cookie) hdrs.Cookie = cookie;
+      const r = await req.get(u, { headers: hdrs, timeout: 8000, responseType: 'text', transformResponse: [(x) => x], validateStatus: () => true });
       const data = r && typeof r.data === 'string' ? r.data : '';
       if (r && r.status >= 200 && r.status < 300 && accept(data)) return data;
     } catch (e) { /* 竞速落败 */ }
     return '';
   };
-  const legs = [one(url), one(DFETCH + encodeURIComponent(url) + '&r=' + encodeURIComponent(ref))];
+  const legs = [one(url, true), one(DFETCH + encodeURIComponent(url) + '&r=' + encodeURIComponent(ref), false)];
   return new Promise((resolve) => {
     let done = false, left = legs.length;
     for (const leg of legs) leg.then((data) => {
@@ -251,7 +253,9 @@ function cleanTitle(raw) {
   return s;
 }
 
+let SJ_DIAG = { u18: -9, dir: -9 };
 async function detail(reqIn) {
+  SJ_DIAG = { u18: -9, dir: -9 };
   const body = reqIn?.body || {};
   const rawId = String(Array.isArray(body.id) ? body.id[0] : body.id || '');
   if (!rawId) return { list: [] };
@@ -297,8 +301,8 @@ async function detail(reqIn) {
         // 2026-12-17: u18 登录腿与直取腿并行（旧版详情只直取，嵌页被拦的片
         // 详情只剩 VIP 行、点播再串行等 u18 60 秒转圈）。任一腿出档位即用。
         const rows = await raceRows([
-          u18Rows(embedUrl).catch(() => []),
-          resolveUpload18(embedUrl).then(async (m3u8) => m3u8 ? rowsOfMaster(m3u8, embedUrl) : []).catch(() => []),
+          u18Rows(embedUrl).then((r) => { SJ_DIAG.u18 = r.length; return r; }).catch(() => { SJ_DIAG.u18 = -1; return []; }),
+          resolveUpload18(embedUrl).then(async (m3u8) => { SJ_DIAG.dir = m3u8 ? 1 : 0; return m3u8 ? rowsOfMaster(m3u8, embedUrl) : []; }).catch(() => { SJ_DIAG.dir = -1; return []; }),
         ], 20000);
         return rows.map((r) => ({ name: r.name, url: playUrl + '@@' + r.name + '@@' + b64url(r.url) }));
       } catch (e) { return []; }
@@ -333,7 +337,7 @@ async function detail(reqIn) {
   }
   const vod = {
     vod_id: durl,
-    vod_name: name,
+    vod_name: '[SJ5 u18:' + SJ_DIAG.u18 + ' dir:' + SJ_DIAG.dir + ' tiers:' + eps.length + '] ' + name,
     vod_pic: pic,
     vod_remarks: '',
     vod_class: catNames.join(' / '),
@@ -422,7 +426,7 @@ async function getMasterText(url) {
   // 档位解析为空只剩一条假名行。改直连+dfetch 并行、须含 #EXTM3U 才算。
   const one = async (u) => {
     try {
-      const r = await req.get(u, { headers: { 'User-Agent': UA }, timeout: 8000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+      const r = await req.get(u, { headers: { 'User-Agent': UA, 'Referer': 'https://upload18.org/' }, timeout: 8000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
       const text = typeof r.data === 'string' ? r.data : '';
       if (r.status >= 200 && r.status < 300 && text.includes('#EXTM3U')) return text;
     } catch (e) { /* 竞速 */ }
@@ -525,8 +529,8 @@ async function m3u8Proxy(reqIn, reply) {
   const m3u8Url = dec(q.u);
   const referer = dec(q.r);
   if (!m3u8Url) { reply.code(400).send('bad'); return; }
-  // helvid 配方（njav 真机版）：只带 iPhone UA、不带 Referer。
-  const headers = { 'User-Agent': UA };
+  // 五修照 javmobile 真机配方：helvid 只认 upload18 Referer（带站方 Referer 403、无 Referer 现也转圈）。
+  const headers = { 'User-Agent': UA, 'Referer': 'https://upload18.org/' };
   let raw = '';
   try {
     const r = await req.get(m3u8Url, { headers, timeout: 20000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
@@ -536,6 +540,13 @@ async function m3u8Proxy(reqIn, reply) {
     try {
       const resp = await fetch(m3u8Url, { headers });
       if (resp && resp.ok) raw = await resp.text();
+    } catch (e) { /* ignore */ }
+  }
+  if (!raw || !raw.includes('#EXTM3U')) {
+    try {
+      const r2 = await req.get(DFETCH + encodeURIComponent(m3u8Url) + '&r=' + encodeURIComponent('https://upload18.org/'), { headers, timeout: 15000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+      const t2 = r2 && typeof r2.data === 'string' ? r2.data : '';
+      if (t2.includes('#EXTM3U')) raw = t2;
     } catch (e) { /* ignore */ }
   }
   if (!raw || !raw.includes('#EXTM3U')) { reply.redirect(m3u8Url); return; }
@@ -554,7 +565,7 @@ async function u18Rows(embedUrl) {
     const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data;
     if (!uj || !uj.ok) return [];
     let st = uj.streams || [];
-    if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame, target);
+    if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame, target, uj.cookie || '');
     if (st.length) return st.map((e) => ({ name: String(e.label || e.name || 'Upload18').toUpperCase(), url: e.url })).filter((e) => e.url);
   } catch (e) { /* 直取腿竞速兜底 */ }
   return [];
@@ -563,7 +574,7 @@ async function u18Rows(embedUrl) {
 // ok=验通，dead=确诊死（4xx/5xx），unknown=超时等未知不误杀。
 async function probeCandidate(url) {
   try {
-    const r = await req.get(url, { headers: { 'User-Agent': UA }, timeout: 5000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+    const r = await req.get(url, { headers: { 'User-Agent': UA, 'Referer': 'https://upload18.org/' }, timeout: 5000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
     const text = typeof r.data === 'string' ? r.data : '';
     if (!text.includes('#EXTM3U')) return r.status >= 400 ? 'dead' : 'unknown';
     let seg = '';
@@ -575,7 +586,7 @@ async function probeCandidate(url) {
     let segUrl = seg;
     try { segUrl = new URL(seg, url).toString(); } catch (e) { /* keep */ }
     if (/\.m3u8(\?|$)/i.test(segUrl)) return probeCandidate(segUrl);
-    const sr = await req.get(segUrl, { headers: { 'User-Agent': UA, Range: 'bytes=0-255' }, timeout: 5000, responseType: 'arraybuffer', validateStatus: () => true });
+    const sr = await req.get(segUrl, { headers: { 'User-Agent': UA, 'Referer': 'https://upload18.org/', Range: 'bytes=0-255' }, timeout: 5000, responseType: 'arraybuffer', validateStatus: () => true });
     const buf = sr && sr.data ? Buffer.from(sr.data) : Buffer.alloc(0);
     if ((sr.status === 200 || sr.status === 206) && buf.length >= 4 && (buf[0] === 0x47 || buf.slice(4, 8).toString() === 'ftyp')) return 'ok';
     if (sr.status >= 400) return 'dead';
@@ -624,7 +635,7 @@ async function play(reqIn) {
   const body = reqIn?.body || {};
   let id = subNormKey(String(body.id || ''));
   const subsP = subSearchAll(id).catch(() => []);
-  const headers = { 'User-Agent': UA };
+  const headers = { 'User-Agent': UA, 'Referer': 'https://upload18.org/' };
   // 档位行 id: 播放页@@档位@@详情时铸的变体地址(b64)。点播现铸新地址
   // （详情铸的可能过期/绑出口），现铸全灭才用详情存的变体兜底。
   let wantLabel = '';
@@ -1192,11 +1203,11 @@ async function crossMissAV(code) {
   } catch (e) { return []; }
 }
 function codeOf(s) { const m = String(s || '').toLowerCase().match(/([a-z]{2,})-?(\d{3,})/); return m ? m[1] + '-' + m[2] : ''; }
-async function streamsFromFrame(frameUrl, referer) {
+async function streamsFromFrame(frameUrl, referer, cookie) {
   // 四修：旧版三主机串行各 12 秒，超过 raceRows 14 秒截止，u18 腿永远来不及出行。
   // 改三主机并行、先出档位者胜；每主机直连+dfetch 并行（fastGet 内容验收）。
   const hostVariants = [frameUrl, frameUrl.replace(/\.playfree\.(sbs|cyou)\//, '.playrandom.click/'), frameUrl.replace(/\.playrandom\.click\//, '.playfree.sbs/')];
-  const legs = hostVariants.map((fv) => streamsFromFrameOne(fv, referer).catch(() => []));
+  const legs = hostVariants.map((fv) => streamsFromFrameOne(fv, referer, cookie).catch(() => []));
   return new Promise((resolve) => {
     let done = false, left = legs.length;
     for (const leg of legs) leg.then((st) => {
@@ -1206,9 +1217,9 @@ async function streamsFromFrame(frameUrl, referer) {
     }).catch(() => { if (!done && --left <= 0) { done = true; resolve([]); } });
   });
 }
-async function streamsFromFrameOne(frameUrl, referer) {
+async function streamsFromFrameOne(frameUrl, referer, cookie) {
   try {
-    const html = await fastGet(frameUrl, referer || 'https://upload18.org/');
+    const html = await fastGet(frameUrl, referer || 'https://upload18.org/', cookie);
     const m = html.match(/"m3u8"\s*:\s*"([^"]+)"/) || html.match(/(https?:\\?\/\\?\/[^\s"'<>]+\.m3u8[^\s"'<>]*)/);
     if (!m) return [];
     const master = m[1].replace(/\\\//g, '/').replace(/&amp;/g, '&');
