@@ -275,10 +275,10 @@ async function detail(reqIn) {
     // 集名禁用 # 与 $（App 按 # 分集、按 $ 分集名与地址）：站方按钮名「VIP #1」
     // 含 # 会被 App 拆成「VIP」「1」两条假线路，第一条地址为空转圈。
     let label = labM && clean(labM[1]) ? clean(labM[1]).replace(/[#\$]/g, ' ').replace(/\s+/g, ' ').trim() : '';
-    if (!label || /^VIP/i.test(label)) label = '正片';
+    label = label.replace(/^VIP\s*(\d+)$/i, 'VIP$1'); if (!label) label = 'VIP' + idx;
     eps.push(label + '$' + dm[1]);
   }
-  if (!eps.length) eps.push('正片$' + durl);
+  if (!eps.length) eps.push('VIP1$' + durl);
   // 2026-12-13 用户令：详情出分辨率选择。并行解析各服务器按钮到
   // master 变体档位，档位行排前；解析不到档位时保留原服务器行，
   // 播放链不变、不弄坏。
@@ -299,7 +299,7 @@ async function detail(reqIn) {
         const rows = await raceRows([
           u18Rows(embedUrl).catch(() => []),
           resolveUpload18(embedUrl).then(async (m3u8) => m3u8 ? rowsOfMaster(m3u8, embedUrl) : []).catch(() => []),
-        ], 14000);
+        ], 20000);
         return rows.map((r) => ({ name: r.name, url: playUrl + '@@' + r.name + '@@' + b64url(r.url) }));
       } catch (e) { return []; }
     }));
@@ -418,12 +418,25 @@ async function resolveUpload18(embedUrl) {
   });
 }
 async function getMasterText(url) {
-  try {
-    const r = await req.get(url, { headers: { 'User-Agent': UA }, timeout: 20000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
-    const text = typeof r.data === 'string' ? r.data : '';
-    if (r.status >= 200 && r.status < 300 && text.includes('#EXTM3U')) return text;
-  } catch (e) { /* 落 getHtml */ }
-  return getHtml(url, 'https://upload18.org/');
+  // 四修：旧版直连失败落 getHtml，getHtml 见 >200 字节就回（403 拦截页也算），
+  // 档位解析为空只剩一条假名行。改直连+dfetch 并行、须含 #EXTM3U 才算。
+  const one = async (u) => {
+    try {
+      const r = await req.get(u, { headers: { 'User-Agent': UA }, timeout: 8000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+      const text = typeof r.data === 'string' ? r.data : '';
+      if (r.status >= 200 && r.status < 300 && text.includes('#EXTM3U')) return text;
+    } catch (e) { /* 竞速 */ }
+    return '';
+  };
+  const legs = [one(url), one(DFETCH + encodeURIComponent(url))];
+  return new Promise((resolve) => {
+    let done = false, left = legs.length;
+    for (const leg of legs) leg.then((x) => {
+      if (done) return;
+      if (x) { done = true; resolve(x); }
+      else if (--left <= 0) { done = true; resolve(''); }
+    }).catch(() => { if (!done && --left <= 0) { done = true; resolve(''); } });
+  });
 }
 
 function variantsOfMaster(master, baseUrl) {
@@ -436,7 +449,7 @@ function variantsOfMaster(master, baseUrl) {
     const rm = lines[i].match(/RESOLUTION=(\d+)x(\d+)/);
     if (rm) h = parseInt(rm[2], 10);
     const nm = lines[i].match(/NAME="([^"]+)"/);
-    const name = nm ? nm[1] : (h ? h + 'p' : '正片');
+    const name = nm ? nm[1] : (h ? h + 'p' : 'Upload18');
     let url = '';
     for (let j = i + 1; j < lines.length; j++) {
       const t2 = lines[j].replace(/^\s+|\s+$/g, '');
@@ -465,7 +478,7 @@ async function rowsOfMaster(masterUrl, referer) {
     return use.map(v => ({ name: v.name, url: v.url }));
   }
   if (vars.length === 1) return [{ name: vars[0].name, url: vars[0].url }];
-  return [{ name: '正片', url: masterUrl }];
+  return [{ name: 'Upload18', url: masterUrl }];
 }
 
 function fixM3u8(txt, baseUrl) {
@@ -541,8 +554,8 @@ async function u18Rows(embedUrl) {
     const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data;
     if (!uj || !uj.ok) return [];
     let st = uj.streams || [];
-    if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame);
-    if (st.length) return st.map((e) => ({ name: String(e.label || e.name || '正片').toUpperCase(), url: e.url })).filter((e) => e.url);
+    if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame, target);
+    if (st.length) return st.map((e) => ({ name: String(e.label || e.name || 'Upload18').toUpperCase(), url: e.url })).filter((e) => e.url);
   } catch (e) { /* 直取腿竞速兜底 */ }
   return [];
 }
@@ -655,8 +668,8 @@ async function play(reqIn) {
       let rows = await raceRows([
         u18Rows(embedUrl).catch(() => []),
         resolveUpload18(embedUrl).then(async (m3u8) => m3u8 ? rowsOfMaster(m3u8, embedUrl) : []).catch(() => []),
-      ], 14000);
-      if (storedUrl) rows.push({ name: wantLabel || '正片', url: storedUrl });
+      ], 20000);
+      if (storedUrl) rows.push({ name: wantLabel || 'Upload18', url: storedUrl });
       const pick = await pickCandidate(rows, wantLabel);
       if (pick) {
         const purl = proxyM3u8Url(reqIn, pick.url, embedUrl);
@@ -1179,28 +1192,35 @@ async function crossMissAV(code) {
   } catch (e) { return []; }
 }
 function codeOf(s) { const m = String(s || '').toLowerCase().match(/([a-z]{2,})-?(\d{3,})/); return m ? m[1] + '-' + m[2] : ''; }
-async function streamsFromFrame(frameUrl) {
+async function streamsFromFrame(frameUrl, referer) {
+  // 四修：旧版三主机串行各 12 秒，超过 raceRows 14 秒截止，u18 腿永远来不及出行。
+  // 改三主机并行、先出档位者胜；每主机直连+dfetch 并行（fastGet 内容验收）。
   const hostVariants = [frameUrl, frameUrl.replace(/\.playfree\.(sbs|cyou)\//, '.playrandom.click/'), frameUrl.replace(/\.playrandom\.click\//, '.playfree.sbs/')];
-  for (const fv of hostVariants) { const st = await streamsFromFrameOne(fv); if (st.length) return st; }
-  return [];
+  const legs = hostVariants.map((fv) => streamsFromFrameOne(fv, referer).catch(() => []));
+  return new Promise((resolve) => {
+    let done = false, left = legs.length;
+    for (const leg of legs) leg.then((st) => {
+      if (done) return;
+      if (st && st.length) { done = true; resolve(st); }
+      else if (--left <= 0) { done = true; resolve([]); }
+    }).catch(() => { if (!done && --left <= 0) { done = true; resolve([]); } });
+  });
 }
-async function streamsFromFrameOne(frameUrl) {
+async function streamsFromFrameOne(frameUrl, referer) {
   try {
-    const r = await req.get(frameUrl, { headers: { 'User-Agent': UA, 'Referer': 'https://upload18.org/' }, timeout: 12000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
-    const html = String(r.data || '');
+    const html = await fastGet(frameUrl, referer || 'https://upload18.org/');
     const m = html.match(/"m3u8"\s*:\s*"([^"]+)"/) || html.match(/(https?:\\?\/\\?\/[^\s"'<>]+\.m3u8[^\s"'<>]*)/);
     if (!m) return [];
     const master = m[1].replace(/\\\//g, '/').replace(/&amp;/g, '&');
-    const mr = await req.get(master, { headers: { 'User-Agent': UA }, timeout: 20000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
-    const mt = String(mr.data || '');
+    const mt = await getMasterText(master);
     const out = []; const lines = mt.split('\n');
     for (let i = 0; i < lines.length; i++) {
       if (lines[i].indexOf('#EXT-X-STREAM-INF') !== 0) continue;
       const rm = lines[i].match(/RESOLUTION=(\d+)x(\d+)/); const nm = lines[i].match(/NAME="([^"]+)"/);
       let u = ''; for (let j = i + 1; j < lines.length; j++) { const t2 = lines[j].trim(); if (t2 && t2.charAt(0) !== '#') { u = t2; break; } }
       if (!u) continue; try { u = new URL(u, master).toString(); } catch (e) {}
-      out.push({ label: nm ? nm[1].toUpperCase() : (rm ? rm[2] + 'P' : '正片'), url: u });
+      out.push({ label: nm ? nm[1].toUpperCase() : (rm ? rm[2] + 'P' : 'Upload18'), url: u });
     }
-    return out.length ? out : [{ label: '正片', url: master }];
+    return out.length ? out : [{ label: 'Upload18', url: master }];
   } catch (e) { return []; }
 }
