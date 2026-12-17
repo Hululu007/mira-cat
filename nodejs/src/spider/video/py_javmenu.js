@@ -96,10 +96,10 @@ function parseCards(html) {
     if (!title) title = clean((b.match(/card-title[^>]*>([\s\S]*?)<\/h5>/) || [])[1] || code);
     let pic = (b.match(/data-src="(https:[^"]+)"/) || [])[1] || (b.match(/<img[^>]+src="(https:[^"]+)"/) || [])[1] || '';
     // 2026-12-10：封面宿主是 7+ 个轮换临时域名（pp2.xbp261111.top、666.9989641.xyz、
-    // c0.jdbstatic.com 等），手机图片加载器直连部分失败/超时；一律走 site-fetch /img 代理
+    // c0.jdbstatic.com 等），手机图片加载器直连部分失败/超时；一律走 dfetch mode=img 代理（2026-12-17：dfetch mode=img 对封面宿主回 400 bad u 全白，改走 dfetch）
     // （透传二进制与 Content-Type，v16 已验真 JPEG）。站方 no_preview.png 占位图置空。
     if (/no_preview\.png/i.test(pic)) pic = '';
-    else if (pic) pic = 'https://site-fetch.li768435813.workers.dev/img?u=' + encodeURIComponent(pic);
+    else if (pic) pic = 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?mode=img&u=' + encodeURIComponent(pic);
     seen[id] = true;
     list.push({ vod_id: id, vod_name: title, vod_pic: pic, vod_remarks: code });
   }
@@ -135,10 +135,10 @@ async function resolveDetail(durl) {
   const html = await fetchParsed(durl, (h) => (h.indexOf('data-m3u8') >= 0 || h.indexOf('og:title') >= 0 ? h : null));
   if (!html) return null;
   const title = clean((html.match(/<title>([^<]+)/) || [])[1] || 'JavMenu').replace(/\s*\|\s*世界上最齐全的日本AV资料库.*$/, '');
-  // 2026-12-10：详情海报同走 site-fetch /img 代理（与列表封面同因）；no_preview 置空。
+  // 2026-12-10：详情海报同走 dfetch mode=img 代理（2026-12-17：dfetch mode=img 对封面宿主回 400 bad u 全白，改走 dfetch）（与列表封面同因）；no_preview 置空。
   let pic = (html.match(/poster="([^"]+)"/) || [])[1] || (html.match(/og:image" content="([^"]+)"/) || [])[1] || '';
   if (/no_preview\.png/i.test(pic)) pic = '';
-  else if (pic) pic = 'https://site-fetch.li768435813.workers.dev/img?u=' + encodeURIComponent(pic);
+  else if (pic) pic = 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?mode=img&u=' + encodeURIComponent(pic);
   const masters = [...new Set([...html.matchAll(/data-m3u8="([^"]+)"/g)].map((m) => m[1]))];
   const allVars = [];
   for (const mu of masters.slice(0, 3)) {
