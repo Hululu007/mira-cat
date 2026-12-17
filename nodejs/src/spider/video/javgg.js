@@ -205,7 +205,7 @@ async function getTextInner(url, headers, minLen, timeoutMs) {
   // 2026-12-10晚：直连现回 CF 验证页（javgg.net 直连 403 "JAVGG | Checking Browser"，
   // 110KB 长页），长度够、非 WP 错误页，旧逻辑会当成正文、解析 0 条且永不回落；
   // .co 直连已不通。验证页一律拒收。
-  const isChallenge = (s) => /Just a moment|Checking your browser|Attention Required|cf-challenge|__cf_chl|Enable JavaScript and cookies/i.test(s || '');
+  const isChallenge = (s) => /Just a moment|Checking Browser|Checking your browser|Attention Required|cf-challenge|__cf_chl|Enable JavaScript and cookies/i.test(s || '');
   try {
     const { data, status } = await req.get(url, { headers: h, timeout: to, responseType: 'text' });
     if (status === 200 && data) {
@@ -431,7 +431,7 @@ async function detail(reqIn) {
   // 故 F4 为当前唯一可播的真线，排在正片之前。
   let playUrl = `正片$${playId}`;
   if (qualityEps && qualityEps.length) {
-    const hi = qualityEps.filter(v => parseInt(String(v.label || '').replace(/\D/g, ''), 10) >= 720);
+    const hi = qualityEps.filter(v => { const h = parseInt(String(v.label || '').replace(/\D/g, ''), 10); return !h || h >= 720; });
     if (hi.length) {
       playUrl = hi.map(v => v.label + '$' + v.url).join('#')
         + (f4Embed ? '#F4$f4:' + playId : '')
@@ -511,15 +511,56 @@ function proxyUrl2(reqIn,u,r){try{const server=reqIn&&reqIn.server;const dynamic
 async function m3u8Proxy2(reqIn,reply){
   const q=(reqIn&&reqIn.query)||{};
   const dec=(x)=>{try{return Buffer.from(String(x||'').replace(/-/g,'+').replace(/_/g,'/'),'base64').toString('utf8');}catch(e){return '';}};
-  const u=dec(q.u), r=dec(q.r);
+  let u=dec(q.u), r=dec(q.r);
+  if(!u){
+    const wild=(reqIn&&reqIn.params&&reqIn.params['*'])||'';
+    let segs=wild?String(wild).split('/').filter(Boolean):[];
+    if(segs.length&&segs[segs.length-1].endsWith('.ts'))segs[segs.length-1]=segs[segs.length-1].slice(0,-3);
+    if(segs.length){u=dec(segs[0]);r=dec(segs[1]||'');}
+  }
   if(!u){reply.code(400).send('bad');return;}
+  // F4 播单/变体/分片强制 Origin（2026-12-17 实测：无 Origin 全 403，只有 Referer 也 403，
+  // Origin=embed 源站即 200/206；旧代理只带 Referer 且把变体/分片改成直链给播放器，必死）。
+  let origin=''; try{origin=new URL(r||'https://f4jav.xyz/').origin;}catch(e){origin='https://f4jav.xyz';}
+  const hdrs={'User-Agent':UA,'Referer':r||REFERER,'Origin':origin};
+  const host=reqIn&&reqIn.headers&&reqIn.headers.host;
+  const selfBase=host?('http://'+host+'/spider/'+KEY+'/3'):(proxyUrl2(reqIn,'','').replace(/\?.*$/,'')||('/spider/'+KEY+'/3'));
   try{
-    const resp=await req.get(u,{headers:{'User-Agent':UA,'Referer':r||REFERER},timeout:20000,responseType:'text',transformResponse:[(d)=>d],validateStatus:()=>true,maxRedirects:5});
-    let raw=typeof resp.data==='string'?resp.data:String(resp.data||'');
-    const finalUrl=(resp.request&&resp.request.res&&resp.request.res.responseUrl)||u;
-    if(raw.indexOf('#EXTM3U')>=0){
-      raw=raw.split('\n').map((line)=>{const t2=line.trim();if(!t2||t2.charAt(0)==='#'){return line.replace(/URI="([^"]+)"/g,(a,uri)=>{try{return 'URI="'+new URL(uri,finalUrl).toString()+'"';}catch(e){return a;}});}try{return new URL(t2,finalUrl).toString();}catch(e){return line;}}).join('\n');
-      reply.header('Content-Type','application/vnd.apple.mpegurl');reply.header('Cache-Control','no-cache');reply.send(raw);return;
+    const resp=await req.get(u,{headers:hdrs,timeout:20000,responseType:'arraybuffer',validateStatus:()=>true,maxRedirects:5});
+    if(resp.status>=200&&resp.status<300&&resp.data){
+      const buf=Buffer.from(resp.data);
+      const head=buf.subarray(0,Math.min(buf.length,16)).toString('utf8');
+      if(head.trimStart().startsWith('#EXTM3U')){
+        const finalUrl=(resp.request&&resp.request.res&&resp.request.res.responseUrl)||u;
+        const isMaster=buf.toString('utf8').includes('#EXT-X-STREAM-INF');
+        const raw=buf.toString('utf8').split(/\r?\n/).map((line)=>{
+          const s=line.trim(); if(!s)return line;
+          if(s.charAt(0)==='#'){
+            return line.replace(/URI="([^"]+)"/g,(a,uri)=>{try{return 'URI="'+selfBase+'/proxy/m3u8?u='+b64url2(new URL(uri,finalUrl).toString())+'&r='+b64url2(r||'')+'"';}catch(e){return a;}});
+          }
+          try{
+            const abs=new URL(s,finalUrl).toString();
+            return isMaster
+              ? selfBase+'/proxy/m3u8?u='+b64url2(abs)+'&r='+b64url2(r||'')
+              : selfBase+'/proxy/'+b64url2(abs)+'/'+b64url2(r||'')+'.ts';
+          }catch(e){return line;}
+        }).join('\n');
+        reply.header('Content-Type','application/vnd.apple.mpegurl');reply.header('Cache-Control','no-cache');reply.send(raw);return;
+      }
+      // 分片：剥 PNG 伪装头（纯 TS 首字节 0x47 原样），Range 透传
+      let ts=buf;
+      if(ts.length&&ts[0]!==0x47){
+        for(let off=0;off+376<ts.length;off++){if(ts[off]===0x47&&ts[off+188]===0x47&&ts[off+376]===0x47){ts=ts.subarray(off);break;}}
+      }
+      const range=reqIn&&reqIn.headers&&reqIn.headers.range;
+      const m=range?String(range).match(/bytes=(\d+)-(\d*)/):null;
+      reply.header('Content-Type','video/mp2t');reply.header('Cache-Control','no-cache');reply.header('Accept-Ranges','bytes');
+      if(m){
+        const start=Math.min(parseInt(m[1],10)||0,ts.length);
+        const end=m[2]?Math.min(parseInt(m[2],10),ts.length-1):ts.length-1;
+        if(start<=end){reply.code(206);reply.header('Content-Range','bytes '+start+'-'+end+'/'+ts.length);reply.send(ts.subarray(start,end+1));return;}
+      }
+      reply.send(ts);return;
     }
   }catch(e){}
   reply.redirect(u);
@@ -534,7 +575,7 @@ async function tryF4(embedUrl, durl, timeoutMs) {
     const origin = new URL(embedUrl).origin;
     const apiUrl = origin + '/api/play/' + vid + '?ab=0';
     const resp = await getJson(apiUrl, { 'Referer': embedUrl, 'Accept': 'application/json' }, timeoutMs || 8000);
-    const v = resp && t(resp.url || resp.src || '');
+    const v = resp && t(resp.src || resp.url || '');
     if (!v) return null;
     const full = v.startsWith('http') ? v : origin + v;
     return {
@@ -547,13 +588,34 @@ async function tryF4(embedUrl, durl, timeoutMs) {
   }
 }
 
+
+// 深探：播单 200 且首分片可取才算真线（只看播单=假通，vidhide 分片曾是 1x1 PNG）
+async function probeStream(url, headers, timeoutMs) {
+  try {
+    const r = await req.get(url, { headers: headers || {}, timeout: timeoutMs || 6000, responseType: 'text', transformResponse: [(x) => x], validateStatus: () => true, maxRedirects: 5 });
+    if (!r || r.status !== 200) return false;
+    const txt = typeof r.data === 'string' ? r.data : String(r.data || '');
+    if (txt.indexOf('#EXTM3U') < 0) return /\.mp4(\?|$)/i.test(url);
+    const lines = txt.split(/\r?\n/).map(s => s.trim()).filter(s => s && s.charAt(0) !== '#');
+    if (!lines.length) return false;
+    let next = lines[0];
+    try { next = new URL(next, url).toString(); } catch (e) {}
+    if (txt.includes('#EXT-X-STREAM-INF')) return probeStream(next, headers, timeoutMs);
+    const seg = await req.get(next, { headers: Object.assign({}, headers || {}, { Range: 'bytes=0-1023' }), timeout: timeoutMs || 6000, responseType: 'arraybuffer', validateStatus: () => true, maxRedirects: 5 });
+    if (!seg || (seg.status !== 200 && seg.status !== 206) || !seg.data) return false;
+    const b = Buffer.from(seg.data);
+    return b.length > 512 && (b[0] === 0x47 || b.indexOf(0x47) >= 0);
+  } catch (e) { return false; }
+}
+
 // 线路收集 + 分类（decoder 只给 playmate/vidara；vidhide/f4/other 一律走嗅探）
 function classifyEmbed(embedUrl) {
   let host = '';
   try { host = new URL(embedUrl).hostname; } catch (e) { return null; }
   if (host.includes('playmate')) return { embedUrl, prio: 1, kind: 'playmate', decoder: tryPlaymate };
-  if (host.includes('shadowbyte') || host.includes('dstyladsg') || host.includes('vidara')) return { embedUrl, prio: 2, kind: 'vidara', decoder: tryVidara };
+  if (host.includes('shadowbyte') || host.includes('dstyladsg') || host.includes('vidara') || host.includes('abjav') || host.includes('vjobaio')) return { embedUrl, prio: 2, kind: 'vidara', decoder: tryVidara };
   if (host.includes('earnvidjavgg') || host.includes('vidhide') || host.includes('streamhg')) return { embedUrl, prio: 3, kind: 'vidhide', decoder: null };
+  if (host.includes('dood') || host.includes('playmogo')) return { embedUrl, prio: 90, kind: 'other', decoder: null };
   if (host.includes('f4jav') || host.includes('f4scdn') || /\/e\/[A-Za-z0-9]+/.test(embedUrl)) return { embedUrl, prio: 4, kind: 'f4', decoder: null };
   return { embedUrl, prio: 99, kind: 'other', decoder: null };
 }
@@ -625,19 +687,23 @@ function parseVariants(masterText, masterUrl) {
 // 全程 6s 封顶 (解码 4s + 拉 master 4s, 超时即弃); 失败/单档/无变体返回 null,
 // detail 回退单集正片。vidhide/f4 不解 (前者 Worker 已给最高档, 后者只嗅探)。
 async function tryQualityEpisodes(embeds, durl) {
-  const best = (embeds || []).find(e => e.kind === 'playmate' && e.decoder)
-    || (embeds || []).find(e => e.kind === 'vidara' && e.decoder);
-  if (!best) return null;
-  try {
-    const variants = await withTimeout((async () => {
-      const got = await best.decoder(best.embedUrl, durl, 4000);
-      if (!got || !got.url) return null;
-      const txt = await getText(got.url, { 'Referer': best.embedUrl }, 100, 4000);
-      if (!txt) return null;
-      return parseVariants(txt, got.url);
-    })(), 6000);
-    return (variants && variants.length >= 2) ? variants : null;
-  } catch (e) { return null; }
+  const decs = (embeds || []).filter(e => e.decoder && (e.kind === 'playmate' || e.kind === 'vidara'));
+  if (!decs.length) return null;
+  const all = await settleWithin(decs.map(e => (async () => {
+    const got = await e.decoder(e.embedUrl, durl, 5000);
+    if (!got || !got.url) return [];
+    const txt = await getText(got.url, { 'Referer': e.embedUrl, 'Origin': (() => { try { return new URL(e.embedUrl).origin; } catch (x) { return ''; } })() }, 50, 5000);
+    if (!txt || txt.indexOf('#EXTM3U') < 0) return [];
+    const vs = parseVariants(txt, got.url);
+    if (vs.length) return vs;
+    // 单档 master/媒体单：探通才出真实行，档位未知不编，用线路名
+    const ok = await probeStream(got.url, { 'User-Agent': UA, 'Referer': e.embedUrl }, 5000);
+    return ok ? [{ label: e.kind === 'vidara' ? '正片线' : '备用线', url: got.url }] : [];
+  })()), 9000);
+  const byLabel = new Map();
+  for (const vs of all) for (const v of (vs || [])) if (!byLabel.has(v.label)) byLabel.set(v.label, v);
+  const out = [...byLabel.values()].sort((a, b) => (parseInt(b.label, 10) || 0) - (parseInt(a.label, 10) || 0));
+  return out.length ? out : null;
 }
 
 // 播放: playmate/vidara 竞速直解 → 没有或失败立刻 parse:1 嗅探，全程不解 vidhide
@@ -733,7 +799,17 @@ async function play(reqIn) {
       13000, 2500
     );
     if (res && res.url) {
-      return subAttach({ parse: 0, url: res.url, header: { 'User-Agent': UA, 'Referer': durl } }, subsP);
+      const okRes = await probeStream(res.url, res.header || { 'User-Agent': UA, 'Referer': durl }, 6000);
+      if (okRes) return subAttach({ parse: 0, url: res.url, header: res.header || { 'User-Agent': UA, 'Referer': durl } }, subsP);
+      // 探不通不回死线，落到 vidhide/F4/嗅探
+      for (const e of cands) {
+        try {
+          const alt = await e.decoder(e.embedUrl, durl, 6000);
+          if (alt && alt.url && alt.url !== res.url && await probeStream(alt.url, alt.header || {}, 6000)) {
+            return subAttach({ parse: 0, url: alt.url, header: alt.header || { 'User-Agent': UA, 'Referer': durl } }, subsP);
+          }
+        } catch (err) {}
+      }
     }
   }
 
@@ -749,7 +825,7 @@ async function play(reqIn) {
     const wurl = VIDHIDE_WORKER + '/v?u=' + encodeURIComponent(vh.embedUrl) + '&r=' + encodeURIComponent(durl);
     try {
       const wr = await req.get(wurl, { headers: { 'User-Agent': UA, 'Referer': durl }, timeout: 8000, responseType: 'text', validateStatus: () => true });
-      if (wr && wr.status === 200 && String(wr.data || '').indexOf('#EXTM3U') >= 0) {
+      if (wr && wr.status === 200 && String(wr.data || '').indexOf('#EXTM3U') >= 0 && await probeStream(wurl, { 'User-Agent': UA, 'Referer': durl }, 8000)) {
         return subAttach({
           parse: 0,
           url: wurl,
@@ -757,6 +833,18 @@ async function play(reqIn) {
         }, subsP);
       }
     } catch (e) { /* 落到嗅探 */ }
+  }
+
+  // 2.5) F4 现铸走本地代理（代理带 Origin 全链改写，2026-12-17 实测播单/分片无 Origin 全 403）
+  const f4e2 = embeds.find(e => e.kind === 'f4' && /f4jav|f4scdn/.test(e.embedUrl));
+  if (f4e2) {
+    try {
+      const gotF4 = await tryF4(f4e2.embedUrl, durl, 8000);
+      if (gotF4 && gotF4.url) {
+        const px2 = proxyUrl2(reqIn, gotF4.url, f4e2.embedUrl);
+        if (px2) return subAttach({ parse: 0, url: px2, header: { 'User-Agent': UA, 'Referer': durl } }, subsP);
+      }
+    } catch (e) { /* 落嗅探 */ }
   }
 
   // 3) 嗅探：vidhide 第一（同系多条保持 server 顺序，earnvid 在前）> f4 > other > 第一条。
