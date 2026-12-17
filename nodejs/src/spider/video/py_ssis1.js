@@ -42,23 +42,30 @@ async function fetchOnce(url, referer, jinaHtml) {
   return decryptPage(typeof r === 'string' ? r : String((r && r.data) || ''));
 }
 async function fetchParsed(url, parser) {
+  // 2026-12-18: legs in parallel, first parse-ok wins. Serial legs with long
+  // timeouts could exceed app limit before a working leg returned (load-fail).
   const legs = [
     () => fetchOnce(url, SITE + '/'),
     () => fetchOnce(DFETCH + encodeURIComponent(url), ''),
     () => fetchOnce('https://r.jina.ai/' + url, '', true),
   ];
-  let last = null;
-  for (const leg of legs) {
-    let html = '';
-    try { html = await leg(); } catch (e) { html = ''; }
-    if (!html) continue;
-    let parsed = null;
-    try { parsed = parser(html); } catch (e) { parsed = null; }
-    last = parsed;
-    const ok = Array.isArray(parsed) ? parsed.length > 0 : !!parsed;
-    if (ok) return parsed;
-  }
-  return last;
+  return await new Promise((resolve) => {
+    let pending = legs.length, done = false, lastParsed = null;
+    const finish = () => { if (!done) { done = true; resolve(lastParsed); } };
+    legs.forEach((leg) => {
+      Promise.resolve().then(leg).then((html) => {
+        if (done) return;
+        if (html) {
+          let parsed = null;
+          try { parsed = parser(html); } catch (e) { parsed = null; }
+          if (lastParsed == null) lastParsed = parsed;
+          const ok = Array.isArray(parsed) ? parsed.length > 0 : !!parsed;
+          if (ok) { done = true; resolve(parsed); return; }
+        }
+        if (--pending <= 0) finish();
+      }).catch(() => { if (--pending <= 0) finish(); });
+    });
+  });
 }
 function parseCards(html) {
   const list = [];
