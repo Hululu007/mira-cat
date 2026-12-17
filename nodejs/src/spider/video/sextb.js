@@ -612,7 +612,7 @@ let SX_BLOCKED_UNTIL = 0; // 直连被验证墙拦的判定缓存：期内详情
 async function fetchDetailDirect(url) {
   let path = '/';
   try { const u = new URL(url); path = u.pathname + u.search; } catch (e) { /* 用原样 */ }
-  const hosts = /sextb\.xyz/.test(url) ? ['https://sextb.xyz'] : hostOrder(url);
+  const hosts = ['https://sextb.xyz','https://sextb.cc','https://sextb.net'];
   const diags = [];
   for (const host of hosts) {
     const jar = {};
@@ -660,7 +660,7 @@ async function fetchDetailDirect(url) {
       break;
     }
     diags.push(host.replace('https://', '') + ':' + lastDiag);
-    if (/^403/.test(lastDiag)) break; // 验证墙：另一域名同墙，不再等
+    // 403 也试下一域名
   }
   SX_DIR = diags.join(',');
   if (/403/.test(SX_DIR)) SX_BLOCKED_UNTIL = Date.now() + 600000;
