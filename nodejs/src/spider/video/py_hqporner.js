@@ -128,7 +128,7 @@ function parseList(html) {
     if (dm) dur = dm[1].replace(/\s+/g, ' ').trim();
     if (href && (name || pic)) {
       seen.add(href);
-      list.push({ vod_id: href, vod_name: name, vod_pic: pic, vod_remarks: dur, vod_duration: dur });
+      list.push({ vod_id: href, vod_name: name, vod_pic: pic ? 'https://images.weserv.nl/?url=' + encodeURIComponent(pic) : pic, vod_remarks: dur, vod_duration: dur });
     }
   });
   // 兜底：h2 标题补齐（alt 为空的卡片）
@@ -176,7 +176,7 @@ async function resolvePlay(detailPath) {
   if (!embed) return { name, pic, eps: '', desc };
   const quals = extractQualities(embed);
   if (!quals.length) return { name, pic, eps: '', desc };
-  const eps = quals.map(({ q, url }) => q + 'p$' + url).join('#');
+  const eps = quals.map(({ q, url }) => q + 'p$' + detailPath + '@@' + q).join('#');
   return { name, pic, eps, desc };
 }
 
@@ -214,7 +214,12 @@ async function detail(e) {
 async function play(e) {
   const id = String((e.body && e.body.id) || '');
   let url = '';
-  if (id.includes('$')) {
+  if (id.includes('@@')) {
+    const path = id.split('@@')[0]; const want = id.split('@@')[1];
+    const html2 = await getHtml(abs(path));
+    const mm = html2.match(/mydaddy\.cc\/video\/([a-z0-9]+)\//i);
+    if (mm) { const emb = await getHtml('https://mydaddy.cc/video/' + mm[1] + '/'); const qs = extractQualities(emb); const hit = qs.find(x => String(x.q) === want) || qs[0]; if (hit) url = hit.url; }
+  } else if (id.includes('$')) {
     url = (id.split('#')[0].split('$').pop() || '');
   } else if (/^https?:\/\//.test(id) && /\.mp4(\?|#|$)/i.test(id)) {
     url = id;
