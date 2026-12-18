@@ -204,8 +204,9 @@ async function fetchPlayback(durl, html) {
   const pb = String(html || '').match(/"playback"\s*:\s*\{([^}]*)\}/i);
   const scope = pb ? pb[1] : String(html || '');
   const epM = scope.match(/"endpoint"\s*:\s*"([^"]+)"/i);
-  if (!epM) return out;
-  let endpoint = epM[1].startsWith('http') ? epM[1] : HOST + epM[1];
+  const idM = String(durl).match(/\/video\/(\d+)\//);
+  if (!epM && !idM) return out;
+  let endpoint = epM ? (epM[1].startsWith('http') ? epM[1] : HOST + epM[1]) : HOST + '/video/' + idM[1] + '/playback';
   const tkM = scope.match(/"ticket"\s*:\s*"([^"]+)"/i);
   let ticket = tkM ? tkM[1] : '';
   const embedMatch = html.match(/"embedUrl"\s*:\s*"([^"]+)"/i);
