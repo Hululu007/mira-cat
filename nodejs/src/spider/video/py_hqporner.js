@@ -232,7 +232,7 @@ async function play(e) {
   }
   return {
     parse: 0,
-    url: url || '',
+    url: url ? 'https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(url) : '',
     header: { 'User-Agent': UA, Referer: 'https://mydaddy.cc/', origin: BASE },
   };
 }
