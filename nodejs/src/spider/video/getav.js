@@ -3,8 +3,8 @@ import req from '../../util/req.js';
 const KEY = 'py_getav';
 const NAME = 'GetAV';
 // 2026-12-19 用户令：getav.co 作主域名（不开 VPN 可直连），getav.me 作备用。
-// 两域同一站（页脚品牌 GetAV.NET，API 结构一致，2026-12-19 实测 co 的
-// /api/genres/232 回同款 JSON）。取数顺序：co 直连 → me 直连 → site-fetch(me)。
+// 两域同一站（页脚品牌 GetAV.NET，API 结构一致，实测 co 的 /api/genres/232
+// 回同款 JSON）。底稿为 2026-12-13 版（女优卡片/分页/封面/dfetch 腿），保留。
 const HOSTS = ['https://getav.co', 'https://getav.me'];
 const HOST = HOSTS[0];
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36';
@@ -29,17 +29,18 @@ function decodeHtml(s) {
 async function fetchHtml(path) {
   const isAbs = path.startsWith('http');
   const urls = isAbs ? [path] : HOSTS.map((h) => h + path);
-  // 双域名 × 双通道: 主域 getav.co 先试（不开 VPN 可直连），失败换备用域
-  // getav.me；每域先框架 req (axios, MiraPlayer 内核可用)，再 Node 原生
-  // fetch (站点屏蔽 axios 指纹时用，手机无 fetch 自动跳过)。
+  const meUrl = isAbs ? path : HOSTS[1] + path;
+  const mkHeaders = (host) => ({
+    'User-Agent': UA,
+    'Referer': host + '/zh',
+    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+  });
+  // 2026-12-19：主域 getav.co 直连先行（不开 VPN 可达），备用域 getav.me
+  // 次之；每域先框架 req，再 Node 原生 fetch（手机无 fetch 自动跳过）。
   for (const url of urls) {
     const host = (url.match(/^https?:\/\/[^/]+/) || [HOST])[0];
-    const headers = {
-      'User-Agent': UA,
-      'Referer': host + '/zh',
-      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-      'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-    };
+    const headers = mkHeaders(host);
     try {
       const { data, status } = await req.get(url, { headers, timeout: 12000, responseType: 'text' });
       const t = typeof data === 'string' ? data : String(data || '');
@@ -56,16 +57,16 @@ async function fetchHtml(path) {
       if (t && t.length > 500) return t;
     } catch { /* 换备用域名 */ }
   }
-  // 末腿（2026-12-10 起）：site-fetch 中转 getav.me（白名单内；2026-12-19
-  // 实测 CF 出口取 getav.me 回 fetch failed，此腿暂死，留作站方放行时自动生效）。
+  const headers = mkHeaders(HOSTS[1]);
+  // 2026-12-13：直连 CF 挑战页致 HTML 分类封面全灭。dfetch 腿取带封面的
+  // 真页面（判据：200 + >5000 字 + 含 worldstatic）。
   try {
-    const meUrl = isAbs ? path : HOSTS[1] + path;
-    const headers = {
-      'User-Agent': UA,
-      'Referer': HOSTS[1] + '/zh',
-      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-      'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-    };
+    const dr = await req.get('https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=' + encodeURIComponent(meUrl), { headers, timeout: 20000, responseType: 'text', validateStatus: () => true });
+    const dt = typeof dr.data === 'string' ? dr.data : '';
+    if (dr.status === 200 && dt.length > 5000 && dt.indexOf('worldstatic') >= 0) return dt;
+  } catch {}
+  // 通道3（2026-12-10）：site-fetch 中转 getav.me（白名单内）。中转只取 HTML 正文。
+  try {
     const sf = await req.get('https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(meUrl), { headers, timeout: 20000, responseType: 'text' });
     const t = typeof sf.data === 'string' ? sf.data : String(sf.data || '');
     if (sf.status === 200 && t.length > 500) return t;
@@ -79,61 +80,32 @@ function parseCards(html) {
   const list = [];
   const seen = {};
   if (!html) return list;
-  // Match the card container to get both poster and title
-  const cardRe = /<div class="group cursor-pointer[\s\S]*?<a[^>]*href="(\/zh\/videos\/[\w\-]+)"[^>]*>([\s\S]*?)<\/a>\s*<a[^>]*href="\/zh\/videos\/[\w\-]+"[^>]*>([\s\S]*?)<\/a>/gi;
+  // 2026-12-13：卡片锚点嵌套，改以封面 img 为锚：alt 即番号+标题，
+  // slug 取番号小写。
+  const re = /<img[^>]*src="(https:\/\/static\.worldstatic\.com\/images\/cover\/[^"]+)"[^>]*alt="([^"]+)"/gi;
   let m;
-  while ((m = cardRe.exec(html))) {
-    const href = m[1];
-    const imgBlock = m[2];
-    const titleBlock = m[3];
+  while ((m = re.exec(html))) {
+    const title = decodeHtml(m[2]);
+    const code = (title.match(/^[A-Za-z0-9]+-[A-Za-z0-9]+/) || [])[0];
+    if (!code) continue;
+    const href = '/zh/videos/' + code.toLowerCase();
     if (seen[href]) continue;
-    const tm = titleBlock.match(/title="([^"]+)"/i);
-    const title = tm ? decodeHtml(tm[1]) : '';
-    if (!title) continue;
     seen[href] = 1;
-    // poster from img src in the first <a> (static.worldstatic.com)
-    let pic = '';
-    const im = imgBlock.match(/<img[^>]*src="([^"]+)"/i);
-    if (im) {
-      pic = im[1].replace(/&amp;/g, '&');
-      if (pic.startsWith('//')) pic = 'https:' + pic;
-    }
-    list.push({
-      vod_id: href,
-      vod_name: title,
-      vod_pic: pic,
-      vod_remarks: '',
-    });
-  }
-  // Fallback: old pattern for search pages or different layouts
-  if (!list.length) {
-    const re = /<a href="(\/zh\/videos\/[\w\-]+)">([\s\S]*?)<\/a>/gi;
-    while ((m = re.exec(html))) {
-      const href = m[1];
-      const inner = m[2];
-      if (seen[href]) continue;
-      const tm = inner.match(/title="([^"]+)"/i);
-      const title = tm ? decodeHtml(tm[1]) : '';
-      if (!title) continue;
-      seen[href] = 1;
-      let pic = '';
-      const im = inner.match(/<img[^>]*src="([^"]+)"/i);
-      if (im) pic = im[1].replace(/&amp;/g, '&');
-      list.push({ vod_id: href, vod_name: title, vod_pic: pic, vod_remarks: '' });
-    }
+    list.push({ vod_id: href, vod_name: title, vod_pic: m[1].replace(/&amp;/g, '&'), vod_remarks: '' });
   }
   return list;
 }
 
 const CATS = {
+  'new': { api: 'movies', name: '最新' },
   'leak': { api: 'genre:232', name: '无码流出' },
   'bigass': { api: 'genre:230', name: '大屁股' },
   'bigboobs': { api: 'genre:1', name: '巨乳' },
-  'new': { path: '/zh/new-releases', name: '最新' },
-  'hot': { path: '/zh/hot', name: '热门' },
-  'uncensored': { path: '/zh/uncensored', name: '无码' },
-  'censored': { path: '/zh/censored', name: '有码' },
-  'subtitle': { path: '/zh/subtitle', name: '字幕' },
+  'hot': { api: 'movies:sortBy=views', name: '热门' },
+  'uncensored': { api: 'movies:category=uncensored', name: '无码' },
+  'censored': { api: 'movies:category=censored', name: '有码' },
+  'actress': { api: 'starIndex', name: '女优' },
+  'subtitle': { api: 'movies:subtitle=true', name: '字幕' },
   'series': { api: 'seriesIndex', name: '系列' },
   'studios': { api: 'studioIndex', name: '片商' },
 };
@@ -171,17 +143,17 @@ async function init() {
   return {};
 }
 
-let taxCache = { series: null, studios: null, at: 0 };
+let taxCache = { series: null, studios: null, stars: null, at: 0 };
 async function taxOptions(kind) {
   const now = Date.now();
   if (taxCache[kind] && now - taxCache.at < 30 * 60 * 1000) return taxCache[kind];
   const out = [];
-  for (let page = 1; page <= 30; page++) {
-    const d = await apiJson(`/api/${kind}?locale=zh&limit=100&page=${page}`);
+  // 2026-12-13：home 同步拉 30 页×2 串行，手机超时整源加载不出。
+  // 改并行拉前 2 页（200 项筛选卡足够，home 10 秒级仍拖手机超时），home 不再被拖死。
+  const pages = await Promise.all([1, 2].map((page) => apiJson(`/api/${kind}?locale=zh&limit=100&page=${page}`).catch(() => null)));
+  for (const d of pages) {
     const arr = (d && d.data && (d.data[kind] || d.data.items)) || [];
-    if (!arr.length) break;
     for (const x of arr) out.push({ n: x.name, v: String(x.id) });
-    if (arr.length < 100) break;
   }
   taxCache[kind] = out;
   taxCache.at = now;
@@ -190,26 +162,40 @@ async function taxOptions(kind) {
 
 async function home() {
   const classes = Object.keys(CATS).map((k) => ({ type_id: k, type_name: CATS[k].name }));
-  const [seriesOpts, studioOpts] = await Promise.all([taxOptions('series'), taxOptions('studios')]);
+  const [seriesOpts, studioOpts, starOpts, homeList] = await Promise.all([
+    taxOptions('series').catch(() => []),
+    taxOptions('studios').catch(() => []),
+    taxOptions('stars').catch(() => []),
+    category({ body: { id: 'new', page: 1 } }).then((r) => r.list || []).catch(() => []),
+  ]);
   return {
     class: classes,
     filters: {
       series: [{ key: 'series', name: '系列', value: seriesOpts }],
       studios: [{ key: 'studio', name: '片商', value: studioOpts }],
+      actress: [{ key: 'star', name: '女优', value: starOpts }],
     },
-    list: [],
+    list: homeList,
   };
 }
 
 async function apiJson(path) {
-  const urls = HOSTS.map((h) => h + path);
-  urls.push('https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(HOSTS[1] + path));
-  for (const u of urls) {
+  // 2026-12-19：主域 getav.co 直连先行（不开 VPN 可达），备用域 getav.me
+  // 次之，再 dfetch(me)/site-fetch(me) 中转腿，首个真 JSON 胜出。
+  // （2026-12-13 原设计为三腿并行；主域直连预期可达，改顺序优先链，
+  //  快乐路径只发一个请求。）
+  const legs = [
+    [HOSTS[0] + path, 12000],
+    [HOSTS[1] + path, 12000],
+    ['https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=' + encodeURIComponent(HOSTS[1] + path), 20000],
+    ['https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(HOSTS[1] + path), 20000],
+  ];
+  for (const [u, timeout] of legs) {
     try {
-      const { data, status } = await req.get(u, { headers: { Accept: 'application/json', 'User-Agent': UA }, timeout: 12000 });
+      const { data, status } = await req.get(u, { headers: { Accept: 'application/json', 'User-Agent': UA }, timeout, validateStatus: () => true });
       if (status !== 200) continue;
       const j = typeof data === 'string' ? JSON.parse(data) : data;
-      if (j && (j.success !== undefined || j.data)) return j;
+      if (j && j.success && j.data) return j;
     } catch { /* next leg */ }
   }
   return null;
@@ -240,19 +226,24 @@ async function category(reqIn) {
   const cat = CATS[tid] || CATS['new'];
   if (cat.api) {
     let list = [];
-    if (cat.api.startsWith('genre:')) {
+    if (cat.api === 'movies' || cat.api.startsWith('movies:')) {
+      const extra = cat.api.startsWith('movies:') ? '&' + cat.api.slice(7) : '';
+      const d = await apiJson(`/api/movies?locale=zh&page=${page}&limit=24${extra}`);
+      list = apiMoviesToList(d?.data?.movies);
+    } else if (cat.api.startsWith('genre:')) {
       const d = await apiJson(`/api/genres/${cat.api.slice(6)}?locale=zh&page=${page}&limit=24`);
       list = apiMoviesToList(d?.data?.movies);
-    } else if (cat.api === 'seriesIndex' || cat.api === 'studioIndex') {
-      const isSeries = cat.api === 'seriesIndex';
+    } else if (cat.api === 'seriesIndex' || cat.api === 'studioIndex' || cat.api === 'starIndex') {
+      const kind = cat.api === 'seriesIndex' ? 'series' : cat.api === 'studioIndex' ? 'studios' : 'stars';
+      const key = kind === 'series' ? 'series' : kind === 'studios' ? 'studio' : 'star';
       const flt = (body.filters || body.extend) || {};
-      let sel = String(flt[isSeries ? 'series' : 'studio'] || '');
+      let sel = String(flt[key] || '');
       if (!sel) {
-        const opts = await taxOptions(isSeries ? 'series' : 'studios');
+        const opts = await taxOptions(kind);
         sel = opts.length ? opts[0].v : '';
       }
       if (sel) {
-        const d = await apiJson(`/api/${isSeries ? 'series' : 'studios'}/${encodeURIComponent(sel)}?locale=zh&page=${page}&limit=24`);
+        const d = await apiJson(`/api/${kind}/${encodeURIComponent(sel)}?locale=zh&page=${page}&limit=24`);
         list = apiMoviesToList(d?.data?.movies);
       }
     }
