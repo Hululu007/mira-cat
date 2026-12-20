@@ -464,12 +464,16 @@ async function detail(reqIn) {
 }
 
 // /watch 直取 (必须带 Referer, 任意值都行; 不带则 200 但正文仅 "re")。
-// 成功回 http(s) 直链, 否则回 ''。
+// 2026-12-21 站方改版: 无 fb 参数时 /watch 回 "密文|密文|stream 地址"
+// 三段式 (MSE 加密流, 分片是密文, 播放器直取播不了), 全部线路因此全死。
+// 站方播放器自带回落参数 fb=4 (fb=2 同款) 回纯文本 mp4 直链
+// (https://<host>.cfd/vs/*.mp4, Range 206 ftyp 实测), 改带 &fb=4。
+// 成功回 http(s) mp4 直链, 否则回 ''。
 async function watchByToken(token, referer) {
   try {
-    const txt = await getHtml(HOST + '/watch?token=' + encodeURIComponent(token), { 'Referer': referer }, 10000);
+    const txt = await getHtml(HOST + '/watch?token=' + encodeURIComponent(token) + '&fb=4', { 'Referer': referer }, 10000);
     const url = t(txt);
-    return /^https?:\/\//i.test(url) ? url : '';
+    return /^https?:\/\/[^\s|]+\.mp4(\?|#|$)/i.test(url) ? url : '';
   } catch (e) {
     return '';
   }
@@ -547,17 +551,19 @@ async function play(reqIn) {
     const u = await watchByToken(token, durl);
     if (u) return playFinish(u, durl);
   }
-  // (2) Worker 整链代取 (已部署时)。
+  // (2) 直连: 按 part 地址现取 data-id (各 part token 不同), 再调 /watch。
+  const html = await getHtml(partUrl, null, 15000);
+  if (html) {
+    const dm = html.match(/data-id="([^"]+)"/);
+    if (dm) {
+      const url = await watchByToken(dm[1], partUrl);
+      if (url) return playFinish(url, durl);
+    }
+  }
+  // (3) Worker 整链代取 (末腿; 其 /watch 未带 fb=4 前大概率失败, 不阻塞前面)。
   const wu = await watchByWorker(mid, slug, type, part);
   if (wu) return playFinish(wu, durl);
-  // (3) 直连: 按 part 地址现取 data-id (各 part token 不同), 再调 /watch。
-  const html = await getHtml(partUrl, null, 15000);
-  if (!html) return { parse: 0, url: '' };
-  const dm = html.match(/data-id="([^"]+)"/);
-  if (!dm) return { parse: 0, url: '' };
-  const url = await watchByToken(dm[1], partUrl);
-  if (!url) return { parse: 0, url: '' };
-  return playFinish(url, durl);
+  return { parse: 0, url: '' };
 }
 
 // ---------------- 字幕聚合 (Layer A 铺开, 2026-10-23) ----------------
