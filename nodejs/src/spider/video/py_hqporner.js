@@ -4,8 +4,14 @@ import * as cheerio from 'cheerio';
 // HQPorner - MiraPlayer Spider
 // 站点：https://m.hqporner.com（移动版）
 // 播放链：详情页 -> mydaddy.cc 嵌页 -> bigcdn.cc 直链 mp4（360p/720p/1080p 三档）
-// 详情直接给三档真地址（1080p 在前），点开即播；loadResource 只作回落。
-// 注意：bigcdn.cc 直链在 VM 侧回 404（疑为机房 IP 被 nginx 挡），手机真机待验。
+// 详情给三档集（点播现取直链）；play 回 bigcdn 直链由手机直连播放。
+// 2026-12-21 根因修复（用户报封面不出、无法播放）：
+//  ① 封面曾包 images.weserv.nl 代理，weserv 对 fastporndelivery.hqporner.com
+//     回 400 "Domain or TLD blocked by policy"，封面全灭；直链封面 200，改直链。
+//  ② play 曾把 bigcdn mp4 包 site-fetch 中转，bigcdn 对机房出口一律 404
+//     （VM 直连 404、CF 中转回 404 页、dfetch bad host），中转必死；
+//     改回直链 + Referer，手机出口直连（真机定性）。
+//  ③ play 兜底分支曾把集 token 当 URL 包中转，一并改走真解析。
 
 const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
 const BASE = 'https://m.hqporner.com';
@@ -128,7 +134,7 @@ function parseList(html) {
     if (dm) dur = dm[1].replace(/\s+/g, ' ').trim();
     if (href && (name || pic)) {
       seen.add(href);
-      list.push({ vod_id: href, vod_name: name, vod_pic: pic ? 'https://images.weserv.nl/?url=' + encodeURIComponent(pic) : pic, vod_remarks: dur, vod_duration: dur });
+      list.push({ vod_id: href, vod_name: name, vod_pic: pic, vod_remarks: dur, vod_duration: dur });
     }
   });
   // 兜底：h2 标题补齐（alt 为空的卡片）
@@ -164,20 +170,20 @@ function extractQualities(embedHtml) {
 async function resolvePlay(detailPath) {
   // 详情页 -> mydaddy 嵌页 -> 三档 mp4
   const html = await getHtml(abs(detailPath));
-  if (!html) return { name: '', pic: '', eps: '', desc: '' };
+  if (!html) return { name: '', pic: '', eps: '', desc: '', quals: [] };
   const $ = cheerio.load(html);
   const name = clean($('h1').first().text() || $('meta[property="og:title"]').attr('content') || $('title').text().replace(/ - HQporner\.com.*$/i, '') || '');
   const pic = abs($('meta[property="og:image"]').attr('content') || '');
   const desc = clean($('meta[name="description"]').attr('content') || '');
   const m = html.match(/mydaddy\.cc\/video\/([a-z0-9]+)\//i);
-  if (!m) return { name, pic, eps: '', desc };
+  if (!m) return { name, pic, eps: '', desc, quals: [] };
   const embedUrl = 'https://mydaddy.cc/video/' + m[1] + '/';
   const embed = await getHtml(embedUrl);
-  if (!embed) return { name, pic, eps: '', desc };
+  if (!embed) return { name, pic, eps: '', desc, quals: [] };
   const quals = extractQualities(embed);
-  if (!quals.length) return { name, pic, eps: '', desc };
-  const eps = quals.map(({ q, url }) => q + 'p$' + detailPath + '@@' + q).join('#');
-  return { name, pic, eps, desc };
+  if (!quals.length) return { name, pic, eps: '', desc, quals: [] };
+  const eps = quals.map(({ q }) => q + 'p$' + detailPath + '@@' + q).join('#');
+  return { name, pic, eps, desc, quals };
 }
 
 async function home(e) {
@@ -216,23 +222,21 @@ async function play(e) {
   let url = '';
   if (id.includes('@@')) {
     const path = id.split('@@')[0]; const want = id.split('@@')[1];
-    const html2 = await getHtml(abs(path));
-    const mm = html2.match(/mydaddy\.cc\/video\/([a-z0-9]+)\//i);
-    if (mm) { const emb = await getHtml('https://mydaddy.cc/video/' + mm[1] + '/'); const qs = extractQualities(emb); const hit = qs.find(x => String(x.q) === want) || qs[0]; if (hit) url = hit.url; }
-  } else if (id.includes('$')) {
-    url = (id.split('#')[0].split('$').pop() || '');
+    const r = await resolvePlay(path.startsWith('/') ? path : '/' + path);
+    const hit = r.quals.find(x => String(x.q) === want) || r.quals[0];
+    if (hit) url = hit.url;
   } else if (/^https?:\/\//.test(id) && /\.mp4(\?|#|$)/i.test(id)) {
     url = id;
-  }
-  if (!url) {
-    // 传了 vod_id（详情页地址）：现取详情拿最高清晰度
+  } else {
+    // 传了 vod_id（详情页地址）：现取详情拿最高清晰度直链
     const path = id.replace(/^https?:\/\/[^\/]+/, '');
     const r = await resolvePlay(path.startsWith('/') ? path : '/' + path);
-    if (r.eps) url = (r.eps.split('#')[0].split('$').pop() || '');
+    if (r.quals.length) url = r.quals[0].url;
   }
+  // bigcdn 对机房出口一律 404，中转必死；回直链由手机直连（2026-12-21）。
   return {
     parse: 0,
-    url: url ? 'https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(url) : '',
+    url,
     header: { 'User-Agent': UA, Referer: 'https://mydaddy.cc/', origin: BASE },
   };
 }
