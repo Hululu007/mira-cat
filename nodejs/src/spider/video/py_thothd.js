@@ -403,9 +403,9 @@ async function play(reqIn) {
   if (/\.mp4/i.test(id)) {
     try {
       const r = await req.get(id, { headers: Object.assign({}, headers, { Range: 'bytes=0-1023' }), timeout: 8000, responseType: 'arraybuffer', validateStatus: () => true });
-      if (r && (r.status === 200 || r.status === 206)) return { parse: 0, url: id, header: headers };
+      if (r && (r.status === 200 || r.status === 206)) return { parse: 0, url: 'https://thothd-stream.li768435813.workers.dev/?u=' + encodeURIComponent(id), header: headers };
     } catch (e) { /* 探活失败仍交播放器 */ }
-    return { parse: 0, url: id, header: headers };
+    return { parse: 0, url: 'https://thothd-stream.li768435813.workers.dev/?u=' + encodeURIComponent(id), header: headers };
   }
   return { parse: 1, url: id, header: headers };
 }
