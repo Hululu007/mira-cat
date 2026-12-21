@@ -112,8 +112,15 @@ async function resolveTifulEmbed(jtEmbed) {
   const pb = ehtml.match(/"playback"\s*:\s*\{([^}]*)\}/i);
   const scope = pb ? pb[1] : ehtml;
   const epM = scope.match(/"endpoint"\s*:\s*"([^"]+)"/i);
-  if (!epM) return '';
-  let endpoint = epM[1].startsWith('http') ? epM[1] : 'https://javtiful.com' + epM[1];
+  // 2026-12-21: 站方改版，watch-config 只给 ticket，endpoint 由前端拼
+  // /video/<videoId>/playback；旧代码找不到 endpoint 恒回空、减码全灭。
+  let endpoint = '';
+  if (epM) endpoint = epM[1].startsWith('http') ? epM[1] : 'https://javtiful.com' + epM[1];
+  else {
+    const vidM = ehtml.match(/"videoId"\s*:\s*(\d+)/);
+    if (!vidM) return '';
+    endpoint = 'https://javtiful.com/video/' + vidM[1] + '/playback';
+  }
   const tkM = scope.match(/"ticket"\s*:\s*"([^"]+)"/i);
   let ticket = tkM ? tkM[1] : '';
   let pj = await postTifulSources(endpoint, ticket, '', jtEmbed);
