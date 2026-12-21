@@ -64,17 +64,15 @@ async function getHtml(url) {
   };
   // 通道1: 框架 req
   try {
-    const { data, status } = await req.get(url, { headers, timeout: 25000 });
+    const { data, status } = await req.get(url, { headers, timeout: 12000 });
     if (status === 200 && typeof data === 'string' && data.length > 1000) return data;
     if (status === 200 && data) return typeof data === 'string' ? data : '';
   } catch (e) { /* 换通道2 */ }
-  // 通道2: 原生 fetch
+  // 通道2: site-fetch 中转（2026-12-21：手机直连 cableav.video 加载不出，
+  // 中转腿已验通；原生 fetch 在设备运行时不存在，删）
   try {
-    const r = await fetch(url, { headers });
-    if (r.ok) {
-      const txt = await r.text();
-      if (txt.length > 1000) return txt;
-    }
+    const r = await req.get('https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(url), { headers, timeout: 20000 });
+    if (r.status === 200 && typeof r.data === 'string' && r.data.length > 1000) return r.data;
   } catch (e) { /* ignore */ }
   return '';
 }
