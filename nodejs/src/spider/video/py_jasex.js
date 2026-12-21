@@ -16,6 +16,7 @@ import req from '../../util/req.js';
 const HOST = 'https://jasex.st';
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36';
 const VIDSNAP = 'https://vid-snap-player.com';
+const MOBILE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'; // 2026-12-21: 此前未定义，VIP 两腿恒抛错被吞、详情无线路
 
 function unescapeHtml(s) {
   return String(s || '')
