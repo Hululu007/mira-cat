@@ -764,7 +764,12 @@ function rewriteM3u8(raw, playlistUrl, selfBase, referer) {
       return line;
     }
     try {
-      const abs = new URL(s, playlistUrl).toString();
+      let abs = new URL(s, playlistUrl).toString();
+      // 2026-12-21: 播单内 cloudfront 分片 host 403，分片改走播单自身 CDN host
+      try {
+        const au = new URL(abs); const pu = new URL(playlistUrl);
+        if (au.hostname.endsWith('.cloudfront.net') && pu.hostname !== au.hostname) { au.hostname = pu.hostname; abs = au.toString(); }
+      } catch (e) {}
       if (isMaster) return `${selfBase}/proxy/m3u8?u=${b64url(abs)}&r=${b64url(referer || '')}`;
       return `${selfBase}/proxy/${b64url(abs)}/${b64url(referer || '-')}.ts`;
     } catch (e) { return line; }
@@ -959,10 +964,11 @@ async function detail(reqIn) {
   // 直连——dfdf 播单直出（REX 1.0.5 直连集同款）；本地代理——蜘蛛 /proxy/* 全程字节代理（v2 原样保留作兜底）。
   const playLines = [];
   if (playUrl) {
-    playLines.push({ group: 'Worker', name: '正片', url: workerUrl(playUrl) });
-    playLines.push({ group: '直连', name: '正片', url: playUrl });
+    // 2026-12-21: Worker 分片腿被 CDN 拦（302），本地代理（手机取分片）置首
     const proxied = proxyUrl(reqIn, '/proxy/m3u8', playUrl, durl);
     if (proxied) playLines.push({ group: '本地代理', name: '正片', url: proxied });
+    playLines.push({ group: 'Worker', name: '正片', url: workerUrl(playUrl) });
+    playLines.push({ group: '直连', name: '正片', url: playUrl });
   }
   return {
     list: [{
