@@ -26,6 +26,7 @@
 //    CDN），同 MissAV SQTE-727 / missav_xptv.js 先例。4 条嵌页并行解
 //    （串行实测 15–30 秒），字幕预热随详情取回即起、播放地址作别名。
 import req from '../../util/req.js';
+import crypto from 'node:crypto';
 
 const KEY = 'py_hornyjav';
 const NAME = 'HornyJav';
@@ -185,9 +186,44 @@ async function category(reqIn) {
   return { page, pagecount: 9999, limit: 90, total: list.length ? 999999 : 0, list };
 }
 
+// videplay 新模板（2026-12-21 实测）：嵌页无打包块，setup 用
+// file:ply(pox,dp) 运行时解密。pass=pox.split('+')[1].slice(1)，
+// dp base64 JSON {ct,iv,s}，EVP_BytesToKey(MD5) AES-256-CBC 解出
+// master（如 apiraw1.streamplay.win/crod/vod-master.m3u8/<token>）。
+function decryptVideplayDp(pox, dp) {
+  try {
+    const parts = String(pox || '').split('+');
+    if (parts.length < 3) return '';
+    const pass = parts[1].slice(1);
+    if (!pass) return '';
+    const json = JSON.parse(Buffer.from(String(dp || ''), 'base64').toString('utf-8'));
+    if (!json || !json.ct || !json.s) return '';
+    const salt = Buffer.from(json.s, 'hex');
+    let out = Buffer.alloc(0);
+    let prev = Buffer.alloc(0);
+    while (out.length < 48) {
+      prev = crypto.createHash('md5').update(Buffer.concat([prev, Buffer.from(pass, 'utf8'), salt])).digest();
+      out = Buffer.concat([out, prev]);
+    }
+    const d = crypto.createDecipheriv('aes-256-cbc', out.subarray(0, 32), out.subarray(32, 48));
+    const text = Buffer.concat([d.update(Buffer.from(json.ct, 'base64')), d.final()]).toString('utf8');
+    let url = text;
+    if (text.startsWith('"')) {
+      try { url = JSON.parse(text); } catch (e) { url = text.replace(/^"|"$/g, '').replace(/\\\//g, '/'); }
+    } else url = text.replace(/\\\//g, '/');
+    return /^https?:\/\/[^\s"'<>]+\.m3u8\//i.test(url) ? url : '';
+  } catch (e) { return ''; }
+}
+
 async function resolveVideplay(embedUrl, durl) {
   const html = await getText(embedUrl, durl);
   if (!html) return '';
+  const px = html.match(/let\s+pox\s*=\s*'([^']+)'/);
+  const dp = html.match(/let\s+dp\s*=\s*'([^']+)'/);
+  if (px && dp) {
+    const master = decryptVideplayDp(px[1], dp[1]);
+    if (master) return master;
+  }
   const unpacked = unpackDeanEdwards(html);
   // 解包后的 JS 源码里 URL 写在转义引号里、token 内有 \/ 转义：先把 \/ 还原
   // 成 /；token 段的字符类排除反斜杠，避免把尾部 \" 的反斜杠吞进 URL
