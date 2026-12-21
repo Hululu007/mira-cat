@@ -464,18 +464,10 @@ async function play(reqIn) {
     const at = rest.lastIndexOf('@@');
     const durl = at > 0 ? rest.slice(0, at) : rest;
     const want = at > 0 ? rest.slice(at + 2) : '';
-    const dd = await detail({ body: { id: durl } });
-    const v = dd && dd.list && dd.list[0];
-    if (v && v.vod_play_url) {
-      const parts = v.vod_play_url.split('$$$').map((s) => { const i = s.indexOf('$'); return [s.slice(0, i), s.slice(i + 1)]; });
-      const hit = parts.find((p) => p[0] === want) || parts[0];
-      if (hit && hit[1].indexOf('KVS:') === 0) {
-        // 二次现铸：detail 刚铸的直链藏在 KVS 壳里，重新解析取真直链
-        const raw = await resolveRawLines(durl);
-        const rhit = raw.find((p) => p[0] === want) || raw[0];
-        if (rhit) id = rhit[1];
-      } else if (hit) id = hit[1];
-    }
+    // 2026-12-21: 点播直接现铸，不再先跑一遍 detail（旧版双倍取数 15 秒）
+    const raw = await resolveRawLines(durl);
+    const rhit = raw.find((p) => p[0] === want) || raw[0];
+    if (rhit) id = rhit[1];
   }
   const headers = { 'User-Agent': UA, 'Referer': ZH + '/' };
   if (/\.mp4/i.test(id)) {
