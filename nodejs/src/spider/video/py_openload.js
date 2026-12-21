@@ -336,7 +336,7 @@ function isStreamtape(h) {
 // 无 variant，直接算活。单次 6s 上限，axios 与原生 fetch 各试一次，绝不抛错。
 async function probeHlsText(url, referer) {
   try {
-    const r = await req.get(url, { headers: headers(referer), timeout: 6000, transformResponse: [(d) => d], validateStatus: () => true });
+    const r = await req.get(url, { headers: headers(referer), timeout: 3000, transformResponse: [(d) => d], validateStatus: () => true });
     if (r && r.status === 200 && r.data) {
       const s = String(r.data);
       if (s.indexOf('#EXTM3U') === 0) return s;
@@ -353,7 +353,7 @@ async function probeHlsText(url, referer) {
           const t = await res.text();
           return (t && t.indexOf('#EXTM3U') === 0) ? t : null;
         })(),
-        new Promise((res) => setTimeout(() => res(null), 6000)),
+        new Promise((res) => setTimeout(() => res(null), 3000)),
       ]);
       if (r) return r;
     }
@@ -415,7 +415,9 @@ async function resolveHg(embed) {
     for (const c of cands) {
       if (await probeHlsChain(c, embed)) return c;
     }
-    if (cands.length) return 'DEAD';
+    // 2026-12-21: 探活失败不判死——CDN host 在探活出口不可达（DNS/ASN 门禁）
+    // 不等于手机播不了，旧版判 DEAD 把真线路整条丢掉。回首选候选交播放器试。
+    if (cands.length) return cands[0];
   }
   return '';
 }
