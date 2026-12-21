@@ -111,7 +111,7 @@ import req from '../../util/req.js';
 //       embed 页嗅探起不了播），三轮真机均无法播放。v4 改逐宿主解析。
 const KEY = 'py_sextb';
 const NAME = 'SexTB';
-const HOSTS = ['https://sextb.cc', 'https://sextb.net', 'https://sextb.xyz'];
+const HOSTS = ['https://sextb.xyz', 'https://sextb.cc', 'https://sextb.net']; // 2026-12-21: .cc/.net WAF 403（VM+Worker 实测），.xyz 优先
 const SITE = HOSTS[0];
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36';
 const REFERER = SITE + '/';
@@ -329,7 +329,7 @@ async function getHtml(url, extraHeaders) {
   }
   const path = pathOf(url);
   // 2026-12-15: detail/play 只走 .xyz（.cc/.net 验证墙，逐个试只烧时间+烧 pt 会话）
-  const hosts = /sextb\.xyz/.test(url) ? ['https://sextb.xyz'] : hostOrder(url);
+  const hosts = ['https://sextb.xyz', 'https://sextb.cc', 'https://sextb.net']; // 2026-12-21: 一律 .xyz 先行，.cc/.net 只作兜底
   for (const h of hosts) {
     const html = await rawGet(h + path, pageHeaders(h + '/', extraHeaders));
     if (html) return html;
@@ -1155,7 +1155,7 @@ async function resolveXfsDirect(embedUrl, referer) {
     let segUrl = '';
     try { segUrl = new URL(segLine, mediaUrl).href; } catch (e) { return false; }
     try {
-      const r = await req.get(segUrl, { headers: Object.assign({}, probeHd, { 'Range': 'bytes=0-262143' }), timeout: 8000, responseType: 'arraybuffer', validateStatus: () => true, maxRedirects: 5 });
+      const r = await req.get(segUrl, { headers: Object.assign({}, probeHd, { 'Range': 'bytes=0-262143' }), timeout: 4000, responseType: 'arraybuffer', validateStatus: () => true, maxRedirects: 5 });
       if (!r.data || (r.status !== 200 && r.status !== 206)) return false;
       const buf = Buffer.isBuffer(r.data) ? r.data : Buffer.from(r.data);
       const ts = stripPngPrefix(buf);
@@ -1629,7 +1629,7 @@ async function probePlaylist(plUrl, referer, cookie) {
   try { hd['Origin'] = new URL(referer).origin; } catch (e) { /* ignore */ }
   if (cookie) hd['Cookie'] = cookie;
   const getT = async (u) => {
-    const r = await req.get(u, { headers: hd, timeout: 8000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true, maxRedirects: 5 });
+    const r = await req.get(u, { headers: hd, timeout: 4000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true, maxRedirects: 5 });
     return (r.status === 200 && typeof r.data === 'string' && r.data.includes('#EXTM3U')) ? { text: r.data, finalUrl: (r.request && r.request.res && r.request.res.responseUrl) || u } : null;
   };
   try {
@@ -1650,13 +1650,13 @@ async function probePlaylist(plUrl, referer, cookie) {
       if (!cur) return false;
     }
     for (const km of cur.text.matchAll(/URI="([^"]+)"/g)) {
-      const kr = await req.get(new URL(km[1], cur.finalUrl).href, { headers: hd, timeout: 6000, responseType: 'arraybuffer', validateStatus: () => true, maxRedirects: 5 });
+      const kr = await req.get(new URL(km[1], cur.finalUrl).href, { headers: hd, timeout: 3000, responseType: 'arraybuffer', validateStatus: () => true, maxRedirects: 5 });
       if (!kr.data || (kr.status !== 200 && kr.status !== 206) || !kr.data.length) return false;
     }
     const segs = cur.text.split('\n').map((x) => x.trim()).filter((x) => x && !x.startsWith('#'));
     if (!segs.length) return false;
     const segUrl = new URL(segs[Math.min(1, segs.length - 1)], cur.finalUrl).href;
-    const r = await req.get(segUrl, { headers: Object.assign({}, hd, { 'Range': 'bytes=0-262143' }), timeout: 8000, responseType: 'arraybuffer', validateStatus: () => true, maxRedirects: 5 });
+    const r = await req.get(segUrl, { headers: Object.assign({}, hd, { 'Range': 'bytes=0-262143' }), timeout: 4000, responseType: 'arraybuffer', validateStatus: () => true, maxRedirects: 5 });
     if (!r.data || (r.status !== 200 && r.status !== 206)) return false;
     const buf = Buffer.isBuffer(r.data) ? r.data : Buffer.from(r.data);
     const ts = stripPngPrefix(buf);
