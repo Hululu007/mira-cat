@@ -150,7 +150,7 @@ async function loadFilters() {
   const loadPaged = async (kind) => {
     const all = [];
     const seen = {};
-    for (let p = 1; p <= 12; p++) {
+    for (let p = 1; p <= 3; p++) { // 2026-12-21: 首页筛选分页收紧，旧版 24 趟串行 17 秒
       const { parsed } = await fetchParsed(ZH + '/' + kind + '/' + (p > 1 ? p + '/' : ''), (h) => parseAnchors(h, kind));
       let added = 0;
       for (const it of parsed || []) {
@@ -164,8 +164,7 @@ async function loadFilters() {
     return all;
   };
   try {
-    const cats = await loadPaged('categories');
-    const models = await loadPaged('models');
+    const [cats, models] = await Promise.all([loadPaged('categories'), loadPaged('models')]);
     filterCache = { ts: Date.now(), cats: cats.slice(0, 200), models: models.slice(0, 200) };
   } catch (e) { /* 保持旧缓存 */ }
   return filterCache;
@@ -401,11 +400,9 @@ async function play(reqIn) {
   }
   const headers = { 'User-Agent': UA, 'Referer': ZH + '/' };
   if (/\.mp4/i.test(id)) {
-    try {
-      const r = await req.get(id, { headers: Object.assign({}, headers, { Range: 'bytes=0-1023' }), timeout: 8000, responseType: 'arraybuffer', validateStatus: () => true });
-      if (r && (r.status === 200 || r.status === 206)) return { parse: 0, url: 'https://thothd-stream.li768435813.workers.dev/?u=' + encodeURIComponent(id), header: headers };
-    } catch (e) { /* 探活失败仍交播放器 */ }
-    return { parse: 0, url: 'https://thothd-stream.li768435813.workers.dev/?u=' + encodeURIComponent(id), header: headers };
+    // 2026-12-21: v-acctoken 绑铸造 IP，thothd-stream 中转恒 403；
+    // 手机现铸现播同 IP，直接给直链。
+    return { parse: 0, url: id, header: headers };
   }
   return { parse: 1, url: id, header: headers };
 }
