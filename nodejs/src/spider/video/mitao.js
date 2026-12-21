@@ -229,9 +229,8 @@ function coverOf(item) {
   if (!u) return '';
   let abs = u;
   if (u.indexOf('://') === -1) abs = u.charAt(0) === '/' ? BASE + u : BASE + '/' + u;
-  // 2026-11-10：封面直连 honeypeach.cc 在用户手机上加载不出（站方拦设备出口）。
-  // 封面走 mitao-handshake Worker 代取（Worker 须为全接口代理版，允许 /cover/*）。
-  if (HS_WORKER) return HS_WORKER + '/?u=' + encodeURIComponent(abs);
+  // 2026-12-21：mitao-handshake 代取封面回 520（实测），honeypeach.cc
+  // 封面直链 200，改回直链。
   return abs;
 }
 
@@ -459,7 +458,9 @@ async function play(reqIn) {
   if (k === 'video' || s === 'missav') {
     const code = extractFanhao(vid) || extractFanhao(parts.slice(5).join('|'));
     const direct = await missavDirect720(vid, code);
-    if (direct) return { parse: 0, url: missavPlayUrl(direct), header: headers };
+    // 2026-12-21：missav-hls 取 surrit 清单失败只会 302 回直链，绕一圈
+    // 还丢 header；直接给直链（手机出口取 surrit 与 MissAV 源同路）。
+    if (direct) return { parse: 0, url: direct, header: { 'User-Agent': UA, Referer: 'https://missav.fans/' } };
     if (code) {
       return { parse: 0, url: MISSAV_WORKER + '/missav?code=' + encodeURIComponent(code), header: headers };
     }
