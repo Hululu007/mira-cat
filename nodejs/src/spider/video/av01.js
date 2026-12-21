@@ -476,16 +476,8 @@ async function play(reqIn) {
   // 2026-12-11 现铸：详情给的懒标记 av01:<vid>:<file>，play() 在此现铸
   // CDN token 再签名（token 绑 IP 且 TTL 短，详情时签名必过期）。
   const lm = /^av01:(\d+):([^:$#]+)$/.exec(url);
-  if (lm) {
-    const server = reqIn && reqIn.server;
-    if (server && typeof server.messageToDart === 'function') {
-      try {
-        const sn = await server.messageToDart({ action: 'sniff', opt: { url: HOST + '/cn/video/' + lm[1], timeout: 30000, rule: '(\\.m3u8)' } });
-        if (sn && sn.url) return { parse: 0, url: sn.url, header: { 'User-Agent': UA, 'Referer': HOST + '/cn' } };
-      } catch (e) {}
-    }
-    return { parse: 1, url: HOST + '/cn/video/' + lm[1], header: { 'User-Agent': UA, 'Referer': HOST + '/cn' } };
-  }
+  // 2026-12-21: 删嗅探优先块——它恒回 parse:1 网页，后面的现铸真线路
+  // 成了死代码，所有线路都播不了。
   if (lm) {
     const vid = lm[1];
     const file = lm[2].replace('%3F', '?').replace('%26', '&');
