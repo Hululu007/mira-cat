@@ -310,8 +310,15 @@ async function resolveStream(url, d) {
     tryMaster(workerMasterUrl).then((x) => ({ x, fromWorker: true })),
     tryMaster(workerMasterUrl).then((x) => ({ x, fromWorker: true })),
   ].concat(xsHosts.map((b) => tryMaster(b + '/player/xs1.php?data=' + d.videoId).then((x) => ({ x, fromWorker: false }))));
-  const raceResults = await Promise.all(raceJobs);
-  const raceHit = raceResults.find((r) => r.x) || { x: '', fromWorker: true };
+  // 2026-12-21: 首中即胜，不等全部腿（旧版 Promise.all 等最慢 25 秒）
+  const raceHit = await new Promise((resolve) => {
+    let left = raceJobs.length, done = false;
+    raceJobs.forEach((j) => j.then((r) => {
+      if (done) return;
+      if (r.x) { done = true; resolve(r); return; }
+      if (--left <= 0) resolve({ x: '', fromWorker: true });
+    }).catch(() => { if (!done && --left <= 0) resolve({ x: '', fromWorker: true }); }));
+  });
   let masterText = raceHit.x;
   let fromWorker = raceHit.fromWorker;
   if (masterText) {
@@ -324,20 +331,9 @@ async function resolveStream(url, d) {
         if (!fromWorker && u.indexOf(WORKER + '/v?u=') !== 0) u = toWorkerV(u);
         return { name: q.label, desc: q.label, url: u };
       });
-      // 2026-12-13 深挖：分片宿主 pervl10 的标题能播，其余宿主分片
-      // 全 404（直连/中转/换宿主/换扩展名都 404，站方文件不在）。
-      // 详情里探每档首分片，活档排前、死档沉底，不再让死档当第一行转圈。
-      const probed = await Promise.all(lines.map(async (ln) => {
-        try {
-          const pl = await getText(ln.url, url, {}, 12000);
-          const seg = pl.split('\n').map((s) => s.trim()).filter((s) => s && s.charAt(0) !== '#')[0];
-          if (!seg) return { ln, alive: false };
-          const r = await req.get(seg, { headers: { 'User-Agent': UA, Range: 'bytes=0-99' }, timeout: 8000, responseType: 'arraybuffer', validateStatus: () => true });
-          return { ln, alive: !!(r && (r.status === 200 || r.status === 206)) };
-        } catch (e) { return { ln, alive: false }; }
-      }));
-      probed.sort((a, b) => (b.alive ? 1 : 0) - (a.alive ? 1 : 0));
-      return cacheLines(probed.map((p) => p.ln));
+      // 2026-12-21: 分片探活删——xspcdn 分片对服务器出口恒 404，探活
+      // 只拖慢详情（+12 秒）且排序无意义；分片由播放器手机直取。
+      return cacheLines(lines);
     }
   }
   const workerLine = { name: '自适应', desc: '自适应', url: workerMasterUrl };
