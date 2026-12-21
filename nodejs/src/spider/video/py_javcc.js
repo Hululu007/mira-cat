@@ -378,7 +378,7 @@ function decryptVideplayDp(pox, dp) {
     if (text.startsWith('"')) {
       try { url = JSON.parse(text); } catch (e) { url = text.replace(/^"|"$/g, '').replace(/\\\//g, '/'); }
     } else url = text.replace(/\\\//g, '/');
-    if (!/^https?:\/\/[^"'\\\s<>]+\/v-master\.m3u8\/[A-Za-z0-9_\-\.%=]+/i.test(url)) return '';
+    if (!/^https?:\/\/[^"'\\\s<>]+\/(?:v|vod)-master\.m3u8\/[A-Za-z0-9_\-\.%=]+/i.test(url)) return '';
     return url;
   } catch (e) { return ''; }
 }
@@ -390,7 +390,7 @@ async function resolveLines(embedUrl, durl, reqIn) {
   const unpacked = unpackDeanEdwards(embedHtml);
   const hay = unpacked || embedHtml;
   let master = '';
-  const mm = hay.match(/https:\/\/api\.videplay\.us\/o\/v-master\.m3u8\/[A-Za-z0-9_\-\.%]+/i);
+  const mm = hay.match(/https:\/\/api\.videplay\.us\/o\/(?:v|vod)-master\.m3u8\/[A-Za-z0-9_\-\.%]+/i);
   if (mm) master = mm[0];
   if (!master) {
     // 模板 B：解包文本只有无 token 的 /x/v-master.m3u8 模板地址，真实地址
