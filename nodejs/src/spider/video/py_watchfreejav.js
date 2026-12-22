@@ -5,7 +5,7 @@ import req from '../../util/req.js';
 // Abyss 已破解（datas 解密出真实档位，分片拼接+头 65536 字节解密走 dfetch mode=abyss 中转）；
 // 有番号标题另加 SexTB 跨源现解线（javct/javplayer/pubjav F4）；字幕聚合已挂。不出原页/站内播放线。
 
-const SITE = 'https://s29.watchfreejavonline.co';
+const SITE = 'https://s32.watchfreejavonline.co';
 const UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
 const DFETCH = 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=';
 const SESS_URL = 'https://f4-sess-acme-a76e1.vercel.app/api/sess';
@@ -202,6 +202,18 @@ async function genericEmbedLines(embedUrl, durl) {
   if (mp4) return [['MP4', mp4]];
   return [];
 }
+async function selectorAbyssLines(embedUrl, durl) {
+  // 2026-12-22 站方嵌页改为 xxxbed 选择页：页内多个 Abyss ?v= 选项，首个是正片、其余小体积预览
+  const opts = await fetchParsed(embedUrl, (h) => {
+    const ms = h.match(/https:\/\/[a-z0-9.-]+\/\?v=[A-Za-z0-9_-]+/gi);
+    return ms && ms.length ? [...new Set(ms)] : null;
+  });
+  if (Array.isArray(opts) && opts.length) {
+    const lines = await abyssLines(opts[0]);
+    if (lines.length) return lines;
+  }
+  return genericEmbedLines(embedUrl, durl);
+}
 const mintCache = new Map();
 async function resolveDetail(durl) {
   const hit = mintCache.get(durl);
@@ -223,7 +235,7 @@ async function resolveDetail(durl) {
   const codeM = (title + ' ' + decodeURIComponent(durl)).match(/([A-Za-z]{2,6})[-_ ]?(\d{2,5})/);
   const code = codeM ? (codeM[1] + '-' + codeM[2]).toLowerCase() : '';
   const [abyss, cross] = await Promise.all([
-    embed ? (isAbyss ? abyssLines(embed) : genericEmbedLines(embed, durl)) : Promise.resolve([]),
+    embed ? (isAbyss ? abyssLines(embed) : selectorAbyssLines(embed, durl)) : Promise.resolve([]),
     code ? crossLines(code, durl) : Promise.resolve([]),
   ]);
   const lines = abyss.slice();
