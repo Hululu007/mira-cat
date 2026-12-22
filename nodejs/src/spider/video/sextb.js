@@ -111,7 +111,7 @@ import req from '../../util/req.js';
 //       embed 页嗅探起不了播），三轮真机均无法播放。v4 改逐宿主解析。
 const KEY = 'py_sextb';
 const NAME = 'SexTB';
-const HOSTS = ['https://sextb.xyz', 'https://sextb.cc', 'https://sextb.net']; // 2026-12-21: .cc/.net WAF 403（VM+Worker 实测），.xyz 优先
+const HOSTS = ['https://sextb.cc', 'https://sextb.net', 'https://sextb.xyz'];
 const SITE = HOSTS[0];
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36';
 const REFERER = SITE + '/';
@@ -329,7 +329,7 @@ async function getHtml(url, extraHeaders) {
   }
   const path = pathOf(url);
   // 2026-12-15: detail/play 只走 .xyz（.cc/.net 验证墙，逐个试只烧时间+烧 pt 会话）
-  const hosts = ['https://sextb.xyz', 'https://sextb.cc', 'https://sextb.net']; // 2026-12-21: 一律 .xyz 先行，.cc/.net 只作兜底
+  const hosts = /sextb\.xyz/.test(url) ? ['https://sextb.xyz'] : hostOrder(url);
   for (const h of hosts) {
     const html = await rawGet(h + path, pageHeaders(h + '/', extraHeaders));
     if (html) return html;
@@ -609,13 +609,16 @@ function cookieOf(headers) {
 // 中间跳的会话 cookie 会丢，pt 与会话对不上时 ajax 被站方拒（全线转圈）。
 let SX_DIR = '';
 let SX_BLOCKED_UNTIL = 0; // 直连被验证墙拦的判定缓存：期内详情直接回兜底，不再逐腿等超时
-async function fetchDetailDirect(url) {
+let SX_JAR = {}; // 2026-12-18 自愈：成功会话的 cookie 全局留存，下一片/重进种子复用（旧版每片空 jar，CF/PHPSESSID 每次从零，过阵就被拦 NO_HTML）
+async function fetchDetailDirect(url, attempt) {
   let path = '/';
   try { const u = new URL(url); path = u.pathname + u.search; } catch (e) { /* 用原样 */ }
-  const hosts = ['https://sextb.xyz','https://sextb.cc','https://sextb.net'];
+  // 2026-12-18 自愈：旧版只试 .xyz 一次就判死。改 .xyz→.cc→.net 逐个试，
+  // 一家被拦换下一家；403 不再直接 break 全灭。
+  const hosts = attempt ? ['https://sextb.xyz'] : ['https://sextb.xyz', 'https://sextb.cc', 'https://sextb.net'];
   const diags = [];
   for (const host of hosts) {
-    const jar = {};
+    const jar = attempt ? {} : Object.assign({}, SX_JAR);
     const jarStr = () => Object.keys(jar).map((k) => k + '=' + jar[k]).join('; ');
     const absorb = (headers) => {
       const ck = cookieOf(headers);
@@ -634,7 +637,7 @@ async function fetchDetailDirect(url) {
       const ck = jarStr();
       if (ck) hd['Cookie'] = ck;
       return req.get(cur, {
-        headers: hd, timeout: 6000, responseType: 'text',
+        headers: hd, timeout: 4500, responseType: 'text',
         transformResponse: [(d) => d], validateStatus: () => true, maxRedirects: 0,
       });
     };
@@ -655,14 +658,20 @@ async function fetchDetailDirect(url) {
       lastDiag = (r.status || 0) + ':' + len + (r.status === 200 && isBlockedPage(r.data) ? ':BLK' : '');
       if (r.status === 200 && typeof r.data === 'string' && !isBlockedPage(r.data)) {
         SX_DIR = host.replace('https://', '') + ':' + lastDiag;
+        SX_JAR = Object.assign({}, jar);
         return { html: r.data, cookie: jarStr(), origin: host };
       }
       break;
     }
     diags.push(host.replace('https://', '') + ':' + lastDiag);
-    // 403 也试下一域名
   }
   SX_DIR = diags.join(',');
+  // 2026-12-18 自愈：三家全灭再空 jar 重试一轮 .xyz（种子 cookie 可能已毒），
+  // 还不行才回空；诊断保留每家状态码，不再被 NOSESS 覆盖看不见。
+  if (!attempt) {
+    const retry = await fetchDetailDirect(url, 1);
+    if (retry.html) return retry;
+  }
   if (/403/.test(SX_DIR)) SX_BLOCKED_UNTIL = Date.now() + 600000;
   return { html: '', cookie: '', origin: '' };
 }
@@ -836,7 +845,12 @@ async function getSession(durl, force) {
   const hit = SX_SESS_CACHE.get(durl);
   if (!force && hit && Date.now() - hit.ts < 10 * 60 * 1000 && hit.pt) return hit;
   const det = await fetchDetailDirect(durl);
-  if (!det.html) return null;
+  if (!det.html) {
+    // 2026-12-18 自愈：详情一时取不到但有旧会话（哪怕过期）先用旧的，
+    // pt 轮换/ajax 自会验真伪；直接判死就是 NO_HTML 全线转圈。
+    if (hit && hit.html && hit.pt) return hit;
+    return null;
+  }
   const { pt, pk } = tokensOf(det.html);
   const { filmId, episodes } = extractPlayerInfo(det.html);
   const sess = { html: det.html, cookie: det.cookie, origin: det.origin || 'https://sextb.xyz', pt, pk, filmId, episodes, ts: Date.now() };
@@ -868,7 +882,11 @@ function ajaxEmbed(durl, epName) {
 async function ajaxEmbedInner(durl, epName) {
   for (let round = 0; round < 2; round++) {
     const sess = await getSession(durl, round > 0);
-    if (!sess || !sess.html) { sxStage('NO_HTML'); sxLast(durl, (epName || '?') + ':NO_HTML'); return ''; }
+    if (!sess || !sess.html) {
+      sxStage('NO_HTML'); sxLast(durl, (epName || '?') + ':NO_HTML dir:' + (SX_DIR || '?'));
+      if (round === 0) continue; // 2026-12-18 自愈：首轮取不到换会话再试，不直接判死
+      return '';
+    }
     if (!sess.pt) { sxStage('NO_PT'); sxLast(durl, (epName || '?') + ':NO_PT ck' + (sess.cookie ? '1' : '0')); return ''; }
     if (!sess.filmId) { sxStage('NO_FILM'); sxLast(durl, (epName || '?') + ':NO_FILM'); return ''; }
     if (!sess.episodes.length) { sxStage('NO_EP'); sxLast(durl, (epName || '?') + ':NO_EP'); return ''; }
@@ -941,7 +959,7 @@ async function detail(reqIn) {
     if (sess && sess.html && sess.html.length > 5000 && !isBlockedPage(sess.html) && (sess.html.includes('btn-player') || sess.html.includes('sextb-player'))) {
       html = sess.html;
       SX_DIR = 'DIR';
-    } else SX_DIR = 'NOSESS';
+    } else SX_DIR = 'NOSESS(' + (SX_DIR || '?') + ')'; // 2026-12-18：保留每家状态码，别覆盖成 NOSESS 看不见病根
   } catch (e) { SX_DIR = 'EXC'; }
   if (!html) {
     // 取不到详情 HTML（直连挑战页 + jina 挑战页）：立即回兜底详情，播放走 WebView 嗅探
@@ -1155,7 +1173,7 @@ async function resolveXfsDirect(embedUrl, referer) {
     let segUrl = '';
     try { segUrl = new URL(segLine, mediaUrl).href; } catch (e) { return false; }
     try {
-      const r = await req.get(segUrl, { headers: Object.assign({}, probeHd, { 'Range': 'bytes=0-262143' }), timeout: 4000, responseType: 'arraybuffer', validateStatus: () => true, maxRedirects: 5 });
+      const r = await req.get(segUrl, { headers: Object.assign({}, probeHd, { 'Range': 'bytes=0-262143' }), timeout: 8000, responseType: 'arraybuffer', validateStatus: () => true, maxRedirects: 5 });
       if (!r.data || (r.status !== 200 && r.status !== 206)) return false;
       const buf = Buffer.isBuffer(r.data) ? r.data : Buffer.from(r.data);
       const ts = stripPngPrefix(buf);
@@ -1629,7 +1647,7 @@ async function probePlaylist(plUrl, referer, cookie) {
   try { hd['Origin'] = new URL(referer).origin; } catch (e) { /* ignore */ }
   if (cookie) hd['Cookie'] = cookie;
   const getT = async (u) => {
-    const r = await req.get(u, { headers: hd, timeout: 4000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true, maxRedirects: 5 });
+    const r = await req.get(u, { headers: hd, timeout: 8000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true, maxRedirects: 5 });
     return (r.status === 200 && typeof r.data === 'string' && r.data.includes('#EXTM3U')) ? { text: r.data, finalUrl: (r.request && r.request.res && r.request.res.responseUrl) || u } : null;
   };
   try {
@@ -1650,13 +1668,13 @@ async function probePlaylist(plUrl, referer, cookie) {
       if (!cur) return false;
     }
     for (const km of cur.text.matchAll(/URI="([^"]+)"/g)) {
-      const kr = await req.get(new URL(km[1], cur.finalUrl).href, { headers: hd, timeout: 3000, responseType: 'arraybuffer', validateStatus: () => true, maxRedirects: 5 });
+      const kr = await req.get(new URL(km[1], cur.finalUrl).href, { headers: hd, timeout: 6000, responseType: 'arraybuffer', validateStatus: () => true, maxRedirects: 5 });
       if (!kr.data || (kr.status !== 200 && kr.status !== 206) || !kr.data.length) return false;
     }
     const segs = cur.text.split('\n').map((x) => x.trim()).filter((x) => x && !x.startsWith('#'));
     if (!segs.length) return false;
     const segUrl = new URL(segs[Math.min(1, segs.length - 1)], cur.finalUrl).href;
-    const r = await req.get(segUrl, { headers: Object.assign({}, hd, { 'Range': 'bytes=0-262143' }), timeout: 4000, responseType: 'arraybuffer', validateStatus: () => true, maxRedirects: 5 });
+    const r = await req.get(segUrl, { headers: Object.assign({}, hd, { 'Range': 'bytes=0-262143' }), timeout: 8000, responseType: 'arraybuffer', validateStatus: () => true, maxRedirects: 5 });
     if (!r.data || (r.status !== 200 && r.status !== 206)) return false;
     const buf = Buffer.isBuffer(r.data) ? r.data : Buffer.from(r.data);
     const ts = stripPngPrefix(buf);
