@@ -1829,7 +1829,7 @@ async function playFromEmbed(embed) {
     for (const sh of ['sextb.xyz', 'sextb.cc', 'sextb.net']) {
       sniffer = await reqIn.server.messageToDart({
         action: 'sniff',
-        opt: { url: durl.replace('sextb.xyz', sh), timeout: 25000, rule: 'http((?!http).){12,}?(\\.(m3u8|mp4)|f4scdn|f4stream|streamwish|swish|dood|playmogo|filemoon|streamtape|vidhide|hglink|hgcloud)' },
+        opt: { url: durl.replace('sextb.xyz', sh).replace(/\/(?=[^/]+$)/, '/e/'), timeout: 25000, rule: 'http((?!http).){12,}?(\\.(m3u8|mp4)|f4scdn|f4stream|streamwish|swish|dood|playmogo|filemoon|streamtape|vidhide|hglink|hgcloud)' },
       });
       if (sniffer && sniffer.url) break;
       sxLast(durl, 'SNIFF0:' + sh);
