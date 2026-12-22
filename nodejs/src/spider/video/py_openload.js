@@ -336,7 +336,7 @@ function isStreamtape(h) {
 // 无 variant，直接算活。单次 6s 上限，axios 与原生 fetch 各试一次，绝不抛错。
 async function probeHlsText(url, referer) {
   try {
-    const r = await req.get(url, { headers: headers(referer), timeout: 3000, transformResponse: [(d) => d], validateStatus: () => true });
+    const r = await req.get(url, { headers: headers(referer), timeout: 6000, transformResponse: [(d) => d], validateStatus: () => true });
     if (r && r.status === 200 && r.data) {
       const s = String(r.data);
       if (s.indexOf('#EXTM3U') === 0) return s;
@@ -353,7 +353,7 @@ async function probeHlsText(url, referer) {
           const t = await res.text();
           return (t && t.indexOf('#EXTM3U') === 0) ? t : null;
         })(),
-        new Promise((res) => setTimeout(() => res(null), 3000)),
+        new Promise((res) => setTimeout(() => res(null), 6000)),
       ]);
       if (r) return r;
     }
@@ -415,9 +415,7 @@ async function resolveHg(embed) {
     for (const c of cands) {
       if (await probeHlsChain(c, embed)) return c;
     }
-    // 2026-12-21: 探活失败不判死——CDN host 在探活出口不可达（DNS/ASN 门禁）
-    // 不等于手机播不了，旧版判 DEAD 把真线路整条丢掉。回首选候选交播放器试。
-    if (cands.length) return cands[0];
+    if (cands.length) return 'DEAD';
   }
   return '';
 }
@@ -750,7 +748,7 @@ async function detail(reqIn) {
     for (let k = 0; k < jobs.length; k++) {
       if (jobs[k].pi !== pi) continue;
       const r = solved[k];
-      if (!r || r.kind === 'dead') continue;
+      if (!r || r.kind === 'dead' || r.kind === 'sniff') continue;
       // 播放 id 埋详情 URL + embed + 详情时旧直链：<durl>@@<embed>@@<旧直链>，
       // play() 点播时用 embed 重新现解（IP 绑定地址现铸现用），旧直链只作现解失败
       // 时的兜底；嗅探行无旧直链，仍为 <durl>@@<embed>。play() 凭 durl 查字幕缓存
