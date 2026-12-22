@@ -1822,13 +1822,18 @@ async function playFromEmbed(embed) {
   // CF JS 验证墙兜底：WebView 嗅探详情页——真浏览器过验证后页内自动加载默认线嵌页，
   // 嗅探规则同时认媒体地址与嵌页 host；嗅到嵌页就设备侧直解（F4/DD/SW 解析腿都在），
   // 嗅到媒体地址直接播。站内播放页（parse:1）在本 App 会被直接判加载失败，不再用。
-  sxLast(durl, 'ALL_LINES_DONE');
+  sxLast(durl, 'SNIFFING');
   if (SX_GATE && SX_GATE_URL === durl && Date.now() - SX_GATE_TS < 60 * 1000) return { parse: 0, url: '' };
   try {
-    const sniffer = await reqIn.server.messageToDart({
-      action: 'sniff',
-      opt: { url: durl, timeout: 30000, rule: 'http((?!http).){12,}?(\\.(m3u8|mp4)|f4scdn|f4stream|streamwish|swish|dood|playmogo|filemoon|streamtape|vidhide|hglink|hgcloud)' },
-    });
+    let sniffer = null;
+    for (const sh of ['sextb.xyz', 'sextb.cc', 'sextb.net']) {
+      sniffer = await reqIn.server.messageToDart({
+        action: 'sniff',
+        opt: { url: durl.replace('sextb.xyz', sh), timeout: 25000, rule: 'http((?!http).){12,}?(\\.(m3u8|mp4)|f4scdn|f4stream|streamwish|swish|dood|playmogo|filemoon|streamtape|vidhide|hglink|hgcloud)' },
+      });
+      if (sniffer && sniffer.url) break;
+      sxLast(durl, 'SNIFF0:' + sh);
+    }
     if (sniffer && sniffer.url) {
       let shost = '';
       try { shost = new URL(sniffer.url).hostname; } catch (e) { /* ignore */ }
