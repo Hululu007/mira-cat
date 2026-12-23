@@ -1753,7 +1753,7 @@ async function playFromEmbed(embed) {
   try {
     for (let round = 0; round < 2; round++) {
       if (round > 0) SX_CROSS_CACHE.delete(durl);
-      const cems = [];
+      const cems = await crossEmbeds(durl, hint);
       for (const cem of cems) {
         const out = await playFromEmbed(cem);
         if (out && out.parse === 0 && out.url) { sxStage('CROSS_OK'); return out; }
