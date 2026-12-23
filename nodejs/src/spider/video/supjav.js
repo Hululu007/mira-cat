@@ -110,8 +110,11 @@ const DFETCH = 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=';
 // + r 参数传上一跳 Referer（f4-sess dfetch.js isEmbed 分支）。
 async function fastGet(url, referer, cookie) {
   const ref = referer || SITE + '/';
+  // 2026-12-18 八修：帧页 200 但无 iframe/PLAYER_CONFIG/.m3u8 字面量时旧版
+  // 一律判 NO_HTML（手机直取明明拿到页也扔）。改：200+非拦截页即收，
+  // 有没有 m3u8 交 extractM3u8 判，诊断 NO_M3U8 与 NO_HTML 分得清。
   const accept = (data) => data && data.length > 200 && data.indexOf('Just a moment') < 0 &&
-    (data.indexOf('<iframe') >= 0 || data.indexOf('PLAYER_CONFIG') >= 0 || data.indexOf('.m3u8') >= 0);
+    data.indexOf('Attention Required') < 0 && data.indexOf('cf_chl') < 0;
   const one = async (u, withCookie) => {
     try {
       const hdrs = { 'User-Agent': UA, 'Referer': ref };
@@ -347,7 +350,6 @@ async function detail(reqIn) {
           u18Rows(embedUrl).then((r) => { SJ_DIAG.u18 = r.length; return r; }).catch(() => { SJ_DIAG.u18 = -1; return []; }),
           resolveUpload18(embedUrl).then(async (m3u8) => { SJ_DIAG.dir = m3u8 ? 1 : 0; return m3u8 ? rowsOfMaster(m3u8, embedUrl) : []; }).catch(() => { SJ_DIAG.dir = -1; return []; }),
         ], 20000);
-        if (!rows.length) { const sn = await sniffM3u8(reqIn, embedUrl); if (sn && sn.url) return [{ name: 'Upload18', url: playUrl + '@@Upload18@@' + b64url(sn.url) }]; }
         return rows.map((r) => ({ name: r.name, url: playUrl + '@@' + r.name + '@@' + b64url(r.url) }));
       } catch (e) { return []; }
     }));
@@ -783,14 +785,25 @@ async function play(reqIn) {
         resolveUpload18(embedUrl).then(async (m3u8) => m3u8 ? rowsOfMaster(m3u8, embedUrl) : []).catch(() => []),
       ], 20000);
       if (storedUrl) rows.push({ name: wantLabel || 'Upload18', url: storedUrl });
-      const pick = await pickCandidate(rows, wantLabel);
+      let pick = await pickCandidate(rows, wantLabel);
+      if (!pick) {
+        // 2026-12-18 八修：签名帧页对机房出口全 403（诊断坐实：登录 200、
+        // 帧三主机 NO_HTML、tiers:0），真浏览器中转又超时。改手机侧嗅探：
+        // WebView 真浏览器打开嵌页过 CF，嗅到 helvid m3u8 再解析真实档位
+        // 行回播放器——回的仍是真实线路，不是网页行。逐个嵌页主机试。
+        for (const variant of embedVariants(embedUrl)) {
+          const sn = await sniffM3u8(reqIn, variant).catch(() => null);
+          if (!sn || !sn.url) continue;
+          const srows = await rowsOfMaster(sn.url, variant).catch(() => []);
+          pick = await pickCandidate(srows.length ? srows : [{ name: wantLabel || 'VIP1', url: sn.url }], wantLabel);
+          if (pick) break;
+        }
+      }
       if (pick) {
         const purl = proxyM3u8Url(reqIn, pick.url, embedUrl);
         return subAttach({ parse: 0, url: purl || pick.url, header: headers }, subsP);
       }
-      const sn = await sniffM3u8(reqIn, embedUrl);
-      if (sn && sn.url) { const purl = proxyM3u8Url(reqIn, sn.url, embedUrl); return subAttach({ parse: 0, url: purl || sn.url, header: headers }, subsP); }
-      return { parse: 0, url: '', message: '未解析到真实线路' };
+      return { parse: 0, url: '', message: '未解析到真实线路(帧页被拦,手机嗅探也没嗅到)' };
     }
     if (storedUrl) {
       const purl = proxyM3u8Url(reqIn, storedUrl, SITE + '/');
