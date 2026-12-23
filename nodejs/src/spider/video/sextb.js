@@ -618,7 +618,7 @@ async function fetchDetailDirect(url, attempt) {
   const hosts = attempt ? ['https://sextb.xyz'] : ['https://sextb.xyz', 'https://sextb.cc', 'https://sextb.net'];
   const diags = [];
   for (const host of hosts) {
-    const jar = attempt ? {} : Object.assign({}, SX_JAR);
+    const jar = {};
     const jarStr = () => Object.keys(jar).map((k) => k + '=' + jar[k]).join('; ');
     const absorb = (headers) => {
       const ck = cookieOf(headers);
@@ -641,7 +641,8 @@ async function fetchDetailDirect(url, attempt) {
         transformResponse: [(d) => d], validateStatus: () => true, maxRedirects: 0,
       });
     };
-    // 2026-12-15: 不再暖首页——.xyz 直取详情即下会话 cookie，暖首页多一跳还可能轮换会话
+    // 2026-12-23：先暖首页拿新会话再取详情（种子旧 cookie 会毒化致 403，大退重进即犯）
+    try { const wr = await getOnce(host + '/'); if (wr) absorb(wr.headers); } catch (e) {}
     let cur = host + path;
     let lastDiag = 'EXC';
     for (let hop = 0; hop < 5; hop++) {
