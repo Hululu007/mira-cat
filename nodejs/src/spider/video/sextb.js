@@ -953,15 +953,7 @@ async function detail(reqIn) {
   const durl = (/^https?:\/\//.test(id) ? id : fixUrl(id)).replace('sextb.cc', 'sextb.xyz').replace('sextb.net', 'sextb.xyz');
 
   let html = '';
-  // 2026-12-15: 详情走 getSession——手动跟跳逐跳收 cookie，html/pt/cookie 同会话；
-  // 旧版快速判定裸 GET 不收 cookie，探针再重取一遍，两次会话对不上还烧 pt。
-  try {
-    const sess = await getSession(durl, false);
-    if (sess && sess.html && sess.html.length > 5000 && !isBlockedPage(sess.html) && (sess.html.includes('btn-player') || sess.html.includes('sextb-player'))) {
-      html = sess.html;
-      SX_DIR = 'DIR';
-    } else SX_DIR = 'NOSESS(' + (SX_DIR || '?') + ')'; // 2026-12-18：保留每家状态码，别覆盖成 NOSESS 看不见病根
-  } catch (e) { SX_DIR = 'EXC'; }
+  crossEmbeds(durl, '').catch(() => {});
   if (!html) {
     // 取不到详情 HTML（直连挑战页 + jina 挑战页）：立即回兜底详情，播放走 WebView 嗅探
     const slugM = durl.match(/\/([^/]+)\/?$/);
@@ -970,10 +962,10 @@ async function detail(reqIn) {
     const diag0 = sxDiag(durl);
     const vod = {
       vod_id: durl,
-      vod_name: '[诊断:' + diag0 + '] ' + code,
+      vod_name: code,
       vod_pic: '',
-      vod_remarks: '诊断:' + diag0,
-      vod_content: '诊断:' + diag0 + ' ' + code,
+      vod_remarks: '',
+      vod_content: code,
       vod_play_from: 'SexTB',
       // 线路行保留：点开进站内播放页，在页内选 SW/F4/FL/DD/ST（详情 HTML 被验证墙挡，模块读不到）
       vod_play_url: ['SW', 'F4', 'FL', 'DD', 'ST'].map((n) => n + '$' + durl + '@' + n).join('#'),
@@ -1022,14 +1014,6 @@ async function detail(reqIn) {
   // 点播现发 ajax 全灭。改回只探默认线一条（1 次 ajax，不逐线烧额度），
   // 嵌页缓存点播直用；探失败诊断立刻进标题，不用点播才知道。封顶 9 秒。
   try {
-    const firstLine = (lineEpisodes(html, durl).split('#')[0] || '').split('$')[0];
-    if (firstLine && firstLine !== '正片') {
-      const probeR = await Promise.race([ajaxEmbed(durl, firstLine).catch(() => ''), new Promise((r) => setTimeout(() => r('__PROBE_TIMEOUT__'), 9000))]);
-      // 2026-12-16 五版：探针 9 秒竞速超时时旧版直接回详情，sxLast 还没写，
-      // 标题诊断为空（他截图坐实）。超时立刻记码，stage 指明卡在哪一步。
-      if (probeR === '__PROBE_TIMEOUT__') sxLast(durl, firstLine + ':PROBE_TIMEOUT9s stage:' + (SX_STAGE || '?') + ' av' + (SX_AV_INFO || '?'));
-    }
-  } catch (e) {}
   const diag = sxDiag(durl); // 2026-12-17 六版：他令诊断加回；自动兜底保留，诊断永不为空
   const playUrl = lineEpisodes(html, durl);
   if (!playUrl) {
@@ -1038,10 +1022,10 @@ async function detail(reqIn) {
     const code2 = SX_CODE_CACHE.get(durl) || (slugM2 ? slugM2[1].toUpperCase() : durl);
     const vod2 = {
       vod_id: durl,
-      vod_name: '[诊断:' + diag + '] ' + (name || code2),
+      vod_name: (name || code2),
       vod_pic: fixUrl(pic),
-      vod_remarks: '诊断:' + diag,
-      vod_content: '诊断:' + diag + ' ' + (name || code2),
+      vod_remarks: '',
+      vod_content: (name || code2),
       vod_play_from: 'SexTB',
       vod_play_url: ['SW', 'F4', 'FL', 'DD', 'ST'].map((n) => n + '$' + durl + '@' + n).join('#'),
     };
@@ -1051,10 +1035,10 @@ async function detail(reqIn) {
   }
   const vod = {
     vod_id: durl,
-    vod_name: '[诊断:' + diag + '] ' + (name || durl),
+    vod_name: (name || durl),
     vod_pic: fixUrl(pic),
-    vod_remarks: '诊断:' + diag,
-    vod_content: '诊断:' + diag + ' ' + (name || ''),
+    vod_remarks: '',
+    vod_content: (name || ''),
     vod_play_from: 'SexTB',
     vod_play_url: playUrl,
   };
