@@ -1013,7 +1013,6 @@ async function detail(reqIn) {
   // 截图没有）。定版时详情逐线探针 ajax 是通的、嵌页缓存供点播；删探针后
   // 点播现发 ajax 全灭。改回只探默认线一条（1 次 ajax，不逐线烧额度），
   // 嵌页缓存点播直用；探失败诊断立刻进标题，不用点播才知道。封顶 9 秒。
-  try {
   const diag = sxDiag(durl); // 2026-12-17 六版：他令诊断加回；自动兜底保留，诊断永不为空
   const playUrl = lineEpisodes(html, durl);
   if (!playUrl) {
