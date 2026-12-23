@@ -25,16 +25,6 @@
 //   再试一次（手机侧 spider 与播放器同出口 IP）；embed 取数失败回
 //   parse:1 站内嗅探。详情时缓存的 master 只作参考，play() 绝不用。
 // 字幕：接定版字幕芯（Layer A），有番号一律接。
-// v5（2026-12-21）：站方嵌页已从 VidHide（earnvidjavgg.xyz）整体迁移到
-//   VidHigh（vidhigh-play.com/e/<slug>，SPA 播放器），旧解包链恒空、
-//   全站无法播放。实测新链：POST /get_link.php 取 vidhigh 嵌页地址 ->
-//   AES-128-CBC 加密 slug（key=SECRETKEY123 异体字码点 hex+UTC 天数，
-//   IV=盐字符码点 hex+嵌页域名 hex）-> GET /api/stream/tracking?c=<hex>
-//   &transport=body，密文在 x-tracking 响应头 -> 解密得 JSON，
-//   stream.hls 为 master（brightcrestmedia，1080/720/540 三档 +
-//   独立音频轨，fMP4 分片 .woff2 伪装，分片须带 Referer 否则 403）。
-//   修法：详情现取 master 按 RESOLUTION 出真实档位线；点播现解现取，
-//   走本地代理过滤 master 只留所选档位+音频轨，分片经代理带 Referer。
 // v4（2026-11-29）：根因坐实——VidHide token 绑取 embed 页的出口 IP，VM 出口每请求
 //   轮换（104.29.194.x/196.x），master 直取 dramiyos 与 acek 双 CDN 均 403（实测，
 //   换 Referer/Origin/无 Referer 全 403，embed 不设 Cookie）；代理 302 回源亦 403，
@@ -46,7 +36,6 @@
 //   内容是活的，问题在 App 取数路径。新增蜘蛛本地代理（照抄 py_24jav / py_5lxtv
 //   已证模式）：只对 dramiyos-cdn 的 master 走代理，acek-cdn 保持 v2 原样直出。
 import req from '../../util/req.js';
-import crypto from 'node:crypto';
 
 const KEY = 'py_javtubs';
 const NAME = 'JavTubs';
@@ -464,77 +453,6 @@ function labelsFromEmbedHtml(html) {
   return out;
 }
 
-// ---------- VidHigh 播放链（2026-12-21） ----------
-// key/IV 生成与站方播放器 JS 一致（实测解密成功）：
-// key = SECRETKEY123 异体字码点 hex 拼接 + UTC 天数 hex，截 32 位 hex；
-// IV = 盐字符码点 hex + 嵌页域名 UTF-8 hex，截/补 32 位 hex。
-const VH_KEY_CHARS = ['𝕊', '𝔼', '𝕮', '𝚁', '𝔼', '𝚃', '𝓚', '𝓔', '𝓨', '𝟙', '𝟚', '𝟛'];
-const VH_SALT_CHARS = ['🔐', '🗝️', '🔑', '🚪', '🛡️', '⚡'];
-function vhKey() {
-  let e = '';
-  for (const r of VH_KEY_CHARS) e += r.codePointAt(0).toString(16);
-  e += Math.floor(Date.now() / 864e5).toString(16);
-  return Buffer.from(e.slice(0, 32).padEnd(32, '0'), 'hex');
-}
-function vhIV(host) {
-  let n = '';
-  for (const r of VH_SALT_CHARS) n += r.codePointAt(0).toString(16);
-  if (host) n += Array.from(Buffer.from(host, 'utf8')).map((b) => b.toString(16).padStart(2, '0')).join('');
-  return Buffer.from((n.length > 32 ? n.slice(0, 32) : n.padEnd(32, '0')), 'hex');
-}
-function vhEncrypt(text, host) {
-  const c = crypto.createCipheriv('aes-128-cbc', vhKey(), vhIV(host));
-  return Buffer.concat([c.update(String(text), 'utf8'), c.final()]).toString('hex');
-}
-function vhDecrypt(hex, host) {
-  const d = crypto.createDecipheriv('aes-128-cbc', vhKey(), vhIV(host));
-  return Buffer.concat([d.update(Buffer.from(String(hex).trim(), 'hex')), d.final()]).toString('utf8');
-}
-
-// vidhigh 嵌页地址 -> master m3u8 地址（取不到回 ''）
-async function vidhighMaster(embed) {
-  try {
-    const m = String(embed || '').match(/^(https?:\/\/([^\/]+))\/e\/([^/?#]+)/i);
-    if (!m) return '';
-    const origin = m[1];
-    const host = m[2];
-    const slug = decodeURIComponent(m[3]);
-    const c = vhEncrypt(slug, host);
-    const r = await req.get(origin + '/api/stream/tracking?c=' + c + '&transport=body', {
-      headers: { 'User-Agent': UA, Referer: embed, Accept: 'application/json, text/plain, */*' },
-      timeout: 15000,
-      responseType: 'text',
-      transformResponse: [(x) => x],
-      validateStatus: () => true,
-    });
-    const hdr = (r && r.headers) || {};
-    const cipher = String(hdr['x-tracking'] || hdr['X-Tracking'] || (typeof r.data === 'string' ? r.data : '') || '').trim();
-    if (!cipher || !/^[0-9a-fA-F]+$/.test(cipher)) return '';
-    const j = JSON.parse(vhDecrypt(cipher, host));
-    const hls = j && j.stream && j.stream.hls;
-    return /^https?:\/\//i.test(hls || '') ? hls : '';
-  } catch (e) {
-    return '';
-  }
-}
-
-// master 变体清单 -> 真实档位 [{label,h}]（按 RESOLUTION，降序去重）
-function tiersFromMaster(masterText) {
-  const out = [];
-  const seen = {};
-  for (const line of String(masterText || '').split('\n')) {
-    if (line.indexOf('#EXT-X-STREAM-INF') !== 0) continue;
-    const rm = line.match(/RESOLUTION=(\d+)x(\d+)/);
-    const h = rm ? parseInt(rm[2], 10) || 0 : 0;
-    const label = h > 0 ? h + 'p' : '';
-    if (!label || seen[label]) continue;
-    seen[label] = true;
-    out.push({ label, h });
-  }
-  out.sort((a, b) => b.h - a.h);
-  return out;
-}
-
 const tierCache = new Map(); // durl -> {ts, v:{tiers, embed}}
 
 // 详情页 -> {tiers:[{label,h}], embed, master}；10 分钟缓存
@@ -561,18 +479,13 @@ async function resolveTiers(durl) {
           } catch (e) {}
           if (!embed) continue;
           if (!res.embed) res.embed = embed;
-          if (/vidhigh-[a-z]+\.[a-z]+\/e\//i.test(embed)) {
-            const master = await vidhighMaster(embed);
-            if (master) {
-              const mt = await getText200(master, embed);
-              const tiers = tiersFromMaster(mt);
-              if (tiers.length) { res.tiers = tiers; res.master = master; res.embed = embed; break; }
-            }
-          }
-          if (/earnvidjavgg\.xyz/i.test(embed)) {
+          // 嵌页 host 会轮换（earnvidjavgg -> vidhigh-play 等），不能只认旧 host：
+          // 任何 embed 都取页解 packed JS 找真实档位，解不出才继续试下一个 option
+          try {
             const r2 = await labelsFromVidHide(embed, durl);
-            if (r2.labels.length) { res.tiers = r2.labels; if (r2.master) res.master = r2.master; break; }
-          }
+            if (r2.labels.length) { res.tiers = r2.labels; if (r2.master) res.master = r2.master; res.embed = embed; break; }
+            if (r2.master && !res.master) { res.master = r2.master; res.embed = embed; }
+          } catch (e) {}
         }
       }
     }
@@ -649,12 +562,6 @@ async function resolveFresh(durl) {
     for (const e of await Promise.all(optJobs)) { if (e && !embeds.includes(e)) embeds.push(e); }
     if (embeds.length) out.embed = embeds[0];
     const resJobs = embeds.map(async (embed) => {
-      if (/vidhigh-[a-z]+\.[a-z]+\/e\//i.test(embed)) {
-        const master = await vidhighMaster(embed);
-        if (!master) return null;
-        const mt = await getText200(master, embed);
-        return { embed, master, masters: [master], tiers: tiersFromMaster(mt) };
-      }
       let ehtml = '';
       let fembed = embed;
       try { const fr = await getHtmlFinal(embed, durl); ehtml = fr.body; fembed = fr.finalUrl || embed; } catch (e) {}
@@ -800,7 +707,6 @@ async function m3u8Proxy(request, reply) {
   let rEnc = q.r || '';
   let mEnc = q.m || '';
   let dEnc = q.d || '';
-  const wantTier = q.t ? String(q.t) : '';
   if (!uEnc) {
     const wild = request?.params && request.params['*'];
     let segs = [];
@@ -859,39 +765,15 @@ async function m3u8Proxy(request, reply) {
     if (!buf || !buf.length) { reply.redirect(target); return; }
     const head = buf.subarray(0, Math.min(buf.length, 16)).toString('utf8');
     if (head.trimStart().startsWith('#EXTM3U')) {
-      let text = buf.toString('utf8');
-      // VidHigh master 带档位参数时：只留所选档位变体 + 音频轨，锁真实清晰度
-      if (wantTier && text.includes('#EXT-X-STREAM-INF')) {
-        const lines = text.split(/\r?\n/);
-        const kept = [];
-        let skipNext = false;
-        for (let li = 0; li < lines.length; li++) {
-          const s = lines[li].trim();
-          if (s.indexOf('#EXT-X-STREAM-INF') === 0) {
-            const rm = s.match(/RESOLUTION=(\d+)x(\d+)/);
-            const hh = rm ? parseInt(rm[2], 10) || 0 : 0;
-            const label = hh > 0 ? hh + 'p' : '';
-            if (label !== wantTier) { skipNext = true; continue; }
-          } else if (skipNext && s && s.charAt(0) !== '#') {
-            skipNext = false;
-            continue;
-          }
-          kept.push(lines[li]);
-        }
-        // 过滤后须仍有变体，否则回原 master（档位对不上时不假装）
-        if (kept.some((l) => l.indexOf('#EXT-X-STREAM-INF') === 0)) text = kept.join('\n');
-      }
       reply.header('Content-Type', 'application/vnd.apple.mpegurl');
       reply.header('Cache-Control', 'no-cache');
-      reply.send(rewriteJavtubsM3u8(text, target, selfBase, referer));
+      reply.send(rewriteJavtubsM3u8(buf.toString('utf8'), target, selfBase, referer));
       return;
     }
-    // 分片原样透传 + Range；fMP4（styp/ftyp，VidHigh .woff2 伪装）回
-    // video/mp4，明文 TS 回 video/mp2t。
+    // 分片：明文 TS 原样透传，不剥头；回 video/mp2t + Range。
     const range = request?.headers && request.headers.range;
     const m = range ? String(range).match(/bytes=(\d+)-(\d*)/) : null;
-    const box = buf.length >= 8 ? buf.subarray(4, 8).toString('utf8') : '';
-    reply.header('Content-Type', (box === 'styp' || box === 'ftyp' || box === 'moof') ? 'video/mp4' : 'video/mp2t');
+    reply.header('Content-Type', 'video/mp2t');
     reply.header('Cache-Control', 'no-cache');
     reply.header('Accept-Ranges', 'bytes');
     if (m) {
@@ -937,21 +819,6 @@ async function play(reqIn) {
     // 嗅探行（详情时就没档位）或现解没拿到 master：回站内 embed
     if (want === 'app' || !fr.master) {
       return { parse: 1, url: fr.embed || durl };
-    }
-    // VidHigh（brightcrestmedia，独立音频轨 + 分片须 Referer）：走本地代理，
-    // 代理把 master 过滤到所选档位+音频轨，分片经代理带 Referer 取回。
-    if (/vidhigh-[a-z]+\.[a-z]+\/e\//i.test(fr.embed || '') || /brightcrestmedia\./i.test(fr.master)) {
-      const proxiedVh = proxyUrl(reqIn, '/proxy/m3u8', fr.master, fr.embed) + '&d=' + b64url(durl) + (want ? '&t=' + encodeURIComponent(want) : '');
-      const vres = {
-        parse: 0,
-        url: proxiedVh || fr.master,
-        header: { 'User-Agent': UA, 'Referer': fr.embed },
-      };
-      try {
-        const subs = await subSearchAll(durl);
-        if (subs && subs.length) vres.subs = subs;
-      } catch (e) {}
-      return vres;
     }
     // dramiyos-cdn（RM 重编码片）：走本地代理——播单与分片全由蜘蛛代取并带
     // Referer（嵌页），播放器只跟本机代理说话；代理取数失败时 302 回源地址。
