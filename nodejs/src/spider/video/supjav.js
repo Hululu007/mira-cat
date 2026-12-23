@@ -735,6 +735,27 @@ async function sniffM3u8(reqIn, pageUrl) {
   return null;
 }
 
+async function crossPlay(reqIn, durl) {
+  const title = (typeof subNameCache !== 'undefined' && subNameCache.get(durl)) || '';
+  const m = String(title).match(/[A-Z]{2,10}-\d{2,8}/i);
+  if (!m) return null;
+  const code = m[0].toLowerCase();
+  const details = ['https://javct.net/v/' + code, 'https://javct.net/v/' + code + '-rm', 'https://javplayer.org/v/' + code, 'https://pubjav.com/play/' + code];
+  for (const line of ['F4', 'FL', 'SW', 'DD', 'ST']) {
+    for (const du of details) {
+      try {
+        const r = await req.get('https://f4-sess-acme-a76e1.vercel.app/api/sess?u=' + encodeURIComponent(du) + '&line=' + line, { headers: { 'User-Agent': UA, 'Accept': 'application/json' }, timeout: 8000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+        const j = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
+        if (j && j.ok && j.embed) {
+          const sn = await sniffM3u8(reqIn, j.embed).catch(() => null);
+          if (sn && sn.url) return sn.url;
+          return { embed: j.embed };
+        }
+      } catch (e) {}
+    }
+  }
+  return null;
+}
 async function play(reqIn) {
   const body = reqIn?.body || {};
   let id = subNormKey(String(body.id || ''));
@@ -803,7 +824,10 @@ async function play(reqIn) {
         const purl = proxyM3u8Url(reqIn, pick.url, embedUrl);
         return subAttach({ parse: 0, url: purl || pick.url, header: headers }, subsP);
       }
-      return { parse: 0, url: '', message: '未解析到真实线路(帧页被拦,手机嗅探也没嗅到)' };
+      const cx = await crossPlay(reqIn, durl).catch(() => null);
+      if (cx && typeof cx === 'string') { const purl2 = proxyM3u8Url(reqIn, cx, embedUrl); return subAttach({ parse: 0, url: purl2 || cx, header: headers }, subsP); }
+      if (cx && cx.embed) return subAttach({ parse: 1, jx: 0, url: cx.embed, header: { 'User-Agent': UA, 'Referer': 'https://javct.net/' } }, subsP);
+      return { parse: 0, url: '', message: '未解析到真实线路' };
     }
     if (storedUrl) {
       const purl = proxyM3u8Url(reqIn, storedUrl, SITE + '/');
