@@ -13,7 +13,7 @@ const SIGN_SALT = 'm4n2hjPeYWkD6tFpqKF^3HO^h24P@idT';
 const APP_VERSION = '1.6.0';
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const SEED_HOSTS = [
-  'https://api.2b37894.com', 'https://api.35a46dd.com', 'https://api.43b8477.com',
+  'https://api.35a46dd.com', 'https://api.43b8477.com',
   'https://api.5ce3771.com', 'https://api.61c76a0.com', 'https://api.632d809.com',
   'https://api.3459381.com', 'https://api.em1oifd0.com', 'https://api.j7y675.com',
 ];
@@ -351,7 +351,7 @@ function parsePayload(text) {
 async function postRaw(host, path, params, token) {
   const qs = encQuery(params);
   const body = qs ? aesEncryptCbcBase64(APP_KEY, APP_IV, qs) : '';
-  const { data } = await req.post(host + '/v2.5/' + path, body, { headers: buildHeaders(token), timeout: 25000 });
+  const { data } = await req.post(host + '/v2.5/' + path, body, { headers: buildHeaders(token), timeout: 8000 });
   return parsePayload(data);
 }
 async function bootstrap(force) {
