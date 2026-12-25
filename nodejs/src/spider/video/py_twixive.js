@@ -114,7 +114,7 @@ async function detail(reqIn) {
 async function play(reqIn) {
   const body = (reqIn && reqIn.body) || {};
   const id = t(body.id);
-  return { parse: 0, url: id, header: { 'User-Agent': UA, 'Referer': SITE + '/' } };
+  return { parse: 0, url: id, header: { 'User-Agent': UA } };
 }
 
 export default function createSpider() {
