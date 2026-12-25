@@ -138,6 +138,7 @@ import tinyav from './spider/video/tinyav.js';
 import javxxx from './spider/video/py_javxxx.js';
 import viralxxxporn from './spider/video/py_viralxxxporn.js';
 import thothd from './spider/video/py_thothd.js';
+import py_twixive from './spider/video/py_twixive.js';
 import x1hub from './spider/video/py_x1hub.js';
 import py_xhamster from './spider/video/py_xhamster.js';
 
@@ -265,6 +266,7 @@ const spiders = [
     stripchat,
     taiav,
     thothd,
+    py_twixive,
     tiktvod,
     tinyav,
     tojav,
