@@ -33,7 +33,7 @@ async function fetchText(url) {
 function parseItems(html) {
   const list = [];
   const seen = {};
-  const re = /\\"video\\":\{\\"id\\":\\"(\d+)\\",\\"postId\\":\\"(\d+)\\",\\"url\\":\\"([^"]+)\\",\\"thumbnail\\":\\"([^"]+)\\",\\"width\\":(\d+),\\"height\\":(\d+),\\"createdAt\\":\\"([^"]*)\\",\\"author\\":\{\\"id\\":\\"(\d+)\\",\\"username\\":\\"([^"]*)\\",\\"name\\":\\"((?:[^"\\]|\\.)*)\\"/g;
+  const re = /\\"video\\":\{\\"id\\":\\"(\d+)\\",\\"postId\\":\\"(\d+)\\",\\"url\\":\\"([^"]+)\\",\\"thumbnail\\":\\"([^"]+)\\",\\"width\\":(\d+),\\"height\\":(\d+),\\"createdAt\\":\\"([^"]*)\\",\\"author\\":\{\\"id\\":\\"(\d+)\\",\\"username\\":\\"([^"\\]+)\\"/g;
   let m;
   while ((m = re.exec(String(html || ''))) !== null) {
     const vid = m[1];
@@ -44,8 +44,7 @@ function parseItems(html) {
     const w = parseInt(m[5], 10) || 0;
     const h = parseInt(m[6], 10) || 0;
     const user = m[9];
-    let aname = m[10];
-    try { aname = JSON.parse('"' + aname + '"'); } catch (e) {}
+    const aname = '';
     const res = Math.min(w, h) || h || w;
     INFO.set(vid, { u: url, p: thumb, a: user, n: aname, w, h, d: m[7] });
     if (INFO.size > 500) INFO.delete(INFO.keys().next().value);
