@@ -19,6 +19,7 @@ const CATS = [
   ['trend/videos', '趋势视频'],
 ];
 
+const INFO = new Map();
 function t(v) { return String(v == null ? '' : v).trim(); }
 
 async function fetchText(url) {
@@ -46,12 +47,13 @@ function parseItems(html) {
     let aname = m[10];
     try { aname = JSON.parse('"' + aname + '"'); } catch (e) {}
     const res = Math.min(w, h) || h || w;
-    const payload = Buffer.from(JSON.stringify({ u: url, p: thumb, a: user, n: aname, w, h, d: m[7] }), 'utf8').toString('base64');
+    INFO.set(vid, { u: url, p: thumb, a: user, n: aname, w, h, d: m[7] });
+    if (INFO.size > 500) INFO.delete(INFO.keys().next().value);
     list.push({
-      vod_id: 'twx@@' + payload,
-      vod_name: (aname || user || 'TwiXive') + ' @' + user,
+      vod_id: vid,
+      vod_name: '@' + user,
       vod_pic: thumb,
-      vod_remarks: (res ? res + 'p ' : '') + t(m[7]).slice(0, 10),
+      vod_remarks: res ? res + 'p' : '',
       type_name: 'TwiXive',
     });
   }
@@ -87,14 +89,20 @@ async function search(reqIn) {
 async function detail(reqIn) {
   const body = (reqIn && reqIn.body) || {};
   const id = t(body.id);
-  let info = {};
-  try { info = JSON.parse(Buffer.from(id.replace(/^twx@@/, ''), 'base64').toString('utf8')); } catch (e) {}
+  let info = INFO.get(id) || {};
+  if (!info.u) {
+    for (const c of CATS) {
+      const html = await fetchText(SITE + '/' + c[0]).catch(() => '');
+      parseItems(html);
+      if (INFO.get(id)) { info = INFO.get(id); break; }
+    }
+  }
   const res = Math.min(info.w || 0, info.h || 0) || info.h || info.w || 0;
   const line = res ? res + 'p' : 'MP4';
   return {
     list: [{
       vod_id: id,
-      vod_name: (info.n || info.a || 'TwiXive') + (info.a ? ' @' + info.a : ''),
+      vod_name: info.a ? '@' + info.a : 'TwiXive',
       vod_pic: info.p || '',
       vod_remarks: t(info.d).slice(0, 16),
       vod_content: '作者 @' + (info.a || '') + '，' + (info.w || '') + 'x' + (info.h || ''),
