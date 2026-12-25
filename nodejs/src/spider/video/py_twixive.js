@@ -67,14 +67,41 @@ async function homeVod() {
   const html = await fetchText(SITE + '/ranking/24h').catch(() => '');
   return { list: parseItems(html).slice(0, 24) };
 }
+const KIND = { 'ranking/24h': 'kind=day&days=1', 'ranking/3days': 'kind=day&days=3', 'ranking/7days': 'kind=day&days=7', 'new': 'kind=new', 'trend/videos': 'kind=trend' };
+function parseApi(text) {
+  let j = null;
+  try { j = JSON.parse(text); } catch (e) { return []; }
+  const items = (j && j.items) || [];
+  const list = [];
+  for (const it of items) {
+    const v = it && it.video;
+    if (!v || !v.id || !v.url) continue;
+    const user = (v.author && v.author.username) || '';
+    INFO.set(String(v.id), { u: v.url, p: v.thumbnail || '', a: user, n: '', w: v.width || 0, h: v.height || 0, d: v.createdAt || '' });
+    const res = Math.min(v.width || 0, v.height || 0) || v.height || v.width || 0;
+    list.push({ vod_id: String(v.id), vod_name: '@' + user, vod_pic: v.thumbnail || '', vod_remarks: res ? res + 'p' : '', type_name: 'TwiXive' });
+  }
+  return list;
+}
 async function category(reqIn) {
   const body = (reqIn && reqIn.body) || {};
   const id = t(body.id) || 'ranking/24h';
   const page = Math.max(1, parseInt(body.page, 10) || 1);
-  if (page > 1) return { page, pagecount: 1, limit: 50, total: 0, list: [] };
-  const html = await fetchText(SITE + '/' + id.replace(/^\/+/, '')).catch(() => '');
-  const list = parseItems(html);
-  return { page, pagecount: 1, limit: 50, total: list.length, list };
+  const kind = KIND[id] || KIND['ranking/24h'];
+  const offset = (page - 1) * 50;
+  let list = [];
+  try {
+    const r = await req.get(SITE + '/api/rankings/video?' + kind + '&limit=50&offset=' + offset, {
+      headers: { 'User-Agent': UA, 'Accept': 'application/json', 'Referer': SITE + '/' + id },
+      timeout: 20000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true,
+    });
+    list = parseApi(typeof r.data === 'string' ? r.data : JSON.stringify(r.data || {}));
+  } catch (e) { list = []; }
+  if (!list.length && page === 1) {
+    const html = await fetchText(SITE + '/' + id.replace(/^\/+/, '')).catch(() => '');
+    list = parseItems(html);
+  }
+  return { page, pagecount: list.length >= 50 ? page + 1 : page, limit: 50, total: list.length, list };
 }
 async function search(reqIn) {
   const body = (reqIn && reqIn.body) || {};
