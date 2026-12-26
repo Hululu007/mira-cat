@@ -359,18 +359,32 @@ async function bootstrap(force) {
   if (!force && S.token && S.host) return S;
   const hosts = hostCandidates();
   let lastErr = null;
-  for (const h of hosts) {
-    try {
+  // 2026-12-26: seed hosts answer root GET in ~4-5s each; sequential scan
+  // of 8 hosts at 8s timeout could burn 64s before category even starts.
+  // Race batches of 4, first code-200 with a token wins.
+  for (let i = 0; i < hosts.length; i += 4) {
+    const batch = hosts.slice(i, i + 4);
+    const tries = batch.map(async (h) => {
       const json = await postRaw(h, 'bootstrap', null, '');
       if (json && json.code === 200 && json.data) {
         const user = json.data.user || {};
-        S.host = h; S.token = user.token || '';
-        applyDomains(json.data.domain);
-        S.ts = Date.now();
-        return S;
+        if (!user.token) throw new Error('bootstrap 200 no-token ' + h);
+        return { h, json, token: user.token };
       }
-      lastErr = new Error('bootstrap ' + (json && json.code));
-    } catch (e) { lastErr = e; }
+      throw new Error('bootstrap ' + (json && json.code) + ' ' + ((json && json.message) || '') + ' ' + h);
+    });
+    // manual first-success race (no Promise.any dependency on device JS)
+    const win = await new Promise((resolve) => {
+      let left = tries.length;
+      if (!left) resolve(null);
+      tries.forEach((t) => t.then(resolve, (e) => { lastErr = e; if (--left === 0) resolve(null); }));
+    });
+    if (win) {
+      S.host = win.h; S.token = win.token;
+      applyDomains(win.json.data.domain);
+      S.ts = Date.now();
+      return S;
+    }
   }
   throw lastErr || new Error('ONE 初始化失败');
 }
@@ -380,7 +394,9 @@ async function call(path, params, opts) {
   let retried = false;
   let bootstrapped = !!S.token;
   for (let attempt = 0; attempt < 3; attempt++) {
-    const hosts = hostCandidates();
+    // 2026-12-26: cap at known host + 2 fallbacks; full rescan per call
+    // turned one dead host into a minute-long category load.
+    const hosts = hostCandidates().slice(0, 3);
     let lastErr = null;
     for (const h of hosts) {
       try {
@@ -611,7 +627,13 @@ async function fetchMonthPage(model, offset, page, size, sortMode) {
       model_id: model, published_at: monthStart(offset), page, size, sort: sortMode || 'published_at',
     });
     return arr || [];
-  } catch (e) { return []; }
+  } catch (e) {
+    // 2026-12-26: null = request failed, [] = month really empty.
+    // Swallowing errors as [] made scanFeed walk 8 empty months
+    // (16 discovery calls) before giving up with an empty category.
+    if (!fetchMonthPage.lastErr) fetchMonthPage.lastErr = e;
+    return null;
+  }
 }
 function sortByPubDesc(arr) {
   arr.sort((x, y) => String(y.published_at || '').localeCompare(String(x.published_at || '')));
@@ -631,7 +653,9 @@ async function monthBatch(offset, batch) {
     if (st.b0) return st.b0;
     if (!st.b0p) {
       st.b0p = (async () => {
+        fetchMonthPage.lastErr = null;
         const firsts = await Promise.all(VIDEO_MODELS.map((m) => fetchMonthPage(m, offset, 1, 100)));
+        if (firsts.every((x) => x === null)) throw fetchMonthPage.lastErr || new Error('ONE discovery failed');
         const out = [];
         for (let mi = 0; mi < firsts.length; mi++) {
           const p1 = firsts[mi] || [];
@@ -712,7 +736,9 @@ async function hotMonth(offset) {
   const key = 'h' + offset;
   const c = HOTMONTH[key];
   if (c && Date.now() - c.ts < (offset <= 1 ? 10 * 60 * 1000 : 6 * 60 * 60 * 1000)) return c.arr;
+  fetchMonthPage.lastErr = null;
   const parts = await Promise.all(VIDEO_MODELS.map((m) => fetchMonthPage(m, offset, 1, 100, 'like_number')));
+  if (parts.every((x) => x === null)) throw fetchMonthPage.lastErr || new Error('ONE discovery failed');
   const arr = []; const seen = {};
   for (const chunk of parts) {
     for (const it of (chunk || [])) {
@@ -1207,13 +1233,17 @@ const CATS = [
 ];
 const PAGE_SIZE = 24;
 
+function diagItem(e) {
+  const msg = String((e && e.message) || e || 'unknown').slice(0, 120);
+  return { vod_id: 'one_diag', vod_name: '[ONE诊断] ' + msg, vod_pic: '', vod_remarks: '把这行截图发我' };
+}
 async function home() {
   let list = [];
   try {
     await bootstrap(false);
     const r = await newestItems(1, PAGE_SIZE);
     list = r.list;
-  } catch (e) { list = []; }
+  } catch (e) { list = [diagItem(e)]; }
   return { class: CATS, list };
 }
 
@@ -1235,7 +1265,7 @@ async function category(reqIn) {
       const part = partitionById(tid);
       if (part) r = await regionItems(part, page, PAGE_SIZE);
     }
-  } catch (e) { r = { list: [], more: false }; }
+  } catch (e) { r = { list: [diagItem(e)], more: false }; }
   return { page, pagecount: r.more || r.list.length >= PAGE_SIZE ? page + 1 : page, list: r.list };
 }
 
