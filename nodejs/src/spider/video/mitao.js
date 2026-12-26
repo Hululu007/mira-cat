@@ -229,8 +229,9 @@ function coverOf(item) {
   if (!u) return '';
   let abs = u;
   if (u.indexOf('://') === -1) abs = u.charAt(0) === '/' ? BASE + u : BASE + '/' + u;
-  // 2026-12-21：mitao-handshake 代取封面回 520（实测），honeypeach.cc
-  // 封面直链 200，改回直链。
+  // 2026-11-10：封面直连 honeypeach.cc 在用户手机上加载不出（站方拦设备出口）。
+  // 封面走 mitao-handshake Worker 代取（Worker 须为全接口代理版，允许 /cover/*）。
+  if (HS_WORKER) return HS_WORKER + '/?u=' + encodeURIComponent(abs);
   return abs;
 }
 
@@ -432,11 +433,21 @@ async function missavDirect720(rawVid, code) {
       continue;
     }
     if (!html) continue;
+    // 2026-12-26: host 已轮换到 c.surrit.com / nineyu / fourhoi，旧正则只认
+    // surrit.* 会落到默认 surrit.mrstcdn.store 拼错 host，中转回空/被拒。
+    // 先匹配 host/uuid 相邻的真实地址，再退回分开提。
+    const pairM = html.match(/https?:\/\/((?:c\.surrit\.com|surrit\.[a-z0-9.-]+|c-surrit\.[a-z0-9.-]+|(?:[a-z0-9-]+\.)?(?:nineyu|fourhoi)\.[a-z]+))\/([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})/i);
+    if (pairM) {
+      const h = pairM[1].toLowerCase();
+      const path = /(nineyu|fourhoi)/.test(h) ? '/playlist.m3u8' : '/720p/video.m3u8';
+      return 'https://' + h + '/' + pairM[2] + path;
+    }
     const uuidM = html.match(/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}/);
     if (!uuidM) continue;
-    const hostM = html.match(/https?:\/\/(surrit\.[^\/\\"']+)/);
-    const host = hostM ? hostM[1].replace(/\\/g, '') : 'surrit.mrstcdn.store';
-    return 'https://' + host + '/' + uuidM[0] + '/720p/video.m3u8';
+    const hostM = html.match(/https?:\/\/((?:c\.surrit\.com|surrit\.[^\/\\"']+|c-surrit\.[^\/\\"']+|(?:[a-z0-9-]+\.)?(?:nineyu|fourhoi)\.[a-z]+))/i);
+    const host = hostM ? hostM[1].replace(/\\/g, '').toLowerCase() : 'surrit.mrstcdn.store';
+    const path2 = /(nineyu|fourhoi)/.test(host) ? '/playlist.m3u8' : '/720p/video.m3u8';
+    return 'https://' + host + '/' + uuidM[0] + path2;
   }
   return '';
 }
@@ -458,9 +469,7 @@ async function play(reqIn) {
   if (k === 'video' || s === 'missav') {
     const code = extractFanhao(vid) || extractFanhao(parts.slice(5).join('|'));
     const direct = await missavDirect720(vid, code);
-    // 2026-12-21：missav-hls 取 surrit 清单失败只会 302 回直链，绕一圈
-    // 还丢 header；直接给直链（手机出口取 surrit 与 MissAV 源同路）。
-    if (direct) return { parse: 0, url: direct, header: { 'User-Agent': UA, Referer: 'https://missav.fans/' } };
+    if (direct) return { parse: 0, url: missavPlayUrl(direct), header: headers };
     if (code) {
       return { parse: 0, url: MISSAV_WORKER + '/missav?code=' + encodeURIComponent(code), header: headers };
     }
@@ -498,11 +507,7 @@ async function play(reqIn) {
     }
   } catch (e) {}
 
-  // 最终兜底：能提番号就给 missav 页面
-  const fallbackCode = extractFanhao(vid);
-  if (fallbackCode) {
-    return { parse: 0, url: 'https://missav.fans/cn/' + encodeURIComponent(fallbackCode), header: { 'User-Agent': UA, Referer: 'https://missav.fans/' } };
-  }
+  // 解析不出真实线路回空，不回原页假装可播（2026-12-11 规矩）
   return { parse: 0, url: '' };
 }
 
