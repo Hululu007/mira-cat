@@ -741,20 +741,21 @@ async function crossPlay(reqIn, durl) {
   if (!m) return null;
   const code = m[0].toLowerCase();
   const details = ['https://javct.net/v/' + code, 'https://javct.net/v/' + code + '-rm', 'https://javplayer.org/v/' + code, 'https://pubjav.com/play/' + code];
-  for (const line of ['F4', 'FL', 'SW', 'DD', 'ST']) {
-    for (const du of details) {
-      try {
-        const r = await req.get('https://f4-sess-acme-a76e1.vercel.app/api/sess?u=' + encodeURIComponent(du) + '&line=' + line, { headers: { 'User-Agent': UA, 'Accept': 'application/json' }, timeout: 8000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
-        const j = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
-        if (j && j.ok && j.embed) {
-          const sn = await sniffM3u8(reqIn, j.embed).catch(() => null);
-          if (sn && sn.url) return sn.url;
-          return { embed: j.embed };
-        }
-      } catch (e) {}
-    }
-  }
-  return null;
+  const jobs = [];
+  for (const du of details) for (const line of ['F4', 'FL', 'SW', 'DD', 'ST']) jobs.push([du, line]);
+  const results = await Promise.all(jobs.map(async ([du, line]) => {
+    try {
+      const r = await req.get('https://f4-sess-acme-a76e1.vercel.app/api/sess?u=' + encodeURIComponent(du) + '&line=' + line, { headers: { 'User-Agent': UA, 'Accept': 'application/json' }, timeout: 8000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+      const j = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
+      if (j && j.ok && j.embed) return j.embed;
+    } catch (e) {}
+    return '';
+  }));
+  const embed = results.find(Boolean);
+  if (!embed) return null;
+  const sn = await sniffM3u8(reqIn, embed).catch(() => null);
+  if (sn && sn.url) return sn.url;
+  return { embed };
 }
 async function play(reqIn) {
   const body = reqIn?.body || {};
@@ -801,6 +802,9 @@ async function play(reqIn) {
       // 2026-12-17: u18 登录腿与直取腿并行竞速（旧版串行先等 u18 60 秒、
       // 回行不探活直回 st[0]，登录失效就是整条转圈）。两腿候选合并探活，
       // 验通的走本地代理回；点中档位优先，死档自动落下一档。
+      const cx0 = await crossPlay(reqIn, durl).catch(() => null);
+      if (cx0 && typeof cx0 === 'string') { const px = proxyM3u8Url(reqIn, cx0, embedUrl); return subAttach({ parse: 0, url: px || cx0, header: headers }, subsP); }
+      if (cx0 && cx0.embed) return subAttach({ parse: 1, jx: 0, url: cx0.embed, header: { 'User-Agent': UA, 'Referer': 'https://javct.net/' } }, subsP);
       let rows = await raceRows([
         u18Rows(embedUrl).catch(() => []),
         resolveUpload18(embedUrl).then(async (m3u8) => m3u8 ? rowsOfMaster(m3u8, embedUrl) : []).catch(() => []),
