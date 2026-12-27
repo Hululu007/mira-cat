@@ -45,7 +45,7 @@ function proxyCover(u) {
   const abs = absUrl(u);
   if (!abs) return '';
   if (/workers\.dev/i.test(abs)) return abs;
-  if (/pic\.[a-z0-9]+\.(cn|com)/i.test(abs)) return IMG_PROXY + encodeURIComponent(abs);
+  if (/pic\.[a-z0-9]+\.(cn|com)/i.test(abs)) return 'https://images.weserv.nl/?url=' + encodeURIComponent(IMG_PROXY + encodeURIComponent(abs)) + '&w=300&q=70&output=jpg';
   return abs;
 }
 
