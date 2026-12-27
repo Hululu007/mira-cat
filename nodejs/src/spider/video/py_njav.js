@@ -536,7 +536,7 @@ async function detail(reqIn) {
   const eps = [];
   let tiers = [];
   try {
-    const ur = await req.get('https://site-fetch.li768435813.workers.dev/njav?slug=' + encodeURIComponent(slug), { headers: { 'User-Agent': UA }, timeout: 60000, validateStatus: () => true });
+    const ur = await req.get('https://site-fetch.li768435813.workers.dev/njav?slug=' + encodeURIComponent(slug), { headers: { 'User-Agent': UA }, timeout: 12000, validateStatus: () => true });
     const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data;
     if (uj && uj.ok) { let st = uj.streams || []; if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame, uj.cookie); if (!st.length && uj.frame) { try { const server = reqIn && reqIn.server; if (server && typeof server.messageToDart === 'function') { const sn = await server.messageToDart({ action: 'sniff', opt: { url: 'https://www.njav.com/vv/' + slug, timeout: 30000, rule: '(\\.m3u8|helvid\\.com/m/)' } }); if (sn && sn.url) st = await streamsFromFrame(sn.url).catch(() => []), st = st.length ? st : [{ label: '1080P', url: sn.url }]; } } catch (e) {} } for (const e of st) eps.push(e.label.toUpperCase() + '$njav:' + slug + '@@' + e.label.toUpperCase()); }
   } catch (e) {}
@@ -554,7 +554,7 @@ async function detail(reqIn) {
       }
     }
   } catch (e) {}
-  if (!eps.length) { try { const ur = await req.get('https://site-fetch.li768435813.workers.dev/njav?slug=' + encodeURIComponent(slug), { headers: { 'User-Agent': UA }, timeout: 60000, validateStatus: () => true }); const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data; if (uj && uj.ok) { let st = uj.streams || []; if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame, uj.cookie); for (const e of st) eps.push(e.label.toUpperCase() + '$njav:' + slug + '@@' + e.label.toUpperCase()); } } catch (e) {} }
+  if (!eps.length) { try { const ur = await req.get('https://site-fetch.li768435813.workers.dev/njav?slug=' + encodeURIComponent(slug), { headers: { 'User-Agent': UA }, timeout: 12000, validateStatus: () => true }); const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data; if (uj && uj.ok) { let st = uj.streams || []; if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame, uj.cookie); for (const e of st) eps.push(e.label.toUpperCase() + '$njav:' + slug + '@@' + e.label.toUpperCase()); } } catch (e) {} }
   if (!eps.length) { eps.push('1080P$njav:' + slug + '@@1080P'); eps.push('720P$njav:' + slug + '@@720P'); }
   // 字幕：片名带番号才接（subExtractCode 能抠出号才登记＋预热），不带不接。
   if (subExtractCode(title)) {
@@ -577,6 +577,22 @@ async function detail(reqIn) {
   };
 }
 
+
+async function crossEmbed(code) {
+  const details = ['https://javct.net/v/' + code, 'https://javct.net/v/' + code + '-rm', 'https://javplayer.org/v/' + code, 'https://pubjav.com/play/' + code];
+  const jobs = [];
+  for (const du of details) for (const line of ['F4','FL','SW','DD','ST']) jobs.push([du,line]);
+  const rs = await Promise.all(jobs.map(async ([du,line]) => {
+    try {
+      const r = await req.get('https://f4-sess-acme-a76e1.vercel.app/api/sess?u=' + encodeURIComponent(du) + '&line=' + line, { headers: { 'User-Agent': UA }, timeout: 8000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+      const j = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
+      if (j && j.ok && j.embed) return j.embed;
+    } catch (e) {}
+    return '';
+  }));
+  return rs.find(Boolean) || '';
+}
+
 async function play(reqIn) {
   const body = (reqIn && reqIn.body) || {};
   const raw = Array.isArray(body.id) ? body.id[0] : body.id;
@@ -594,7 +610,7 @@ async function play(reqIn) {
   const durl = EN + '/xvideos/' + slug;
   // 铸造失败先重试一次（清缓存重铸），仍失败回 parse:1 嗅探详情页。
   try {
-    const ur = await req.get('https://site-fetch.li768435813.workers.dev/njav?slug=' + encodeURIComponent(slug), { headers: { 'User-Agent': UA }, timeout: 60000, validateStatus: () => true });
+    const ur = await req.get('https://site-fetch.li768435813.workers.dev/njav?slug=' + encodeURIComponent(slug), { headers: { 'User-Agent': UA }, timeout: 12000, validateStatus: () => true });
     const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data;
     if (uj && uj.ok) {
       let st = uj.streams || [];
@@ -613,6 +629,8 @@ async function play(reqIn) {
     resolved = null;
   }
   if (!resolved || (!resolved.tiers.length && !resolved.alt)) {
+    const cx = await crossEmbed(slug).catch(() => '');
+    if (cx) return { parse: 1, jx: 0, url: cx, header: { 'User-Agent': UA, 'Referer': 'https://javct.net/' } };
     return { parse: 1, url: durl };
   }
   let url = '';
