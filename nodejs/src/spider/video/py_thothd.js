@@ -67,6 +67,7 @@ async function fetchParsed(url, parser) {
   const legs = [
     () => fetchText(url, ZH + '/'),
     () => fetchText(DFETCH + enc(url), ''),
+    () => fetchText('https://site-fetch.li768435813.workers.dev/?u=' + enc(url), ''),
     () => fetchText('https://r.jina.ai/' + url, '', true),
   ];
   return await new Promise((resolve) => {
