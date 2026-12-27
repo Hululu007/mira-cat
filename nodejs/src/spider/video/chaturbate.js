@@ -103,25 +103,20 @@ function pageHeaders() {
 // Worker 无界等待会超出 App 蜘蛛超时致空，故直连 3s、Worker 8s 双界，取数总有界返回。
 // （App 内 req 是 axios：非 2xx 默认抛错走 catch；本函数另验 status，双保险。）
 async function fetchText(url) {
-  const direct = (async () => {
-    try {
-      const r = await req.get(url, { headers: pageHeaders() });
-      if (r && r.status === 200 && r.data != null) return typeof r.data === 'string' ? r.data : JSON.stringify(r.data);
-    } catch (e) { /* fall through to Worker */ }
-    return '';
-  })();
-  const timeout = new Promise((resolve) => setTimeout(() => resolve(''), DIRECT_TIMEOUT_MS));
-  const d = await Promise.race([direct, timeout]);
-  if (d) return d;
-  const viaWorker = (async () => {
-    try {
-      const r = await req.get(WORKER_API + encodeURIComponent(url), { headers: pageHeaders() });
-      if (r && r.status === 200 && r.data != null) return typeof r.data === 'string' ? r.data : JSON.stringify(r.data);
-    } catch (e) { /* ignore */ }
-    return '';
-  })();
-  const wtimeout = new Promise((resolve) => setTimeout(() => resolve(''), WORKER_TIMEOUT_MS));
-  return Promise.race([viaWorker, wtimeout]);
+  const legs = [url, WORKER_API + encodeURIComponent(url), 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=' + encodeURIComponent(url)];
+  return await new Promise((resolve) => {
+    let pending = legs.length, done = false;
+    const fin = (v) => { if (!done) { done = true; resolve(v); } };
+    legs.forEach((u) => {
+      req.get(u, { headers: pageHeaders(), timeout: 12000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true })
+        .then((r) => {
+          const t = r && r.status === 200 && r.data != null ? (typeof r.data === 'string' ? r.data : JSON.stringify(r.data)) : '';
+          if (t && t.length > 20 && !/Just a moment|Attention Required/.test(t)) fin(t);
+          else if (--pending === 0) fin('');
+        }).catch(() => { if (--pending === 0) fin(''); });
+    });
+    setTimeout(() => fin(''), 13000);
+  });
 }
 
 // 主清单取数专用：Worker 优先（直连兜底）。2026-11-05 LA 真机：列表能出（直连通）、
