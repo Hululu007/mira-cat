@@ -103,7 +103,7 @@ function isCfBlock(t) {
 async function getText(url, referer) {
   // ⓪ Worker 服务端直取（2026-12-05：手机直连被拦、jina 缓存旧页致列表不最新；
   //    Worker 直连站方实测拿到与首页一致的最新列表）
-  for (let wi = 0; wi < 3; wi++) {
+  for (let wi = 0; wi < 1; wi++) {
   try {
     const wurl = 'https://javxxx-fetch.li768435813.workers.dev/fetch?u=' + encodeURIComponent(url);
     let t = '';
@@ -118,6 +118,12 @@ async function getText(url, referer) {
     if (isRealHtml(t)) return t;
   } catch (e) {}
   }
+  try {
+    const uo = new URL(url);
+    const rr = await req.post('https://avdb-relay-acme-a76e1.vercel.app/api/javdb-login', JSON.stringify({ mode: 'fetch', host: uo.hostname, path: uo.pathname + uo.search }), { headers: { 'User-Agent': UA, 'Content-Type': 'application/json' }, timeout: 20000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+    const jj = typeof rr.data === 'string' ? JSON.parse(rr.data) : rr.data;
+    if (jj && jj.html && isRealHtml(jj.html)) return jj.html;
+  } catch (e) {}
   // ①② 直连与 jina HTML 并行竞速，先到先用（串行等直连超时太慢）
   const legDirect = (async () => {
     try {
