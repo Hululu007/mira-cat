@@ -178,6 +178,23 @@ async function detail(reqIn) {
   let pic = '';
   const ogm = html.match(/og:image" content="([^"]+)"/);
   if (ogm) pic = fixUrl(ogm[1]);
+  // 2026-12-27: 详情现解析 master 真实档位（1080p/720p），点播走 dfetch 中转
+  // 取 variant（手机直连 cableav 被拦），分片带 Referer 直取。
+  let eps = '正片$' + durl;
+  try {
+    const master = extractM3u8(html);
+    if (master) {
+      const mr = await req.get('https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=' + encodeURIComponent(master), { headers: { 'User-Agent': UA }, timeout: 12000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+      const mt = typeof mr.data === 'string' ? mr.data : '';
+      const rows = [];
+      const vre = /RESOLUTION=(\d+)x(\d+)[^\n]*\n(https?:\/\/[^\s]+)/g;
+      let vm;
+      while ((vm = vre.exec(mt)) !== null) rows.push({ h: parseInt(vm[2], 10), url: vm[3] });
+      rows.sort((a, b) => b.h - a.h);
+      if (rows.length) eps = rows.map((r) => r.h + 'p$' + r.url).join('#');
+      else eps = '正片$' + master;
+    }
+  } catch (e) {}
   const vod = {
       vod_id: durl,
       vod_name: name,
@@ -185,7 +202,7 @@ async function detail(reqIn) {
       vod_remarks: '',
       vod_content: name,
       vod_play_from: 'CableAV',
-      vod_play_url: `正片$${durl}`,
+      vod_play_url: eps,
   };
   subRegister(body.id, vod);
   return { list: [vod] };
@@ -199,7 +216,7 @@ async function play(reqIn) {
   if (id.includes('$')) id = id.split('$').pop().trim();
   const subsP = subSearchAll(subNormKey(id)).catch(() => []);
   if (/\.m3u8(\?|$)/i.test(id)) {
-    return subAttach({ parse: 0, url: id, header: { 'User-Agent': UA, 'Referer': REFERER } }, subsP);
+    return subAttach({ parse: 0, url: 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=' + encodeURIComponent(id), header: { 'User-Agent': UA, 'Referer': REFERER } }, subsP);
   }
   const durl = /^https?:\/\//.test(id) ? id : fixUrl('/v/' + id.replace(/\D/g, ''));
   // 实时请求详情页解析 dplayer iframe 的 video 参数 (每次实时解析)
