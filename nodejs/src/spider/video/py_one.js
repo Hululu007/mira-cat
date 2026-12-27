@@ -621,12 +621,25 @@ const MONTHB = {};
 function monthTtl(offset) {
   return (parseInt(offset, 10) || 0) <= 1 ? 10 * 60 * 1000 : 12 * 60 * 60 * 1000;
 }
+const ONE_STATS = { raw: 0, kept: 0, preview: 0, shape: '' };
+function unwrapList(data) {
+  if (Array.isArray(data)) return data;
+  if (data && typeof data === 'object') {
+    for (const k of ['list', 'data', 'items', 'articles', 'rows']) {
+      if (Array.isArray(data[k])) { ONE_STATS.shape = 'obj.' + k; return data[k]; }
+    }
+    ONE_STATS.shape = 'obj:' + Object.keys(data).slice(0, 8).join(',');
+  } else if (data !== null && data !== undefined) ONE_STATS.shape = typeof data;
+  return [];
+}
 async function fetchMonthPage(model, offset, page, size, sortMode) {
   try {
-    const arr = await call('article/discovery', {
+    const data = await call('article/discovery', {
       model_id: model, published_at: monthStart(offset), page, size, sort: sortMode || 'published_at',
     });
-    return arr || [];
+    const arr = unwrapList(data);
+    ONE_STATS.raw += arr.length;
+    return arr;
   } catch (e) {
     // 2026-12-26: null = request failed, [] = month really empty.
     // Swallowing errors as [] made scanFeed walk 8 empty months
@@ -657,17 +670,25 @@ async function monthBatch(offset, batch) {
         const firsts = await Promise.all(VIDEO_MODELS.map((m) => fetchMonthPage(m, offset, 1, 100)));
         if (firsts.every((x) => x === null)) throw fetchMonthPage.lastErr || new Error('ONE discovery failed');
         const out = [];
+        const rawAll = [];
         for (let mi = 0; mi < firsts.length; mi++) {
           const p1 = firsts[mi] || [];
           st.full[mi] = p1.length >= 100;
           for (const it of p1) {
             const id = String(it.id);
             if (st.seen[id]) continue;
-            if (isPreviewOnly(it)) continue;
             st.seen[id] = 1;
+            rawAll.push(it);
+            if (isPreviewOnly(it)) { ONE_STATS.preview++; continue; }
             out.push(it);
           }
         }
+        // 2026-12-27: list payload may no longer carry download fields, so
+        // isPreviewOnly can misclassify every item and empty the category
+        // with no error. Detail still resolves the real line, so when
+        // filtering would leave nothing, keep the raw items (marked 预告).
+        if (!out.length && rawAll.length) for (const it of rawAll) out.push(it);
+        ONE_STATS.kept += out.length;
         st.b0 = sortByPubDesc(out);
         return st.b0;
       })();
@@ -1237,12 +1258,15 @@ function diagItem(e) {
   const msg = String((e && e.message) || e || 'unknown').slice(0, 120);
   return { vod_id: 'one_diag', vod_name: '[ONE诊断] ' + msg, vod_pic: '', vod_remarks: '把这行截图发我' };
 }
+function emptyDiagItem() {
+  return { vod_id: 'one_diag', vod_name: '[ONE诊断] 接口回空 raw=' + ONE_STATS.raw + ' preview=' + ONE_STATS.preview + ' kept=' + ONE_STATS.kept + (ONE_STATS.shape ? ' shape=' + ONE_STATS.shape : ''), vod_pic: '', vod_remarks: '把这行截图发我' };
+}
 async function home() {
   let list = [];
   try {
     await bootstrap(false);
     const r = await newestItems(1, PAGE_SIZE);
-    list = r.list;
+    list = r.list.length ? r.list : [emptyDiagItem()];
   } catch (e) { list = [diagItem(e)]; }
   return { class: CATS, list };
 }
@@ -1266,6 +1290,7 @@ async function category(reqIn) {
       if (part) r = await regionItems(part, page, PAGE_SIZE);
     }
   } catch (e) { r = { list: [diagItem(e)], more: false }; }
+  if (page === 1 && !r.list.length) r.list = [emptyDiagItem()];
   return { page, pagecount: r.more || r.list.length >= PAGE_SIZE ? page + 1 : page, list: r.list };
 }
 
