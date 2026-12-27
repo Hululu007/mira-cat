@@ -621,7 +621,7 @@ const MONTHB = {};
 function monthTtl(offset) {
   return (parseInt(offset, 10) || 0) <= 1 ? 10 * 60 * 1000 : 12 * 60 * 60 * 1000;
 }
-const ONE_STATS = { raw: 0, kept: 0, preview: 0, shape: '' };
+const ONE_STATS = { raw: 0, kept: 0, preview: 0, shape: '', tries: [] };
 function unwrapList(data) {
   if (Array.isArray(data)) return data;
   if (data && typeof data === 'object') {
@@ -634,10 +634,24 @@ function unwrapList(data) {
 }
 async function fetchMonthPage(model, offset, page, size, sortMode) {
   try {
-    const data = await call('article/discovery', {
-      model_id: model, published_at: monthStart(offset), page, size, sort: sortMode || 'published_at',
-    });
-    const arr = unwrapList(data);
+    // 2026-12-27 evening: afternoon build still empty on device-side test.
+    // If discovery returns code 200 with zero rows for the exact
+    // model+month+sort combo, retry the same month without sort, then
+    // without published_at, before declaring the month empty. Each try
+    // is logged into ONE_STATS.tries for the visible diag title.
+    const variants = [
+      { model_id: model, published_at: monthStart(offset), page, size, sort: sortMode || 'published_at' },
+      { model_id: model, published_at: monthStart(offset), page, size },
+      { model_id: model, page, size, sort: sortMode || 'published_at' },
+    ];
+    let arr = [];
+    for (let vi = 0; vi < variants.length; vi++) {
+      const data = await call('article/discovery', variants[vi]);
+      arr = unwrapList(data);
+      ONE_STATS.tries.push('m' + model + 'o' + offset + 'v' + vi + '=' + arr.length);
+      if (arr.length) break;
+      if (page > 1) break; // fallbacks only make sense for first page probe
+    }
     ONE_STATS.raw += arr.length;
     return arr;
   } catch (e) {
@@ -1259,14 +1273,29 @@ function diagItem(e) {
   return { vod_id: 'one_diag', vod_name: '[ONE诊断] ' + msg, vod_pic: '', vod_remarks: '把这行截图发我' };
 }
 function emptyDiagItem() {
-  return { vod_id: 'one_diag', vod_name: '[ONE诊断] 接口回空 raw=' + ONE_STATS.raw + ' preview=' + ONE_STATS.preview + ' kept=' + ONE_STATS.kept + (ONE_STATS.shape ? ' shape=' + ONE_STATS.shape : ''), vod_pic: '', vod_remarks: '把这行截图发我' };
+  return { vod_id: 'one_diag', vod_name: '[ONE诊断] 接口回空 raw=' + ONE_STATS.raw + ' preview=' + ONE_STATS.preview + ' kept=' + ONE_STATS.kept + (ONE_STATS.shape ? ' shape=' + ONE_STATS.shape : '') + (ONE_STATS.tries.length ? ' tries=' + ONE_STATS.tries.slice(-6).join(',') : ''), vod_pic: '', vod_remarks: '把这行截图发我' };
+}
+async function searchFallbackItems() {
+  // Last resort when discovery is empty across months: article/search is
+  // a different endpoint (live/search use it); keyword '' may be rejected,
+  // so try a broad keyword the catalogue certainly contains.
+  for (const kw of ['ONE', '视频']) {
+    try {
+      const data = await call('article/search', { keyword: kw, model_id: 0, series_category: 0, page: 1, size: PAGE_SIZE });
+      const arr = unwrapList(data);
+      ONE_STATS.tries.push('search:' + kw + '=' + arr.length);
+      if (arr.length) return arr.map((a) => articleItem(a));
+    } catch (e) { ONE_STATS.tries.push('search:' + kw + '=err'); }
+  }
+  return [];
 }
 async function home() {
   let list = [];
   try {
     await bootstrap(false);
     const r = await newestItems(1, PAGE_SIZE);
-    list = r.list.length ? r.list : [emptyDiagItem()];
+    list = r.list.length ? r.list : (await searchFallbackItems());
+    if (!list.length) list = [emptyDiagItem()];
   } catch (e) { list = [diagItem(e)]; }
   return { class: CATS, list };
 }
@@ -1290,6 +1319,7 @@ async function category(reqIn) {
       if (part) r = await regionItems(part, page, PAGE_SIZE);
     }
   } catch (e) { r = { list: [diagItem(e)], more: false }; }
+  if (page === 1 && !r.list.length && (tid === 'newest' || tid === 'hot')) r.list = await searchFallbackItems();
   if (page === 1 && !r.list.length) r.list = [emptyDiagItem()];
   return { page, pagecount: r.more || r.list.length >= PAGE_SIZE ? page + 1 : page, list: r.list };
 }
