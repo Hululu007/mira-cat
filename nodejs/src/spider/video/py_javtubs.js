@@ -792,6 +792,22 @@ async function m3u8Proxy(request, reply) {
   }
 }
 
+
+async function crossEmbed(code) {
+  const details = ['https://javct.net/v/' + code, 'https://javct.net/v/' + code + '-rm', 'https://javplayer.org/v/' + code, 'https://pubjav.com/play/' + code];
+  const jobs = [];
+  for (const du of details) for (const line of ['F4','FL','SW','DD','ST']) jobs.push([du,line]);
+  const rs = await Promise.all(jobs.map(async ([du,line]) => {
+    try {
+      const r = await req.get('https://f4-sess-acme-a76e1.vercel.app/api/sess?u=' + encodeURIComponent(du) + '&line=' + line, { headers: { 'User-Agent': UA }, timeout: 8000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+      const j = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
+      if (j && j.ok && j.embed) return j.embed;
+    } catch (e) {}
+    return '';
+  }));
+  return rs.find(Boolean) || '';
+}
+
 async function play(reqIn) {
   const body = (reqIn && reqIn.body) || {};
   let id = t(body.id || '');
@@ -818,6 +834,8 @@ async function play(reqIn) {
     }
     // 嗅探行（详情时就没档位）或现解没拿到 master：回站内 embed
     if (want === 'app' || !fr.master) {
+      const cm = durl.match(/([a-z]{2,10}-\d{2,8})/i);
+      if (cm) { const cx = await crossEmbed(cm[1].toLowerCase()).catch(() => ''); if (cx) return { parse: 1, jx: 0, url: cx, header: { 'User-Agent': UA, 'Referer': 'https://javct.net/' } }; }
       return { parse: 1, url: fr.embed || durl };
     }
     // dramiyos-cdn（RM 重编码片）：走本地代理——播单与分片全由蜘蛛代取并带
