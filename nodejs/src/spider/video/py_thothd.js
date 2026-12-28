@@ -61,10 +61,15 @@ async function fetchText(url, referer, jinaHtml) {
   return typeof r === 'string' ? r : t(r && r.data != null ? r.data : r);
 }
 
-async function fetchParsed(url, parser) {
+async function fetchParsed(url, parser, directOnly) {
   // 2026-12-18: legs in parallel, first parse-ok wins. Serial direct20+dfetch20
   // +jina20 could exceed app limit before a working leg returned (load-fail).
-  const legs = [
+  // 2026-12-28: token binds to detail-page exit IP; parallel foreign legs
+  // (dfetch/jina/site-fetch) winning the race mint unplayable tokens.
+  // Playback minting is direct-only; parallel legs only as fallback.
+  const legs = directOnly ? [
+    () => fetchText(url, ZH + '/'),
+  ] : [
     () => fetchText(url, ZH + '/'),
     () => fetchText(DFETCH + enc(url), ''),
     () => fetchText('https://site-fetch.li768435813.workers.dev/?u=' + enc(url), ''),
@@ -354,7 +359,9 @@ async function detail(reqIn) {
 
 
 async function resolveRawLines(url) {
-  const { html, parsed } = await fetchParsed(url, (h) => (h.includes('video_url') ? h : null));
+  let r = await fetchParsed(url, (h) => (h.includes('video_url') ? h : null), true);
+  if (!r.html || !r.parsed) r = await fetchParsed(url, (h) => (h.includes('video_url') ? h : null));
+  const { html, parsed } = r;
   if (!html || !parsed) return [];
   const cands = [];
   const pushU = (u) => { u = absUrl(u); if (u && /\.mp4/i.test(u) && !cands.includes(u)) cands.push(u); };
