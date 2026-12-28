@@ -1277,6 +1277,7 @@ async function play(reqIn) {
   try {
     const dr = await req.get(JX_RELAY + '?slug=' + encodeURIComponent(slug) + '&idx=' + wantIdx + '&debug=1', { headers: { 'User-Agent': UA }, timeout: 15000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
     const dj = typeof dr.data === 'string' ? JSON.parse(dr.data) : dr.data;
+    if (dj && dj.iframeAbs) { const server = reqIn && reqIn.server; if (server && typeof server.messageToDart === 'function') { const sn = await server.messageToDart({ action: 'sniff', opt: { url: dj.iframeAbs, timeout: 15000, rule: '(\\.m3u8|\\.mp4)' } }); if (sn && sn.url) { const pr = toProxy(sn.url); if (pr) return attach(pr); return attach({ parse: 0, url: sn.url, header: { 'User-Agent': UA, Referer: 'https://video.javxxx.me/' } }); } } }
     if (dj && dj.url) { const pr = toProxy(dj.url); if (pr) return attach(pr); return attach({ parse: 0, url: dj.url, header: { 'User-Agent': UA, Referer: refFor(dj.url) } }); }
   } catch (e) {}
   // 详情页 HTML 只 GET、不 POST（令牌不消耗），拿 live/tid 备用。
