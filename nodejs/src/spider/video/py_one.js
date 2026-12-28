@@ -1275,6 +1275,28 @@ function diagItem(e) {
 function emptyDiagItem() {
   return { vod_id: 'one_diag', vod_name: '[ONE诊断] 接口回空 raw=' + ONE_STATS.raw + ' preview=' + ONE_STATS.preview + ' kept=' + ONE_STATS.kept + (ONE_STATS.shape ? ' shape=' + ONE_STATS.shape : '') + (ONE_STATS.tries.length ? ' tries=' + ONE_STATS.tries.slice(-6).join(',') : ''), vod_pic: '', vod_remarks: '把这行截图发我' };
 }
+async function discoverySweepItems() {
+  // 2026-12-28: evening build (discovery variants + search fallback) still
+  // empty. Untried axes: model_id values other than 6/3 (0=all, 2=video),
+  // size 100 silently rejected, page numbering starting at 0. Sweep those
+  // once, log every try, return first non-empty batch as items.
+  const combos = [
+    { model_id: 0, page: 1, size: 20 },
+    { model_id: 2, page: 1, size: 20 },
+    { model_id: 6, page: 1, size: 20 },
+    { model_id: 6, page: 0, size: 20 },
+    { model_id: 0, page: 1, size: 100, sort: 'published_at' },
+  ];
+  for (let ci = 0; ci < combos.length; ci++) {
+    try {
+      const data = await call('article/discovery', combos[ci]);
+      const arr = unwrapList(data);
+      ONE_STATS.tries.push('sweep' + ci + '=' + arr.length);
+      if (arr.length) return arr.map((it) => articleItem(it));
+    } catch (e) { ONE_STATS.tries.push('sweep' + ci + '=err'); }
+  }
+  return [];
+}
 async function searchFallbackItems() {
   // Last resort when discovery is empty across months: article/search is
   // a different endpoint (live/search use it); keyword '' may be rejected,
@@ -1294,7 +1316,8 @@ async function home() {
   try {
     await bootstrap(false);
     const r = await newestItems(1, PAGE_SIZE);
-    list = r.list.length ? r.list : (await searchFallbackItems());
+    list = r.list.length ? r.list : (await discoverySweepItems());
+    if (!list.length) list = await searchFallbackItems();
     if (!list.length) list = [emptyDiagItem()];
   } catch (e) { list = [diagItem(e)]; }
   return { class: CATS, list };
@@ -1319,7 +1342,7 @@ async function category(reqIn) {
       if (part) r = await regionItems(part, page, PAGE_SIZE);
     }
   } catch (e) { r = { list: [diagItem(e)], more: false }; }
-  if (page === 1 && !r.list.length && (tid === 'newest' || tid === 'hot')) r.list = await searchFallbackItems();
+  if (page === 1 && !r.list.length && (tid === 'newest' || tid === 'hot')) { r.list = await discoverySweepItems(); if (!r.list.length) r.list = await searchFallbackItems(); }
   if (page === 1 && !r.list.length) r.list = [emptyDiagItem()];
   return { page, pagecount: r.more || r.list.length >= PAGE_SIZE ? page + 1 : page, list: r.list };
 }
