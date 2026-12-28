@@ -108,32 +108,25 @@ async function getHtml(url) {
     }
     return raw;
   };
-  try {
-    const r = await req.get(full, {
-      headers: { 'User-Agent': UA, 'Referer': HOST + '/cn', 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8' },
-      timeout: 20000,
-    });
-    if (r.status && r.status !== 200) { /* 走中转 */ } else {
-      const out = tryParse(typeof r.data === 'string' ? r.data : '');
-      if (out) return out;
-    }
-  } catch (e) { /* 走中转 */ }
-  // 2026-12-10：直连无内容时走 site-fetch 中转（www.0817hyjx.com 已在白名单）
-  // 2026-12-13：site-fetch 502、直连 CF 墙，补 dfetch（Vercel 出口）腿并行竞速
-  const relayLegs = [
+  const legs = [
+    full,
     'https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(full),
     'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=' + encodeURIComponent(full),
-    'https://r.jina.ai/' + full,
   ];
-  const relayResults = await Promise.all(relayLegs.map(async (u) => {
-    try {
-      const r = await req.get(u, { headers: { 'User-Agent': UA, 'Referer': HOST + '/cn', 'x-respond-with': 'html' }, timeout: 25000, validateStatus: () => true });
-      const raw = typeof r.data === 'string' ? r.data : '';
-      return (r.status === 200 && raw) ? tryParse(raw) : '';
-    } catch (e) { return ''; }
-  }));
-  for (const out of relayResults) if (out) return out;
-  return '';
+  return await new Promise((resolve) => {
+    let pending = legs.length, done = false;
+    const fin = (v) => { if (!done) { done = true; resolve(v); } };
+    legs.forEach((u) => {
+      req.get(u, { headers: { 'User-Agent': UA, 'Referer': HOST + '/cn', 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8' }, timeout: 15000, responseType: 'text', transformResponse: [(x) => x], validateStatus: () => true })
+        .then((r) => {
+          const raw = typeof r.data === 'string' ? r.data : '';
+          const out = (r.status === 200 && raw && !/Just a moment|Attention Required/.test(raw)) ? tryParse(raw) : '';
+          if (out && (out.includes('ms2-card') || out.includes('video_url') || out.length > 5000)) fin(out);
+          else if (--pending === 0) fin('');
+        }).catch(() => { if (--pending === 0) fin(''); });
+    });
+    setTimeout(() => fin(''), 16000);
+  });
 }
 
 function parseCards(html) {
