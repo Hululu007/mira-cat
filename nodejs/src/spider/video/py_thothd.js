@@ -61,15 +61,10 @@ async function fetchText(url, referer, jinaHtml) {
   return typeof r === 'string' ? r : t(r && r.data != null ? r.data : r);
 }
 
-async function fetchParsed(url, parser, directOnly) {
+async function fetchParsed(url, parser) {
   // 2026-12-18: legs in parallel, first parse-ok wins. Serial direct20+dfetch20
   // +jina20 could exceed app limit before a working leg returned (load-fail).
-  // 2026-12-28: token binds to detail-page exit IP; parallel foreign legs
-  // (dfetch/jina/site-fetch) winning the race mint unplayable tokens.
-  // Playback minting is direct-only; parallel legs only as fallback.
-  const legs = directOnly ? [
-    () => fetchText(url, ZH + '/'),
-  ] : [
+  const legs = [
     () => fetchText(url, ZH + '/'),
     () => fetchText(DFETCH + enc(url), ''),
     () => fetchText('https://site-fetch.li768435813.workers.dev/?u=' + enc(url), ''),
@@ -112,7 +107,7 @@ function parseCards(html) {
     list.push({
       vod_id: id,
       vod_name: clean(titleM ? titleM[1] : '') || clean(id.split('/').filter(Boolean).pop().replace(/-/g, ' ')),
-      vod_pic: absUrl(imgM ? imgM[1] : ''),
+      vod_pic: imgM && imgM[1] ? 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?mode=img&u=' + enc(absUrl(imgM[1])) : '',
       vod_remarks: '',
     });
   }
@@ -345,7 +340,7 @@ async function detail(reqIn) {
     list.push({
       vod_id: url,
       vod_name: name || 'ThotHD',
-      vod_pic: pic,
+      vod_pic: pic ? 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?mode=img&u=' + enc(pic) : '',
       vod_actor: models,
       vod_class: cats,
       vod_remarks: '',
@@ -358,10 +353,13 @@ async function detail(reqIn) {
 }
 
 
-async function resolveRawLines(url) {
-  let r = await fetchParsed(url, (h) => (h.includes('video_url') ? h : null), true);
-  if (!r.html || !r.parsed) r = await fetchParsed(url, (h) => (h.includes('video_url') ? h : null));
-  const { html, parsed } = r;
+async function resolveRawLines(url, directFirst) {
+  let html = '', parsed = null;
+  if (directFirst) {
+    // v-acctoken 绑铸造 IP：点播必须手机直连现铸，中转腿铸的 token 手机播 403
+    try { const h = await fetchText(url, ZH + '/'); if (h && h.includes('video_url')) { html = h; parsed = h; } } catch (e) {}
+  }
+  if (!html) { const r = await fetchParsed(url, (h) => (h.includes('video_url') ? h : null)); html = r.html; parsed = r.parsed; }
   if (!html || !parsed) return [];
   const cands = [];
   const pushU = (u) => { u = absUrl(u); if (u && /\.mp4/i.test(u) && !cands.includes(u)) cands.push(u); };
@@ -394,7 +392,7 @@ async function play(reqIn) {
     const durl = at > 0 ? rest.slice(0, at) : rest;
     const want = at > 0 ? rest.slice(at + 2) : '';
     // 2026-12-21: 点播直接现铸，不再先跑一遍 detail
-    const raw = await resolveRawLines(durl);
+    const raw = await resolveRawLines(durl, true);
     const rhit = raw.find((p) => p[0] === want) || raw[0];
     if (rhit) id = rhit[1];
   }
