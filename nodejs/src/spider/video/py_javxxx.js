@@ -1210,6 +1210,22 @@ async function jxProbeHls(probe, url, referer) {
 }
 const JX_RELAY = 'https://f4-sess-acme-a76e1.vercel.app/api/jxrelay';
 const JX_FETCH = 'https://javxxx-fetch.li768435813.workers.dev'; // javxxx-fetch Worker v6.2（want=mp4）：MP4/HLS 服务端现铸现取
+
+async function crossEmbed(code) {
+  const details = ['https://javct.net/v/' + code, 'https://javct.net/v/' + code + '-rm', 'https://javplayer.org/v/' + code, 'https://pubjav.com/play/' + code];
+  const jobs = [];
+  for (const du of details) for (const line of ['F4','FL','SW','DD','ST']) jobs.push([du,line]);
+  const rs = await Promise.all(jobs.map(async ([du,line]) => {
+    try {
+      const r = await req.get('https://f4-sess-acme-a76e1.vercel.app/api/sess?u=' + encodeURIComponent(du) + '&line=' + line, { headers: { 'User-Agent': UA }, timeout: 8000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+      const j = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
+      if (j && j.ok && j.embed) return j.embed;
+    } catch (e) {}
+    return '';
+  }));
+  return rs.find(Boolean) || '';
+}
+
 async function play(reqIn) {
   const body = reqIn?.body || {};
   let id = String(Array.isArray(body.id) ? body.id[0] : body.id || '').trim();
@@ -1255,7 +1271,16 @@ async function play(reqIn) {
     const rct = String((rp.headers && (rp.headers['content-type'] || rp.headers['Content-Type'])) || '');
     const relayOk = rp && rp.status >= 200 && rp.status < 300 && rbuf && rbuf.length > 0 && (rtxt.includes('#EXTM3U') || /video\/mp4|video\/mp2t|application\/octet-stream/i.test(rct));
     if (relayOk) return attach({ parse: 0, url: relayUrl, header: { 'User-Agent': UA } });
-  } catch (e) { /* 落本地路 */ }
+  } catch (e) { /* 落跨源 */ }
+  // 2026-12-28：vdcdn HLS 播单对中转出口全 403（cookie/Referer 六组合实测），
+  // 中转探活不过时按番号跨源现铸兜底，不再回死中转地址。
+  try {
+    const cm = slug.match(/^([a-z]{2,10}-\d{2,8})/i);
+    if (cm) {
+      const cx = await crossEmbed(cm[1].toLowerCase());
+      if (cx) return attach({ parse: 1, jx: 0, url: cx, header: { 'User-Agent': UA, 'Referer': 'https://javct.net/' } });
+    }
+  } catch (e) {}
   // 详情页 HTML 只 GET、不 POST（令牌不消耗），拿 live/tid 备用。
   // 2026-12-05 根因：详情时 POST 消耗令牌 + play() 再调 Worker 撞 60 秒限流。
   // ① 恢复旧路（2026-12-04 前 MP4 线真机可播）：手机本机现铸现解，
