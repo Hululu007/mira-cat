@@ -307,7 +307,7 @@ function parseCards(html) {
     const dur = durM ? durM[1].trim() : '';
     items.push({
       vod_id: 'njav:' + slug,
-      vod_name: title,
+      vod_name: '[' + NJ_DIAG + ' eps:' + eps.length + '] ' + title,
       vod_pic: cover,
       vod_remarks: dur,
     });
@@ -535,10 +535,11 @@ async function detail(reqIn) {
   // 堵死导致点不开。改 10 秒硬超时，超时即回 lazy“正片”线，play 时再铸。
   const eps = [];
   let tiers = [];
+  let NJ_DIAG = 'NJ0';
   try {
     const ur = await req.get('https://site-fetch.li768435813.workers.dev/njav?slug=' + encodeURIComponent(slug), { headers: { 'User-Agent': UA }, timeout: 12000, validateStatus: () => true });
     const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data;
-    if (uj && uj.ok) { let st = uj.streams || []; if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame, uj.cookie); if (!st.length && uj.frame) { try { const server = reqIn && reqIn.server; if (server && typeof server.messageToDart === 'function') { const sn = await server.messageToDart({ action: 'sniff', opt: { url: uj.frame, timeout: 30000, rule: '(\\.m3u8|helvid\\.com/m/)' } }); if (sn && sn.url) st = await streamsFromFrame(sn.url).catch(() => []), st = st.length ? st : [{ label: '1080P', url: sn.url }]; } } catch (e) {} } for (const e of st) eps.push(e.label.toUpperCase() + '$njav:' + slug + '@@' + e.label.toUpperCase()); }
+    if (uj && uj.ok) { NJ_DIAG = 'NJ frame:' + (uj.frame ? uj.frame.split('/')[2].split('.').slice(-2).join('.') : 'none') + ' st:' + ((uj.streams||[]).length); let st = uj.streams || []; if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame, uj.cookie); if (!st.length && uj.frame) { try { const server = reqIn && reqIn.server; if (server && typeof server.messageToDart === 'function') { const sn = await server.messageToDart({ action: 'sniff', opt: { url: uj.frame, timeout: 12000, rule: '(\\.m3u8|helvid\\.com/m/)' } }); if (sn && sn.url) st = await streamsFromFrame(sn.url).catch(() => []), st = st.length ? st : [{ label: '1080P', url: sn.url }]; } } catch (e) {} } for (const e of st) eps.push(e.label.toUpperCase() + '$njav:' + slug + '@@' + e.label.toUpperCase()); }
   } catch (e) {}
   try {
     const r = eps.length ? null : await Promise.race([
