@@ -126,7 +126,6 @@ import yesporn from './spider/video/py_yesporn.js';
 import lxtv5 from './spider/video/py_5lxtv.js';
 
 import openload from './spider/video/py_openload.js';
-import javtubs from './spider/video/py_javtubs.js';
 import javlust from './spider/video/py_javlust.js';
 import avbebe from './spider/video/avbebe.js';
 import javshujin from './spider/video/javshujin.js';
@@ -222,7 +221,6 @@ const spiders = [
     javrate,
     javshujin,
     javtiful,
-    javtubs,
     javxxx,
     jinguo,
     jptt,
