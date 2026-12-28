@@ -41,24 +41,20 @@ async function getHtml(url, timeoutMs) {
   // 直连（手机出口可能通）-> dfetch Vercel 中转（须白名单加 hqporner.com/mydaddy.cc）
   // -> site-fetch（白名单补上后可用）-> jina。任一腿出真内容即用。
   const legs = [
-    'https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(url),
-    url,
     'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=' + encodeURIComponent(url),
-    'https://r.jina.ai/' + url,
+    url,
+    'https://site-fetch.li768435813.workers.dev/?u=' + encodeURIComponent(url),
   ];
-  for (let i = 0; i < legs.length; i++) {
-    try {
-      const r = await req.get(legs[i], {
-        headers: i === 3 ? { 'User-Agent': UA, 'x-respond-with': 'html' } : { 'User-Agent': UA, Referer: BASE + '/' },
-        timeout: i === 0 ? (timeoutMs || 12000) : 25000,
-        responseType: 'text',
-        transformResponse: [(x) => x],
-        validateStatus: () => true,
-      });
-      const text = typeof r.data === 'string' ? r.data : '';
-      if (looksOk(text)) return text;
-    } catch (e) { /* 下一腿 */ }
-  }
+  return await new Promise((resolve) => {
+    let pending = legs.length, done = false;
+    const fin = (v) => { if (!done) { done = true; resolve(v); } };
+    legs.forEach((u) => {
+      req.get(u, { headers: { 'User-Agent': UA, Referer: BASE + '/' }, timeout: 15000, responseType: 'text', transformResponse: [(x) => x], validateStatus: () => true })
+        .then((r) => { const text = typeof r.data === 'string' ? r.data : ''; if (looksOk(text)) fin(text); else if (--pending === 0) fin(''); })
+        .catch(() => { if (--pending === 0) fin(''); });
+    });
+    setTimeout(() => fin(''), 16000);
+  });
   return '';
 }
 
