@@ -617,6 +617,7 @@ async function play(reqIn) {
       if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame, uj.cookie);
       if (!st.length && uj.frame) { const server = reqIn && reqIn.server; if (server && typeof server.messageToDart === 'function') { const sn = await server.messageToDart({ action: 'sniff', opt: { url: uj.frame, timeout: 12000, rule: '(\.m3u8|helvid\.com/m/)' } }); if (sn && sn.url) { const st2 = await streamsFromFrame(sn.url); const hit2 = st2.find((e) => e.label.toUpperCase() === want) || st2[0]; const pu = proxyM3u8Url(reqIn, hit2 ? hit2.url : sn.url, ''); return { parse: 0, url: pu || (hit2 ? hit2.url : sn.url), header: PLAY_HEADERS }; } } }
       if (st.length) { const hit = st.find((e) => e.label.toUpperCase() === want) || st[0]; const pu = proxyM3u8Url(reqIn, hit.url, ''); return { parse: 0, url: pu || hit.url, header: PLAY_HEADERS }; }
+      if (uj.frame) return { parse: 1, jx: 0, url: uj.frame, header: { 'User-Agent': UA, 'Referer': 'https://www.njav.com/' } };
     }
   } catch (e) {}
   let resolved = null;
