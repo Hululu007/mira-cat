@@ -400,18 +400,14 @@ async function resolveHg(embed) {
     if (!up || up.indexOf('hls2') < 0) continue;
     const hls2 = (up.match(/"hls2"\s*:\s*"([^"]+)"/) || [])[1] || '';
     const hls3 = (up.match(/"hls3"\s*:\s*"([^"]+)"/) || [])[1] || '';
-    const hls4 = (up.match(/"hls4"\s*:\s*"([^"]+)"/) || [])[1] || '';
-    // hls2 为签名 master（VM 裸取 200），首选；hls4 相对路径且 VM 403，放最后。
+    // hls4 永不取（2026-11-15 实测坐实：VidHide 系 hls4 是诱饵，分片全是广告图；
+    // 探活只验 master/variant 文本，诱饵播单文本照样 200，会被误判活线交播放器）。
+    // hls2 为签名 master（VM 裸取 200），首选。
     // 2026-11-17 修：解出的 master 须先探活（master + variant 全链），死链直接判 DEAD，
     // 不把死地址交给播放器（op-1042218 HG 线 master 超时/504，播放器转圈后“加载视频失败”）。
     const cands = [];
     if (hls3) cands.push(hls3);
     if (hls2 && hls2 !== hls3) cands.push(hls2);
-    if (hls4) {
-      let u4 = hls4;
-      try { u4 = new URL(hls4, embed).toString(); } catch (e) {}
-      cands.push(u4);
-    }
     for (const c of cands) {
       if (await probeHlsChain(c, embed)) return c;
     }
