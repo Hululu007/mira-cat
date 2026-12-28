@@ -103,7 +103,7 @@ function pageHeaders() {
 // Worker 无界等待会超出 App 蜘蛛超时致空，故直连 3s、Worker 8s 双界，取数总有界返回。
 // （App 内 req 是 axios：非 2xx 默认抛错走 catch；本函数另验 status，双保险。）
 async function fetchText(url) {
-  const legs = [url, WORKER_API + encodeURIComponent(url), 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?u=' + encodeURIComponent(url)];
+  const legs = [url]; // 2026-12-28: Worker 回 CF Worker access not allowed、dfetch 回 Just a moment，两腿只会毒化竞速/触发限流，删掉只留直连
   return await new Promise((resolve) => {
     let pending = legs.length, done = false;
     const fin = (v) => { if (!done) { done = true; resolve(v); } };
@@ -111,7 +111,9 @@ async function fetchText(url) {
       req.get(u, { headers: pageHeaders(), timeout: 12000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true })
         .then((r) => {
           const t = r && r.status === 200 && r.data != null ? (typeof r.data === 'string' ? r.data : JSON.stringify(r.data)) : '';
-          if (t && t.length > 20 && !/Just a moment|Attention Required/.test(t)) fin(t);
+          const isApi = url.includes('/api/');
+          const okT = t && t.length > 20 && !/Just a moment|Attention Required|CF Worker access not allowed/.test(t) && (!isApi || t.trim().startsWith('{'));
+          if (okT) fin(t);
           else if (--pending === 0) fin('');
         }).catch(() => { if (--pending === 0) fin(''); });
     });
@@ -127,7 +129,7 @@ async function fetchTextWorkerFirst(url) {
   const viaWorker = (async () => {
     try {
       const r = await req.get(WORKER_API + encodeURIComponent(url), { headers: pageHeaders() });
-      if (r && r.status === 200 && r.data != null) return typeof r.data === 'string' ? r.data : JSON.stringify(r.data);
+      if (r && r.status === 200 && r.data != null) { const tx = typeof r.data === 'string' ? r.data : JSON.stringify(r.data); if (!/CF Worker access not allowed|Just a moment/.test(tx)) return tx; }
     } catch (e) { /* fall through to direct */ }
     return '';
   })();
@@ -146,9 +148,12 @@ async function fetchTextWorkerFirst(url) {
 }
 
 async function fetchJson(url) {
-  const raw = await fetchText(url);
-  if (!raw) return null;
-  try { return JSON.parse(raw); } catch (e) { return null; }
+  for (let i = 0; i < 3; i++) {
+    const raw = await fetchText(url);
+    if (raw) { try { return JSON.parse(raw); } catch (e) {} }
+    await new Promise((r) => setTimeout(r, 800));
+  }
+  return null;
 }
 
 // ---------- 列表 ----------
