@@ -504,14 +504,6 @@ async function detail(reqIn) {
   const slug = parseSlug(raw);
   if (!slug) return { list: [] };
   const durl = EN + '/xvideos/' + slug;
-  // 2026-12-28: 站内铸造链太慢/全灭，跨源优先（番号从 slug 剥后缀），铸到嵌页先交播放器嗅探
-  try {
-    const cm = slug.match(/^([a-z]{2,10}-\d{2,8})/i);
-    if (cm) {
-      const cx = await crossEmbed(cm[1].toLowerCase());
-      if (cx) return { parse: 1, jx: 0, url: cx, header: { 'User-Agent': UA, 'Referer': 'https://javct.net/' } };
-    }
-  } catch (e) {}
   const html = await getHtml(durl);
   if (!html) return { list: [] };
   const h1M = /<h1>([^<]+)<\/h1>/.exec(html);
@@ -637,8 +629,6 @@ async function play(reqIn) {
     resolved = null;
   }
   if (!resolved || (!resolved.tiers.length && !resolved.alt)) {
-    const cx = await crossEmbed(slug).catch(() => '');
-    if (cx) return { parse: 1, jx: 0, url: cx, header: { 'User-Agent': UA, 'Referer': 'https://javct.net/' } };
     return { parse: 1, url: durl };
   }
   let url = '';
