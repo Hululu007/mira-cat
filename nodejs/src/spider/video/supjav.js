@@ -301,9 +301,9 @@ async function detail(reqIn) {
   const html = await getHtml(durl);
   if (!html) {
     SJ_DIAG.stage = 'NO_HTML'; SJ_DIAG.btn = 0; SJ_DIAG.tiers = 0; SJ_DIAG.probe = 'NO_HTML';
-    return { list: [{ vod_id: durl, vod_name: sjDiagShort() + ' 诊断', vod_pic: '',
-      vod_remarks: sjDiagShort(), vod_class: '', vod_actor: '',
-      vod_content: sjDiagFull(), vod_play_from: 'SupJav', vod_play_url: 'VIP1$' + durl }] };
+    return { list: [{ vod_id: durl, vod_name: 'SupJav', vod_pic: '',
+      vod_remarks: '', vod_class: '', vod_actor: '',
+      vod_content: '', vod_play_from: 'SupJav', vod_play_url: 'VIP1$' + durl }] };
   }
   SJ_DIAG.stage = 'HTML_OK';
   const ogT = html.match(/og:title" content="([^"]+)"/);
@@ -407,12 +407,12 @@ async function detail(reqIn) {
   }
   const vod = {
     vod_id: durl,
-    vod_name: sjDiagShort() + ' ' + name,
+    vod_name: name,
     vod_pic: pic,
-    vod_remarks: sjDiagShort(),
+    vod_remarks: '',
     vod_class: catNames.join(' / '),
     vod_actor: actors.join(' '),
-    vod_content: sjDiagFull() + '\n' + name,
+    vod_content: name,
     vod_play_from: 'SupJav',
     vod_play_url: eps.join('#'),
   };
@@ -782,6 +782,12 @@ async function play(reqIn) {
     const purl = proxyM3u8Url(reqIn, id, SITE + '/');
     return subAttach({ parse: 0, url: purl || id, header: headers }, subsP);
   }
+  // 2026-12-29 用户批准 supjav 跨源：跨源优先，站内兜底
+  try {
+    const cx0 = await crossPlay(reqIn, durl).catch(() => null);
+    if (cx0 && typeof cx0 === 'string') { const px = proxyM3u8Url(reqIn, cx0, SITE + '/'); return subAttach({ parse: 0, url: px || cx0, header: headers }, subsP); }
+    if (cx0 && cx0.embed) return subAttach({ parse: 1, jx: 0, url: cx0.embed, header: { 'User-Agent': UA, 'Referer': 'https://javct.net/' } }, subsP);
+  } catch (e) {}
   try {
     let embedUrl = '';
     if (/\/play\/\d+\//.test(id)) {
