@@ -1271,7 +1271,14 @@ async function play(reqIn) {
     const rct = String((rp.headers && (rp.headers['content-type'] || rp.headers['Content-Type'])) || '');
     const relayOk = rp && rp.status >= 200 && rp.status < 300 && rbuf && rbuf.length > 0 && (rtxt.includes('#EXTM3U') || /video\/mp4|video\/mp2t|application\/octet-stream/i.test(rct));
     if (relayOk) return attach({ parse: 0, url: relayUrl, header: { 'User-Agent': UA } });
-  } catch (e) { /* 落跨源 */ }
+  } catch (e) {}
+  // 2026-12-29 彻查：vdcdn HLS master 对中转出口 403，但地址本身是站内真线路；
+  // 中转探活不过时取中转铸的直链，交手机本地代理带 Referer 播（手机出口可能通）。
+  try {
+    const dr = await req.get(JX_RELAY + '?slug=' + encodeURIComponent(slug) + '&idx=' + wantIdx + '&debug=1', { headers: { 'User-Agent': UA }, timeout: 15000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+    const dj = typeof dr.data === 'string' ? JSON.parse(dr.data) : dr.data;
+    if (dj && dj.url) { const pr = toProxy(dj.url); if (pr) return attach(pr); return attach({ parse: 0, url: dj.url, header: { 'User-Agent': UA, Referer: refFor(dj.url) } }); }
+  } catch (e) {}
   // 详情页 HTML 只 GET、不 POST（令牌不消耗），拿 live/tid 备用。
   // 2026-12-05 根因：详情时 POST 消耗令牌 + play() 再调 Worker 撞 60 秒限流。
   // ① 恢复旧路（2026-12-04 前 MP4 线真机可播）：手机本机现铸现解，
