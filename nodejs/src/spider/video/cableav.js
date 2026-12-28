@@ -216,7 +216,7 @@ async function play(reqIn) {
   if (id.includes('$')) id = id.split('$').pop().trim();
   const subsP = subSearchAll(subNormKey(id)).catch(() => []);
   if (/\.m3u8(\?|$)/i.test(id)) {
-    return subAttach({ parse: 0, url: 'https://f4-sess-acme-a76e1.vercel.app/api/hls?u=' + encodeURIComponent(id) + '&r=' + encodeURIComponent(REFERER), header: { 'User-Agent': UA, 'Referer': REFERER } }, subsP);
+    return subAttach({ parse: 0, url: id, header: { 'User-Agent': UA, 'Referer': REFERER } }, subsP);
   }
   const durl = /^https?:\/\//.test(id) ? id : fixUrl('/v/' + id.replace(/\D/g, ''));
   // 实时请求详情页解析 dplayer iframe 的 video 参数 (每次实时解析)
@@ -226,7 +226,7 @@ async function play(reqIn) {
   if (!m3u8) return { parse: 0, url: '' };
   return subAttach({
     parse: 0,
-    url: 'https://f4-sess-acme-a76e1.vercel.app/api/hls?u=' + encodeURIComponent(m3u8) + '&r=' + encodeURIComponent(REFERER),
+    url: m3u8,
     header: { 'User-Agent': UA, 'Referer': REFERER },
   }, subsP);
 }
