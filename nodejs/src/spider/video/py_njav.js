@@ -504,6 +504,14 @@ async function detail(reqIn) {
   const slug = parseSlug(raw);
   if (!slug) return { list: [] };
   const durl = EN + '/xvideos/' + slug;
+  // 2026-12-28: 站内铸造链太慢/全灭，跨源优先（番号从 slug 剥后缀），铸到嵌页先交播放器嗅探
+  try {
+    const cm = slug.match(/^([a-z]{2,10}-\d{2,8})/i);
+    if (cm) {
+      const cx = await crossEmbed(cm[1].toLowerCase());
+      if (cx) return { parse: 1, jx: 0, url: cx, header: { 'User-Agent': UA, 'Referer': 'https://javct.net/' } };
+    }
+  } catch (e) {}
   const html = await getHtml(durl);
   if (!html) return { list: [] };
   const h1M = /<h1>([^<]+)<\/h1>/.exec(html);
@@ -615,7 +623,7 @@ async function play(reqIn) {
     if (uj && uj.ok) {
       let st = uj.streams || [];
       if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame, uj.cookie);
-      if (!st.length && uj.frame) { const server = reqIn && reqIn.server; if (server && typeof server.messageToDart === 'function') { const sn = await server.messageToDart({ action: 'sniff', opt: { url: 'https://www.njav.com/vv/' + slug, timeout: 30000, rule: '(\.m3u8|helvid\.com/m/)' } }); if (sn && sn.url) { const st2 = await streamsFromFrame(sn.url); const hit2 = st2.find((e) => e.label.toUpperCase() === want) || st2[0]; const pu = proxyM3u8Url(reqIn, hit2 ? hit2.url : sn.url, ''); return { parse: 0, url: pu || (hit2 ? hit2.url : sn.url), header: PLAY_HEADERS }; } } }
+      if (!st.length && uj.frame) { const server = reqIn && reqIn.server; if (server && typeof server.messageToDart === 'function') { const sn = await server.messageToDart({ action: 'sniff', opt: { url: 'https://www.njav.com/vv/' + slug, timeout: 12000, rule: '(\.m3u8|helvid\.com/m/)' } }); if (sn && sn.url) { const st2 = await streamsFromFrame(sn.url); const hit2 = st2.find((e) => e.label.toUpperCase() === want) || st2[0]; const pu = proxyM3u8Url(reqIn, hit2 ? hit2.url : sn.url, ''); return { parse: 0, url: pu || (hit2 ? hit2.url : sn.url), header: PLAY_HEADERS }; } } }
       if (st.length) { const hit = st.find((e) => e.label.toUpperCase() === want) || st[0]; const pu = proxyM3u8Url(reqIn, hit.url, ''); return { parse: 0, url: pu || hit.url, header: PLAY_HEADERS }; }
     }
   } catch (e) {}
