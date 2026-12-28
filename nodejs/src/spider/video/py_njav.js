@@ -538,7 +538,7 @@ async function detail(reqIn) {
   try {
     const ur = await req.get('https://site-fetch.li768435813.workers.dev/njav?slug=' + encodeURIComponent(slug), { headers: { 'User-Agent': UA }, timeout: 12000, validateStatus: () => true });
     const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data;
-    if (uj && uj.ok) { let st = uj.streams || []; if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame, uj.cookie); if (!st.length && uj.frame) { try { const server = reqIn && reqIn.server; if (server && typeof server.messageToDart === 'function') { const sn = await server.messageToDart({ action: 'sniff', opt: { url: 'https://www.njav.com/vv/' + slug, timeout: 30000, rule: '(\\.m3u8|helvid\\.com/m/)' } }); if (sn && sn.url) st = await streamsFromFrame(sn.url).catch(() => []), st = st.length ? st : [{ label: '1080P', url: sn.url }]; } } catch (e) {} } for (const e of st) eps.push(e.label.toUpperCase() + '$njav:' + slug + '@@' + e.label.toUpperCase()); }
+    if (uj && uj.ok) { let st = uj.streams || []; if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame, uj.cookie); if (!st.length && uj.frame) { try { const server = reqIn && reqIn.server; if (server && typeof server.messageToDart === 'function') { const sn = await server.messageToDart({ action: 'sniff', opt: { url: uj.frame, timeout: 30000, rule: '(\\.m3u8|helvid\\.com/m/)' } }); if (sn && sn.url) st = await streamsFromFrame(sn.url).catch(() => []), st = st.length ? st : [{ label: '1080P', url: sn.url }]; } } catch (e) {} } for (const e of st) eps.push(e.label.toUpperCase() + '$njav:' + slug + '@@' + e.label.toUpperCase()); }
   } catch (e) {}
   try {
     const r = eps.length ? null : await Promise.race([
@@ -615,7 +615,7 @@ async function play(reqIn) {
     if (uj && uj.ok) {
       let st = uj.streams || [];
       if (!st.length && uj.frame) st = await streamsFromFrame(uj.frame, uj.cookie);
-      if (!st.length && uj.frame) { const server = reqIn && reqIn.server; if (server && typeof server.messageToDart === 'function') { const sn = await server.messageToDart({ action: 'sniff', opt: { url: 'https://www.njav.com/vv/' + slug, timeout: 12000, rule: '(\.m3u8|helvid\.com/m/)' } }); if (sn && sn.url) { const st2 = await streamsFromFrame(sn.url); const hit2 = st2.find((e) => e.label.toUpperCase() === want) || st2[0]; const pu = proxyM3u8Url(reqIn, hit2 ? hit2.url : sn.url, ''); return { parse: 0, url: pu || (hit2 ? hit2.url : sn.url), header: PLAY_HEADERS }; } } }
+      if (!st.length && uj.frame) { const server = reqIn && reqIn.server; if (server && typeof server.messageToDart === 'function') { const sn = await server.messageToDart({ action: 'sniff', opt: { url: uj.frame, timeout: 12000, rule: '(\.m3u8|helvid\.com/m/)' } }); if (sn && sn.url) { const st2 = await streamsFromFrame(sn.url); const hit2 = st2.find((e) => e.label.toUpperCase() === want) || st2[0]; const pu = proxyM3u8Url(reqIn, hit2 ? hit2.url : sn.url, ''); return { parse: 0, url: pu || (hit2 ? hit2.url : sn.url), header: PLAY_HEADERS }; } } }
       if (st.length) { const hit = st.find((e) => e.label.toUpperCase() === want) || st[0]; const pu = proxyM3u8Url(reqIn, hit.url, ''); return { parse: 0, url: pu || hit.url, header: PLAY_HEADERS }; }
     }
   } catch (e) {}
