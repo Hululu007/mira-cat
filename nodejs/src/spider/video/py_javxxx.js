@@ -1272,15 +1272,6 @@ async function play(reqIn) {
     const relayOk = rp && rp.status >= 200 && rp.status < 300 && rbuf && rbuf.length > 0 && (rtxt.includes('#EXTM3U') || /video\/mp4|video\/mp2t|application\/octet-stream/i.test(rct));
     if (relayOk) return attach({ parse: 0, url: relayUrl, header: { 'User-Agent': UA } });
   } catch (e) { /* 落跨源 */ }
-  // 2026-12-28：vdcdn HLS 播单对中转出口全 403（cookie/Referer 六组合实测），
-  // 中转探活不过时按番号跨源现铸兜底，不再回死中转地址。
-  try {
-    const cm = slug.match(/^([a-z]{2,10}-\d{2,8})/i);
-    if (cm) {
-      const cx = await crossEmbed(cm[1].toLowerCase());
-      if (cx) return attach({ parse: 1, jx: 0, url: cx, header: { 'User-Agent': UA, 'Referer': 'https://javct.net/' } });
-    }
-  } catch (e) {}
   // 详情页 HTML 只 GET、不 POST（令牌不消耗），拿 live/tid 备用。
   // 2026-12-05 根因：详情时 POST 消耗令牌 + play() 再调 Worker 撞 60 秒限流。
   // ① 恢复旧路（2026-12-04 前 MP4 线真机可播）：手机本机现铸现解，
