@@ -349,7 +349,7 @@ async function detail(reqIn) {
         const rows = await raceRows([
           u18Rows(embedUrl).then((r) => { SJ_DIAG.u18 = r.length; return r; }).catch(() => { SJ_DIAG.u18 = -1; return []; }),
           resolveUpload18(embedUrl).then(async (m3u8) => { SJ_DIAG.dir = m3u8 ? 1 : 0; return m3u8 ? rowsOfMaster(m3u8, embedUrl) : []; }).catch(() => { SJ_DIAG.dir = -1; return []; }),
-        ], 20000);
+        ], 8000);
         return rows.map((r) => ({ name: r.name, url: playUrl + '@@' + r.name + '@@' + b64url(r.url) }));
       } catch (e) { return []; }
     }));
