@@ -802,9 +802,6 @@ async function play(reqIn) {
       // 2026-12-17: u18 登录腿与直取腿并行竞速（旧版串行先等 u18 60 秒、
       // 回行不探活直回 st[0]，登录失效就是整条转圈）。两腿候选合并探活，
       // 验通的走本地代理回；点中档位优先，死档自动落下一档。
-      const cx0 = await crossPlay(reqIn, durl).catch(() => null);
-      if (cx0 && typeof cx0 === 'string') { const px = proxyM3u8Url(reqIn, cx0, embedUrl); return subAttach({ parse: 0, url: px || cx0, header: headers }, subsP); }
-      if (cx0 && cx0.embed) return subAttach({ parse: 1, jx: 0, url: cx0.embed, header: { 'User-Agent': UA, 'Referer': 'https://javct.net/' } }, subsP);
       let rows = await raceRows([
         u18Rows(embedUrl).catch(() => []),
         resolveUpload18(embedUrl).then(async (m3u8) => m3u8 ? rowsOfMaster(m3u8, embedUrl) : []).catch(() => []),
@@ -828,9 +825,6 @@ async function play(reqIn) {
         const purl = proxyM3u8Url(reqIn, pick.url, embedUrl);
         return subAttach({ parse: 0, url: purl || pick.url, header: headers }, subsP);
       }
-      const cx = await crossPlay(reqIn, durl).catch(() => null);
-      if (cx && typeof cx === 'string') { const purl2 = proxyM3u8Url(reqIn, cx, embedUrl); return subAttach({ parse: 0, url: purl2 || cx, header: headers }, subsP); }
-      if (cx && cx.embed) return subAttach({ parse: 1, jx: 0, url: cx.embed, header: { 'User-Agent': UA, 'Referer': 'https://javct.net/' } }, subsP);
       return { parse: 0, url: '', message: '未解析到真实线路' };
     }
     if (storedUrl) {
