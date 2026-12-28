@@ -101,7 +101,7 @@ function parseCards(html) {
     let remarks = '';
     const rm = win.match(/category-item[^>]*>([^<]*)</);
     if (rm) remarks = clean(rm[1]);
-    out.push({ vod_id: SITE + '/v/' + id, vod_name: title || id, vod_pic: pic ? 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?mode=img&u=' + encodeURIComponent(pic) : '', vod_remarks: remarks });
+    out.push({ vod_id: SITE + '/v/' + id, vod_name: title || id, vod_pic: pic ? pic : '', vod_remarks: remarks });
   }
   return out;
 }
@@ -198,7 +198,7 @@ async function detail(reqIn) {
   const vod = {
       vod_id: durl,
       vod_name: name,
-      vod_pic: pic ? 'https://f4-sess-acme-a76e1.vercel.app/api/dfetch?mode=img&u=' + encodeURIComponent(pic) : '',
+      vod_pic: pic ? pic : '',
       vod_remarks: '',
       vod_content: name,
       vod_play_from: 'CableAV',
