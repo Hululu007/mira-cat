@@ -736,7 +736,8 @@ async function sniffM3u8(reqIn, pageUrl) {
 }
 
 async function crossPlay(reqIn, durl) {
-  const title = (typeof subNameCache !== 'undefined' && subNameCache.get(durl)) || '';
+  let title = (typeof subNameCache !== 'undefined' && subNameCache.get(durl)) || '';
+  if (!/[A-Z]{2,10}-\d{2,8}/i.test(title)) { try { const dh = await getHtml(durl); const og = dh.match(/og:title" content="([^"]+)"/); if (og) title = og[1]; } catch (e) {} }
   const m = String(title).match(/[A-Z]{2,10}-\d{2,8}/i);
   if (!m) return null;
   const code = m[0].toLowerCase();
