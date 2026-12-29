@@ -549,19 +549,23 @@ function shellId(family, embedUrl, h, durl) {
   return 'PA:' + family + '|' + embedUrl + '|' + (h || 0) + '|' + (durl || '');
 }
 
+let PA_DIAG='';
 async function resolveDetail(durl) {
   const hit = mintCache.get(durl);
   if (hit && Date.now() - hit.ts < 120000) return hit.out;
   const html = await fetchParsed(durl, (h) => (h.indexOf('og:title') >= 0 ? h : null));
+  PA_DIAG = 'html:' + (html ? html.length : 0);
   if (!html) return null;
   const title = clean(((html.match(/og:title" content="([^"]+)"/i) || [])[1] || (html.match(/<title>([^<]+)/i) || [])[1] || 'PornAVHD'));
   const pic = absUrl((html.match(/og:image" content="([^"]+)"/i) || [])[1] || '');
   const lines = [];
   const embeds = collectEmbeds(html);
+  PA_DIAG += ' emb:' + embeds.map((e) => e.family).join(',');
   let firstHls = null;
   for (const emb of embeds) {
     let res = null;
     try { res = await resolveEmbed(emb, durl); } catch (e) { res = null; }
+    PA_DIAG += ' res:' + (res ? res.family + '/' + (res.vars||[]).length : 'null');
     if (!res) continue;
     const tiers = pickTiers(res.vars);
     if (!tiers.length) continue;
@@ -634,13 +638,13 @@ export default function createSpider() {
         const durl = String(body.id || '');
         const info = await resolveDetail(durl);
         if (!info) {
-          return { list: [{ vod_id: durl, vod_name: 'PornAVHD', vod_play_from: '', vod_play_url: '' }] };
+          return { list: [{ vod_id: durl, vod_name: '[PA ' + PA_DIAG + '] PornAVHD', vod_play_from: '', vod_play_url: '' }] };
         }
         const lines = info.lines.length ? subAttachLines(info.lines, durl, info.title) : [];
         return {
           list: [{
             vod_id: durl,
-            vod_name: info.title,
+            vod_name: '[PA ' + PA_DIAG + '] ' + info.title,
             vod_pic: info.pic,
             vod_play_from: lines.map((l) => l[0]).join('$$$'),
             vod_play_url: lines.map((l) => l[0] + '$' + l[1]).join('$$$'),
