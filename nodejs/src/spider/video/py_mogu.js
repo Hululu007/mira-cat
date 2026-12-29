@@ -964,21 +964,33 @@ async function detail(reqIn) {
   // 直连——dfdf 播单直出（REX 1.0.5 直连集同款）；本地代理——蜘蛛 /proxy/* 全程字节代理（v2 原样保留作兜底）。
   const playLines = [];
   if (playUrl) {
-    // 2026-12-27: 三线合一。详情先探播单+首分片，探通走直连，探不通走本地代理
-    // （手机取分片），只出一条真实线路，不再分本地代理/Worker/直连三组。
+    // 2026-12-27: 三线合一。详情先探播单+首分片，探通走直连，只出一条真实线路。
+    // 2026-12-29 复核：① 探活漏了密钥腿——播单是 AES-128，密钥 URI 相对播单
+    //   host（/keyhome/video.key），分片通、密钥不通时直连照样播不了，故补探
+    //   密钥（须回 16 字节）；② 探不通原先落本地代理——该腿从未真机证过，
+    //   而 mogu-hls Worker 线是 REX 同款、真机证过能播，且 12-29 服务端复测
+    //   osha 新 CDN 经 Worker 改写播单/密钥/分片全通，故回落改走 Worker，
+    //   本地代理实现保留不删、只不再作回落。探活超时 8s+8s 串行过长，
+    //   降为播单 6s、分片/密钥各 5s 并行。
     let directOk = false;
     try {
-      const pr = await req.get(playUrl, { headers: { 'User-Agent': UA, 'Referer': HOST + '/' }, timeout: 8000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
+      const pr = await req.get(playUrl, { headers: { 'User-Agent': UA, 'Referer': HOST + '/' }, timeout: 6000, responseType: 'text', transformResponse: [(d) => d], validateStatus: () => true });
       const pt = typeof pr.data === 'string' ? pr.data : '';
       const seg = pt.split('\n').map((x) => x.trim()).find((x) => x && !x.startsWith('#'));
+      const keyM = pt.match(/#EXT-X-KEY:[^\n]*URI="([^"]+)"/);
       if (pt.includes('#EXTM3U') && seg) {
         const segAbs = /^https?:\/\//.test(seg) ? seg : new URL(seg, playUrl).href;
-        const sr = await req.get(segAbs, { headers: { 'User-Agent': UA, 'Referer': HOST + '/', 'Range': 'bytes=0-1023' }, timeout: 8000, responseType: 'arraybuffer', validateStatus: () => true });
-        directOk = sr.status === 200 || sr.status === 206;
+        const segP = req.get(segAbs, { headers: { 'User-Agent': UA, 'Referer': HOST + '/', 'Range': 'bytes=0-1023' }, timeout: 5000, responseType: 'arraybuffer', validateStatus: () => true }).catch(() => null);
+        const keyP = keyM
+          ? req.get(new URL(keyM[1], playUrl).href, { headers: { 'User-Agent': UA, 'Referer': HOST + '/' }, timeout: 5000, responseType: 'arraybuffer', validateStatus: () => true }).catch(() => null)
+          : Promise.resolve(null);
+        const [sr, kr] = await Promise.all([segP, keyP]);
+        const segOk = !!sr && (sr.status === 200 || sr.status === 206);
+        const keyOk = !keyM || (!!kr && kr.status >= 200 && kr.status < 300 && kr.data && kr.data.byteLength === 16);
+        directOk = segOk && keyOk;
       }
     } catch (e) {}
-    const proxied = proxyUrl(reqIn, '/proxy/m3u8', playUrl, durl);
-    playLines.push({ group: '蘑菇视频', name: '正片', url: directOk ? playUrl : (proxied || playUrl) });
+    playLines.push({ group: '蘑菇视频', name: '正片', url: directOk ? playUrl : workerUrl(playUrl) });
   }
   return {
     list: [{
