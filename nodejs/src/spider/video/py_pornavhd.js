@@ -136,18 +136,17 @@ async function fetchParsed(url, parser) {
     () => fetchOnce(DFETCH + encodeURIComponent(url), ''),
     () => fetchOnce('https://r.jina.ai/' + url, '', true),
   ];
-  let last = null;
-  for (const leg of legs) {
+  const results = await Promise.all(legs.map(async (leg) => {
     let html = '';
     try { html = await leg(); } catch (e) { html = ''; }
-    if (!html) continue;
-    let parsed = null;
-    try { parsed = parser(html); } catch (e) { parsed = null; }
-    last = parsed;
+    if (!html || /Just a moment|Attention Required/.test(html.slice(0, 2000))) return null;
+    try { return parser(html); } catch (e) { return null; }
+  }));
+  for (const parsed of results) {
     const ok = Array.isArray(parsed) ? parsed.length > 0 : !!parsed;
     if (ok) return parsed;
   }
-  return last;
+  return results.find((r) => r != null) || null;
 }
 function parseCards(html) {
   const list = [];
@@ -425,11 +424,18 @@ async function resolvePlayerrecord(embedUrl, durl) {
   if (!hls && !mp4) {
     const ad = t(d1.ad) || '';
     if (!ad) return null;
-    // 不用 URLSearchParams（设备侧未证实可用）：手动拼查询串
-    const qp = ['ad=' + encodeURIComponent(ad)];
+    // 2026-12-30 站方新门：先 POST beat 带 view 登记会话，再带 k=hash(ad) 取第二段，
+    // 否则恒回 link expired（真机解析不出线路的根因）。
+    try {
+      const session = Math.random().toString(36).slice(2) + Date.now().toString(36);
+      await req.post(PLAYER_ORIGIN + '/app/v1/play/' + code + '/beat', { session, watched_sec: 0, adblock: false, ref: durl || '', pos: 0, len: 0, view: t(d1.view) || '' }, { headers: { 'User-Agent': UA, Referer: eurl, 'Content-Type': 'application/json' }, timeout: 15000, validateStatus: () => true });
+    } catch (e) {}
+    const qp = [];
     if (durl) qp.push('ref=' + encodeURIComponent(durl));
+    qp.push('ad=' + encodeURIComponent(ad));
     if (d1.rn) qp.push('rn=' + encodeURIComponent(d1.rn));
     if (d1.fb) qp.push('fb=' + encodeURIComponent(d1.fb));
+    if (d1.f) { try { const k = String(Function('t', d1.f)(ad || d1.rn || d1.fb || '')); if (k) qp.push('k=' + encodeURIComponent(k)); } catch (e) {} }
     const html2 = await fetchEmbed(eurl + '?' + qp.join('&'));
     if (!html2) return null;
     const j2 = soPlay(html2);
