@@ -101,7 +101,7 @@ function parseCards(html) {
     let remarks = '';
     const rm = win.match(/category-item[^>]*>([^<]*)</);
     if (rm) remarks = clean(rm[1]);
-    out.push({ vod_id: SITE + '/v/' + id, vod_name: title || id, vod_pic: pic ? pic : '', vod_remarks: remarks });
+    out.push({ vod_id: SITE + '/v/' + id, vod_name: title || id, vod_pic: pic ? 'https://images.weserv.nl/?url=' + encodeURIComponent('f4-sess-acme-a76e1.vercel.app/api/dfetch?mode=img&u=' + encodeURIComponent(pic)) + '&w=400&q=70&output=jpg' : '', vod_remarks: remarks });
   }
   return out;
 }
@@ -198,7 +198,7 @@ async function detail(reqIn) {
   const vod = {
       vod_id: durl,
       vod_name: name,
-      vod_pic: pic ? pic : '',
+      vod_pic: pic ? 'https://images.weserv.nl/?url=' + encodeURIComponent('f4-sess-acme-a76e1.vercel.app/api/dfetch?mode=img&u=' + encodeURIComponent(pic)) + '&w=400&q=70&output=jpg' : '',
       vod_remarks: '',
       vod_content: name,
       vod_play_from: 'CableAV',
@@ -216,7 +216,7 @@ async function play(reqIn) {
   if (id.includes('$')) id = id.split('$').pop().trim();
   const subsP = subSearchAll(subNormKey(id)).catch(() => []);
   if (/\.m3u8(\?|$)/i.test(id)) {
-    return subAttach({ parse: 0, url: id, header: { 'User-Agent': UA, 'Referer': REFERER } }, subsP);
+    return subAttach({ parse: 0, url: 'https://f4-sess-acme-a76e1.vercel.app/api/hls?u=' + encodeURIComponent(id) + '&r=' + encodeURIComponent(REFERER), header: { 'User-Agent': UA, 'Referer': REFERER } }, subsP);
   }
   const durl = /^https?:\/\//.test(id) ? id : fixUrl('/v/' + id.replace(/\D/g, ''));
   // 实时请求详情页解析 dplayer iframe 的 video 参数 (每次实时解析)
@@ -226,7 +226,7 @@ async function play(reqIn) {
   if (!m3u8) return { parse: 0, url: '' };
   return subAttach({
     parse: 0,
-    url: m3u8,
+    url: 'https://f4-sess-acme-a76e1.vercel.app/api/hls?u=' + encodeURIComponent(m3u8) + '&r=' + encodeURIComponent(REFERER),
     header: { 'User-Agent': UA, 'Referer': REFERER },
   }, subsP);
 }
