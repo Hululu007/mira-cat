@@ -22,6 +22,7 @@
 // 字幕：片名带番号才接芯（subExtractCode 能抠出号才登记＋预热），不带不接；只按登记标题
 // 取番号，绝不从播放地址域名里抠番号；绝不调 playFinish（芯里未定义）。
 import req from '../../util/req.js';
+let NJ_DIAG='NJ0';
 
 const KEY = 'py_njav';
 const NAME = 'NJAV';
@@ -307,7 +308,7 @@ function parseCards(html) {
     const dur = durM ? durM[1].trim() : '';
     items.push({
       vod_id: 'njav:' + slug,
-      vod_name: '[' + NJ_DIAG + ' eps:' + eps.length + '] ' + title,
+      vod_name: title,
       vod_pic: cover,
       vod_remarks: dur,
     });
@@ -535,7 +536,7 @@ async function detail(reqIn) {
   // 堵死导致点不开。改 10 秒硬超时，超时即回 lazy“正片”线，play 时再铸。
   const eps = [];
   let tiers = [];
-  let NJ_DIAG = 'NJ0';
+  NJ_DIAG = 'NJ0';
   try {
     const ur = await req.get('https://site-fetch.li768435813.workers.dev/njav?slug=' + encodeURIComponent(slug), { headers: { 'User-Agent': UA }, timeout: 12000, validateStatus: () => true });
     const uj = typeof ur.data === 'string' ? JSON.parse(ur.data) : ur.data;
