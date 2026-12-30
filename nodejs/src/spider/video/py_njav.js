@@ -570,7 +570,7 @@ async function detail(reqIn) {
   return {
     list: [{
       vod_id: 'njav:' + slug,
-      vod_name: title,
+      vod_name: '[' + NJ_DIAG + ' eps:' + eps.length + '] ' + title,
       vod_pic: cover,
       vod_content: content,
       vod_play_from: NAME,
