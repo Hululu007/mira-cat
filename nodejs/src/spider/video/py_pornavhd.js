@@ -27,7 +27,7 @@ function unb64url(s) {
 }
 async function fetchBytes(url, referer) {
   try {
-    const r = await req.get(url, { headers: { 'User-Agent': UA, 'Referer': referer || (SITE + '/'), 'Accept': '*/*' }, timeout: 20000, responseType: 'arraybuffer', validateStatus: () => true });
+    const r = await req.get(url, { headers: { 'User-Agent': UA, 'Referer': referer || (SITE + '/'), 'Accept': '*/*' }, timeout: 10000, responseType: 'arraybuffer', validateStatus: () => true });
     if (!r || r.status !== 200 || !r.data) return null;
     return Buffer.isBuffer(r.data) ? r.data : Buffer.from(r.data);
   } catch (e) { return null; }
@@ -127,7 +127,7 @@ async function fetchOnce(url, referer, jinaHtml) {
   const headers = { 'User-Agent': UA, 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8', 'Accept-Language': 'en-US,en;q=0.9' };
   if (referer) headers.Referer = referer;
   if (jinaHtml) headers['x-respond-with'] = 'html';
-  const r = await req.get(url, { headers, timeout: 25000, responseType: 'text' });
+  const r = await req.get(url, { headers, timeout: 10000, responseType: 'text' });
   return typeof r === 'string' ? r : String((r && r.data) || '');
 }
 async function fetchParsed(url, parser) {
@@ -319,14 +319,14 @@ async function fetchMasterVars(master, referer) {
   // 只有直连两度失败才走 DFETCH。
   for (let attempt = 0; attempt < 2 && !mt; attempt++) {
     try {
-      const mr = await req.get(master, { headers: { 'User-Agent': UA, Referer: referer || '', Origin: 'https://pornavhd.com' }, timeout: 15000, responseType: 'text', validateStatus: () => true });
+      const mr = await req.get(master, { headers: { 'User-Agent': UA, Referer: referer || '', Origin: 'https://pornavhd.com' }, timeout: 8000, responseType: 'text', validateStatus: () => true });
       const tx = String((mr && mr.data) || '');
       if (mr && mr.status === 200 && tx.indexOf('#EXTM3U') >= 0) { mt = tx; break; }
     } catch (e) { /* 重试或下一腿 */ }
   }
   if (!mt) {
     try {
-      const mr = await req.get(DFETCH + encodeURIComponent(master), { headers: { 'User-Agent': UA, Referer: referer || '' }, timeout: 15000, responseType: 'text', validateStatus: () => true });
+      const mr = await req.get(DFETCH + encodeURIComponent(master), { headers: { 'User-Agent': UA, Referer: referer || '' }, timeout: 8000, responseType: 'text', validateStatus: () => true });
       const tx = String((mr && mr.data) || '');
       if (mr && mr.status === 200 && tx.indexOf('#EXTM3U') >= 0) mt = tx;
     } catch (e) { /* 无 */ }
@@ -397,8 +397,8 @@ async function resolvePlayerrecord(embedUrl, durl) {
   const eurl = PLAYER_ORIGIN + '/e/' + code;
   const fetchEmbed = async (u) => {
     const legs = [
-      () => req.get(u, { headers: { 'User-Agent': UA, Referer: durl || PLAYER_ORIGIN + '/' }, timeout: 20000, responseType: 'text' }),
-      () => req.get(DFETCH + encodeURIComponent(u), { headers: { 'User-Agent': UA }, timeout: 25000, responseType: 'text' }),
+      () => req.get(u, { headers: { 'User-Agent': UA, Referer: durl || PLAYER_ORIGIN + '/' }, timeout: 10000, responseType: 'text' }),
+      () => req.get(DFETCH + encodeURIComponent(u), { headers: { 'User-Agent': UA }, timeout: 10000, responseType: 'text' }),
     ];
     for (const leg of legs) {
       try {
@@ -428,7 +428,7 @@ async function resolvePlayerrecord(embedUrl, durl) {
     // 否则恒回 link expired（真机解析不出线路的根因）。
     try {
       const session = Math.random().toString(36).slice(2) + Date.now().toString(36);
-      await req.post(PLAYER_ORIGIN + '/app/v1/play/' + code + '/beat', { session, watched_sec: 0, adblock: false, ref: durl || '', pos: 0, len: 0, view: t(d1.view) || '' }, { headers: { 'User-Agent': UA, Referer: eurl, 'Content-Type': 'application/json' }, timeout: 15000, validateStatus: () => true });
+      await req.post(PLAYER_ORIGIN + '/app/v1/play/' + code + '/beat', { session, watched_sec: 0, adblock: false, ref: durl || '', pos: 0, len: 0, view: t(d1.view) || '' }, { headers: { 'User-Agent': UA, Referer: eurl, 'Content-Type': 'application/json' }, timeout: 8000, validateStatus: () => true });
     } catch (e) {}
     const qp = [];
     if (durl) qp.push('ref=' + encodeURIComponent(durl));
@@ -479,7 +479,7 @@ async function resolvePlayrecord(embedUrl) {
   // 302 取 vidhigh slug（手动跟跳，dfetch 会丢 slug 故只走直连）
   let slug = '';
   try {
-    const r = await req.get(embedUrl, { headers: { 'User-Agent': UA, Referer: SITE + '/' }, timeout: 15000, responseType: 'text', maxRedirects: 0, validateStatus: () => true });
+    const r = await req.get(embedUrl, { headers: { 'User-Agent': UA, Referer: SITE + '/' }, timeout: 8000, responseType: 'text', maxRedirects: 0, validateStatus: () => true });
     const loc = String((r && r.headers && (r.headers.location || r.headers.Location)) || '');
     slug = (loc.match(/vidhigh-play\.com\/([A-Za-z0-9_-]+)/) || [])[1] || '';
   } catch (e) { /* 落空 */ }
@@ -490,7 +490,7 @@ async function resolvePlayrecord(embedUrl) {
     const c = vhEncrypt(slug, host);
     const r = await req.get('https://vidhigh-play.com/api/stream/tracking?c=' + c, {
       headers: { 'User-Agent': UA, Referer: 'https://vidhigh-play.com/' + slug, Accept: 'application/json, text/plain, */*' },
-      timeout: 15000, responseType: 'text', validateStatus: () => true,
+      timeout: 8000, responseType: 'text', validateStatus: () => true,
     });
     const xt = String((r && r.headers && (r.headers['x-tracking'] || r.headers['X-Tracking'])) || '');
     if (!xt) return null;
