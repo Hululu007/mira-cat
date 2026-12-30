@@ -646,6 +646,7 @@ export default function createSpider() {
             vod_id: durl,
             vod_name: '[PA ' + PA_DIAG + '] ' + info.title,
             vod_pic: info.pic,
+            vod_content: '[PA ' + PA_DIAG + '] ' + info.title,
             vod_play_from: lines.map((l) => l[0]).join('$$$'),
             vod_play_url: lines.map((l) => l[0] + '$' + l[1]).join('$$$'),
           }],
